@@ -106,23 +106,6 @@ template:
         state: "{{ states('input_number.easee_dynamic_current') | int }}"
         unit_of_measurement: "A"
         icon: mdi:current-ac
-        
-      - name: marstek_power_import
-        unique_id: sensor.marstek_power_import
-        availability: >
-          {% set power1_entity = states('input_text.easee_site_marstek_power_1_entity') %}
-          {% set power2_entity = states('input_text.easee_site_marstek_power_2_entity') %}
-          {{ is_number(states(power1_entity)) and is_number(states(power2_entity)) }}
-        state: >
-          {% set power1_entity = states('input_text.easee_site_marstek_power_1_entity') %}
-          {% set power2_entity = states('input_text.easee_site_marstek_power_2_entity') %}
-          {% set power1 = states(power1_entity) | float %}
-          {% set power2 = states(power2_entity) | float %}
-          {{ (power1 + power2) }}
-        unit_of_measurement: W
-        device_class: power
-        state_class: measurement
-        icon: mdi:battery-charging-60
 
 # =========================
 # Helpers for Easee charging
