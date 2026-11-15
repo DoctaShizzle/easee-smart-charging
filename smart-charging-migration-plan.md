@@ -15,12 +15,16 @@ The user-facing dashboard is for charging controls and session setup, not cost o
 
 ## Current repository
 
-- [configuration.yaml](./configuration.yaml) defines Home Assistant helpers, template sensors, and mode scripts.
-- [automations.yaml](./automations.yaml) handles Shelly controls/LEDs and the mobile mode-selection notification.
+- [configuration.yaml](./configuration.yaml) is a paste-in package-loader snippet, not a replacement for the server's full configuration.
+- [packages/easee_charging_entities.yaml](./packages/easee_charging_entities.yaml) defines site mappings, template sensors, and helpers.
+- [packages/easee_mode_scripts.yaml](./packages/easee_mode_scripts.yaml) defines the charging-mode scripts.
+- [packages/easee_charging_controller_automations.yaml](./packages/easee_charging_controller_automations.yaml) contains settings initialization, the live controller, and disconnect reset automations.
+- [packages/easee_mode_controls_automations.yaml](./packages/easee_mode_controls_automations.yaml) contains Shelly and mobile-notification automations.
+- [automations.yaml](./automations.yaml) is the standard automation list include for unrelated or standalone automations.
 - [ui.yaml](./ui.yaml) contains the Lovelace card.
 - [readme.md](./readme.md) documents setup and known configuration caveats.
 
-The current Home Assistant configuration has both a `script: !include scripts.yaml` entry and an inline `script:` section. Consolidate these into one valid configuration structure during the parity migration; the README already warns about this.
+Home Assistant packages now group the Easee configuration by feature, and the filenames identify their domains: helpers/templates, scripts, or automations. Package `automation` and `template` lists merge with the existing server configuration. Remove the old inline Easee script definitions while retaining the standard `script: !include scripts.yaml` entry for other scripts. Add unrelated standalone automations to `automations.yaml`, or give a separate feature its own `packages/<feature>_automations.yaml` package.
 
 ## Confirmed decisions
 
@@ -96,6 +100,30 @@ The current Home Assistant configuration has both a `script: !include scripts.ya
 
 **Revisions:**
 - 2026-11-15 - Initially planned to preserve the old entity ID, then superseded that choice after the user clarified the actual helper ID must become `input_number.easee_inside_schedule_min_a`. Reuse the existing initialization marker; no second marker is added.
+
+### 2026-11-15 - Group Easee configuration with Home Assistant packages
+
+**Status:** Accepted
+
+**Context:** The server's `configuration.yaml`, `automations.yaml`, and `scripts.yaml` separate integrations by file, which still scatters one feature's behavior across the main template/helper sections and automation/script files. The main configuration already has unrelated solar and PV templates that should remain separate.
+
+**Options considered:**
+1. Keep the existing shared files and add more component-specific includes for each Easee domain.
+2. Use Home Assistant packages to group multiple domains by feature, with a few focused package files for the Easee setup.
+
+**Decision:** Option 2. Load a `packages/` directory with `homeassistant: packages: !include_dir_named packages` and split Easee entities/helpers, mode scripts, controller automations, and mode-control automations into clearly named package files.
+
+**Rationale:** Home Assistant packages support grouping templates, helpers, scripts, and automations by feature. List-based `template` and `automation` configuration can merge with the existing main configuration, so the existing solar/PV template list and standard automation/script includes can remain.
+
+**Consequences:**
+- Easee site mappings, helpers, and templates are grouped in `packages/easee_charging_entities.yaml`; mode scripts are in `packages/easee_mode_scripts.yaml`.
+- Controller lifecycle automations are in `packages/easee_charging_controller_automations.yaml`; Shelly and notification automations are in `packages/easee_mode_controls_automations.yaml`.
+- The existing server configuration must remove duplicate Easee/Marstek definitions and the old Easee automation entries before loading the packages.
+- Unrelated standalone automations can be added to the standard `automations.yaml` list or grouped in their own `packages/<feature>_automations.yaml` file.
+
+**Related Decisions:** 2026-11-13 - Prefer Home Assistant YAML; isolate Python if necessary.
+
+**Open Questions:** None.
 
 ### 2026-11-13 - Keep tariff providers separate from the planner
 

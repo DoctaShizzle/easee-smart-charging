@@ -1,0 +1,32 @@
+# Mode scripts are called by the Lovelace card, Shelly buttons, and mobile notification.
+script:
+  # Selects Default mode and resets the tracked current to the existing 6 A start point.
+  easee_mode_default:
+    alias: Easee Default
+    sequence:
+      - service: input_number.set_value
+        data:
+          entity_id: input_number.easee_dynamic_current
+          value: 6
+      - service: input_select.select_option
+        data:
+          entity_id: input_select.easee_charging_mode
+          option: "Default"
+
+  # Selects Boost mode so the controller applies the configured Boost current limit.
+  easee_mode_boost:
+    alias: Easee Boost
+    sequence:
+      - service: input_select.select_option
+        data:
+          entity_id: input_select.easee_charging_mode
+          option: "Boost"
+
+  # Selects Solar-only mode so the controller follows available solar surplus.
+  easee_mode_solar_only:
+    alias: Easee Solar Only
+    sequence:
+      - service: input_select.select_option
+        data:
+          entity_id: input_select.easee_charging_mode
+          option: "Solar only"

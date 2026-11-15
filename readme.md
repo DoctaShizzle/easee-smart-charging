@@ -84,7 +84,7 @@ The buttons send `shelly.click` events to Home Assistant, which trigger automati
 
 ## Mode selection notification
 
-The `automations.yaml` automation triggers when the internal `sensor.easee_control_charger_status` changes from `disconnected` and then confirms that the car is connected. It finds `device_tracker` entities from the Home Assistant Mobile App integration that are currently `home`, then derives the corresponding `notify.mobile_app_*` targets. Phone IDs are not listed in the automation. The Companion App tracker entity ID must retain the same device suffix as its notification service.
+The automation in `packages/easee_mode_controls_automations.yaml` triggers when the internal `sensor.easee_control_charger_status` changes from `disconnected` and then confirms that the car is connected. It finds `device_tracker` entities from the Home Assistant Mobile App integration that are currently `home`, then derives the corresponding `notify.mobile_app_*` targets. Phone IDs are not listed in the automation. The Companion App tracker entity ID must retain the same device suffix as its notification service.
 
 The notification has **Default**, **Boost**, and **Solar only** actions. The first response selects the mode and clears the prompt from the recipients. If the car disconnects or nobody chooses within 24 hours, the current mode is unchanged. Running the automation manually sends a 10-minute test notification and never changes the charging mode.
 
@@ -108,7 +108,7 @@ The notification has **Default**, **Boost**, and **Solar only** actions. The fir
 [Reset mode → Default, setpoint → 0 A, Easee limit → 0 A]
 ```
 
-Site-specific device IDs and external entity IDs are grouped in the `input_text` mapping in `configuration.yaml`. The HA automation keeps fixed control constants at its start; UI-adjustable amperage settings remain Home Assistant number helpers, and schedule windows remain in the Schedule helper.
+Site-specific device IDs and external entity IDs are grouped in the `input_text` mapping in `packages/easee_charging_entities.yaml`. The controller keeps fixed control constants in `packages/easee_charging_controller_automations.yaml`; UI-adjustable amperage settings remain Home Assistant number helpers, and schedule windows remain in the Schedule helper.
 
 ---
 
@@ -135,7 +135,7 @@ Both schedule minimums are floors, not caps. A nonzero outside-schedule value of
 
 ### Fixed tweakable constants
 
-The HA controller constants are grouped in the `variables` block at the start of `easee_home_assistant_charging_controller` in `automations.yaml`:
+The HA controller constants are grouped in the `variables` block at the start of `easee_home_assistant_charging_controller` in `packages/easee_charging_controller_automations.yaml`:
 
 | Constant | Current value | Purpose |
 |---|---:|---|
@@ -145,13 +145,13 @@ The HA controller constants are grouped in the `variables` block at the start of
 | `car_minimum_current_a` | 6 | EV start/stop hysteresis threshold. |
 | `use_marstek_battery` | `true` | Set to `false` when no Marstek battery power is available; P1 alone is then used. |
 
-Keep these fixed control constants together. Amperage floors and ceilings remain user-adjustable Home Assistant helpers; site-specific IDs belong in the mapping block in `configuration.yaml`.
+Keep these fixed control constants together. Amperage floors and ceilings remain user-adjustable Home Assistant helpers; site-specific IDs belong in the mapping block in `packages/easee_charging_entities.yaml`.
 
 **Finding your device ID**: in Home Assistant go to *Settings → Devices & Services → Easee*, open your charger device, and copy the device ID from the URL into `input_text.easee_site_charger_device_id`.
 
 ### Central site mapping
 
-Edit only the `input_text` site-mapping block near the start of `configuration.yaml` when adapting the setup to another home. These mapping helpers are created from YAML; no manual helper setup is needed. They hold integration-provided IDs, while template sensors expose stable internal entities so automations and the dashboard do not repeat home-specific entity IDs. The weekly Schedule helper is the only UI-created exception.
+Edit only the `input_text` site-mapping block near the start of `packages/easee_charging_entities.yaml` when adapting the setup to another home. These mapping helpers are created from YAML; no manual helper setup is needed. They hold integration-provided IDs, while template sensors expose stable internal entities so automations and the dashboard do not repeat home-specific entity IDs. The weekly Schedule helper is the only UI-created exception.
 
 | Mapping helper | Value to configure |
 |---|---|
@@ -168,25 +168,64 @@ Unavailable or non-numeric power sources make the corresponding internal sensor 
 
 ---
 
-## Files
+## Configuration layout
+
+The Easee setup uses Home Assistant [packages](https://www.home-assistant.io/docs/configuration/packages/) to keep the feature together while making each file's YAML domain clear from its name:
 
 | File | Purpose |
 |---|---|
-| `configuration.yaml` | Central site-ID/entity mapping, stable template sensors, Home Assistant helpers, and mode scripts. Integrate with your existing configuration. |
-| `automations.yaml` | One-time settings initialization, the 10-second charging controller, disconnect reset, Shelly automations, and mobile mode notification. |
+| `configuration.yaml` | Copy/paste snippet for enabling the `packages/` directory; merge it into your server's existing file, do not replace that full file. |
+| `packages/easee_charging_entities.yaml` | Central site mapping, Easee/Marstek template sensors, and charging helpers. |
+| `packages/easee_mode_scripts.yaml` | Scripts that select the Easee charging modes. |
+| `packages/easee_charging_controller_automations.yaml` | Settings initialization, the 10-second controller, and disconnect reset automations. |
+| `packages/easee_mode_controls_automations.yaml` | Shelly button/LED and mobile mode-selection automations. |
+| `automations.yaml` | Standard automation list include for unrelated or standalone automations. |
 | `ui.yaml` | Lovelace card with mode buttons, stable internal charger sensors, schedule, and editable charging settings. Paste into a manual card. |
+
+Merge the snippet in this repository's `configuration.yaml` into your server's existing `configuration.yaml`:
+
+```yaml
+homeassistant:
+  packages: !include_dir_named packages
+```
+
+If `homeassistant:` already exists, add `packages:` under that section instead of creating a second root key. Keep your existing `automation: !include automations.yaml`, `script: !include scripts.yaml`, and `scene: !include scenes.yaml` entries; package automations and scripts are merged alongside those includes. Home Assistant merges list-based package domains such as `automation` and `template`; entity-keyed helpers and scripts must have unique IDs.
+
+The main configuration can keep its existing solar/PV `template:` list. The Easee entities package defines one `template:` key, including the combined `sensor.marstek_power_import`; Home Assistant merges that list with the main configuration. Do not duplicate the Easee or Marstek template entities in the main configuration.
+
+### Adding an unrelated automation
+
+For a one-off automation, add another list item to your existing `automations.yaml`; the file contains the list entries directly and should not have an enclosing `automation:` key. For example:
+
+```yaml
+- id: example_unrelated_automation
+  alias: Example unrelated automation
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.example
+      to: "on"
+  actions:
+    - action: light.turn_on
+      target:
+        entity_id: light.example
+```
+
+If you want that feature kept in its own file, create a uniquely named package such as `packages/garden_automations.yaml` with an `automation:` list at its root. The packages directory is loaded automatically, and Home Assistant merges its automation list with the Easee packages and the standard `automations.yaml` include. Use unique automation IDs; helper and script keys must also be unique across packages.
 
 ---
 
 ## Home Assistant setup
 
-1. Copy `automations.yaml` beside your Home Assistant `configuration.yaml`, then integrate this repository's configuration. Update the YAML-defined `input_text` site-mapping values for the Easee device ID, source entities, and Shelly ID/entities.
-2. In **Settings → Devices & Services → Helpers**, create the **Easee Charging Schedule** helper with entity ID `schedule.easee_charging_schedule` and configure weekday/weekend blocks.
-3. Ensure each phone runs the Home Assistant Companion App and has a Mobile App `device_tracker` that reports `home`; the automation discovers these devices automatically.
-4. Before reloading Home Assistant or enabling the new automations, stop/disable Node-RED's Easee writes. This is a direct replacement; do not run both writers together.
-5. Restart Home Assistant, confirm configuration validation succeeds, and check the persistent notifications and automation traces. The HA initialization automation seeds the six amperage settings once on first setup; later user changes are preserved. The new outside-schedule helper defaults to its 0 A minimum.
-6. Add the card in `ui.yaml` to a Lovelace dashboard (Edit dashboard → Add card → Manual → paste YAML).
-7. **Disable the Easee schedule** in the Easee app (or set it to always allow charging; the HA automation manages limits through the dynamic current limit API).
+1. Copy the `packages` folder into your Home Assistant configuration directory and merge the package loader above into your existing `configuration.yaml`.
+2. Remove the old Easee `input_text`, `input_number`, `input_boolean`, `input_select`, inline `script`, and Easee/Marstek template definitions from the server's `configuration.yaml`; keep unrelated integrations and solar/PV template sensors. The package now provides the combined Marstek power sensor.
+3. Remove the seven Easee automations from the server's existing `automations.yaml` to avoid loading duplicate automation IDs. Keep any unrelated automations there; the repository's `automations.yaml` contains `[]` as a replacement when there are no other entries.
+4. Update the package's YAML-defined `input_text` site-mapping values for the Easee device ID, source entities, and Shelly ID/entities.
+5. In **Settings → Devices & Services → Helpers**, create the **Easee Charging Schedule** helper with entity ID `schedule.easee_charging_schedule` and configure weekday/weekend blocks.
+6. Ensure each phone runs the Home Assistant Companion App and has a Mobile App `device_tracker` that reports `home`; the automation discovers these devices automatically.
+7. Before reloading Home Assistant or enabling the new automations, stop/disable Node-RED's Easee writes. This is a direct replacement; do not run both writers together.
+8. Check the Home Assistant configuration, restart, and review persistent notifications and automation traces. The initialization automation seeds the six amperage settings once on first setup; later user changes are preserved. The new outside-schedule helper defaults to its 0 A minimum.
+9. Add the card in `ui.yaml` to a Lovelace dashboard (Edit dashboard → Add card → Manual → paste YAML).
+10. **Disable the Easee schedule** in the Easee app (or set it to always allow charging; the HA automation manages limits through the dynamic current limit API).
 
 ## Rollback
 
