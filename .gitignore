@@ -1,6 +1,7 @@
 # Visual Studio
 .vs/
-.vscode/
+.vscode/*
+!.vscode/settings.json
 *.suo
 *.user
 *.userosscache

@@ -1,0 +1,341 @@
+automation:
+  # Automations to toggle modes from Shelly button presses
+  - id: shelly_input0_btn_down_toggle_solar
+    alias: "Shelly Input 0 btn_down toggles Solar mode"
+    description: >-
+      A button-down click on Shelly channel 1 selects Solar only, or returns to
+      Default if Solar only is already selected.
+    mode: single
+    trigger:
+      - platform: event
+        event_type: shelly.click
+    # Accept only button-down events from the configured Shelly device on channel 1.
+    condition:
+      - condition: template
+        value_template: >
+          {% set d = trigger.event.data %}
+          {% set configured_device = states('input_text.easee_site_shelly_device_id') | lower %}
+          {% if (d.device|string).lower() != configured_device %}
+            {{ false }}
+          {% else %}
+            {{ (d.click_type|string).lower() == 'btn_down' and (d.channel is not none and (d.channel|int) == 1) }}
+          {% endif %}
+    # Toggle Solar only off to Default; otherwise select Solar only.
+    action:
+      - choose:
+          - conditions:
+              - condition: state
+                entity_id: input_select.easee_charging_mode
+                state: "Solar only"
+            sequence:
+              - service: script.easee_mode_default
+          - conditions:
+              - condition: state
+                entity_id: input_select.easee_charging_mode
+                state: "Boost"
+            sequence:
+              - service: script.easee_mode_solar_only
+        default:
+          - service: script.easee_mode_solar_only
+
+  - id: shelly_input1_btn_down_toggle_boost
+    alias: "Shelly Input 1 btn_down toggles Boost mode"
+    description: >-
+      A button-down click on Shelly channel 2 selects Boost, or returns to
+      Default if Boost is already selected.
+    mode: single
+    trigger:
+      - platform: event
+        event_type: shelly.click
+    # Accept only button-down events from the configured Shelly device on channel 2.
+    condition:
+      - condition: template
+        value_template: >
+          {% set d = trigger.event.data %}
+          {% set configured_device = states('input_text.easee_site_shelly_device_id') | lower %}
+          {% if (d.device|string).lower() != configured_device %}
+            {{ false }}
+          {% else %}
+            {{ (d.click_type|string).lower() == 'btn_down' and (d.channel is not none and (d.channel|int) == 2) }}
+          {% endif %}
+    # Toggle Boost off to Default; otherwise select Boost.
+    action:
+      - choose:
+          - conditions:
+              - condition: state
+                entity_id: input_select.easee_charging_mode
+                state: "Boost"
+            sequence:
+              - service: script.easee_mode_default
+          - conditions:
+              - condition: state
+                entity_id: input_select.easee_charging_mode
+                state: "Solar only"
+            sequence:
+              - service: script.easee_mode_boost
+        default:
+          - service: script.easee_mode_boost
+
+
+  # Keep both Shelly LEDs synchronized with the selected mode. Entity IDs come
+  # from easee_charging_entities.yaml; a missing output entity is reported by the timeout.
+  - alias: "Sync Shelly outputs to Easee mode"
+    id: sync_shelly_outputs_to_easee_mode
+    description: >-
+      Updates the two configured Shelly indicators to reflect Default, Solar
+      only, or Boost mode.
+    trigger:
+      - platform: state
+        entity_id: input_select.easee_charging_mode
+      - platform: homeassistant
+        event: start
+    action:
+      # Wait up to 30 seconds for both configured output entities to become available.
+      - wait_template: >
+          {% set output_0 = states('input_text.easee_site_shelly_output_0_entity') %}
+          {% set output_1 = states('input_text.easee_site_shelly_output_1_entity') %}
+          {{ output_0 not in ['', 'unknown', 'unavailable'] and
+             output_1 not in ['', 'unknown', 'unavailable'] and
+             states(output_0) not in ['unknown', 'unavailable'] and
+             states(output_1) not in ['unknown', 'unavailable'] }}
+        timeout: '00:00:30'
+        continue_on_timeout: true
+      # Synchronize the LEDs only after both mappings resolve to available entities.
+      - if:
+          - condition: template
+            value_template: "{{ wait.completed }}"
+        then:
+          # Default turns both outputs off; Solar only and Boost each turn on their indicator.
+          - choose:
+              - conditions:
+                  - condition: state
+                    entity_id: input_select.easee_charging_mode
+                    state: "Default"
+                sequence:
+                  - service: switch.turn_off
+                    data:
+                      entity_id: "{{ states('input_text.easee_site_shelly_output_0_entity') }}"
+                  - service: switch.turn_off
+                    data:
+                      entity_id: "{{ states('input_text.easee_site_shelly_output_1_entity') }}"
+              - conditions:
+                  - condition: state
+                    entity_id: input_select.easee_charging_mode
+                    state: "Solar only"
+                sequence:
+                  - service: switch.turn_on
+                    data:
+                      entity_id: "{{ states('input_text.easee_site_shelly_output_0_entity') }}"
+                  - service: switch.turn_off
+                    data:
+                      entity_id: "{{ states('input_text.easee_site_shelly_output_1_entity') }}"
+              - conditions:
+                  - condition: state
+                    entity_id: input_select.easee_charging_mode
+                    state: "Boost"
+                sequence:
+                  - service: switch.turn_on
+                    data:
+                      entity_id: "{{ states('input_text.easee_site_shelly_output_1_entity') }}"
+                  - service: switch.turn_off
+                    data:
+                      entity_id: "{{ states('input_text.easee_site_shelly_output_0_entity') }}"
+          - service: persistent_notification.dismiss
+            data:
+              notification_id: easee_shelly_outputs_error
+        else:
+          # Surface unresolved output mappings instead of attempting switch calls.
+          - service: persistent_notification.create
+            data:
+              notification_id: easee_shelly_outputs_error
+              title: Easee Shelly indicators were not updated
+              message: >-
+                The configured Shelly output entities were unavailable after
+                waiting 30 seconds. Check the site mapping in easee_charging_entities.yaml.
+
+  # notification on car connect
+  - id: easee_mode_choice_on_car_connect
+    alias: "Easee: choose a charging mode when a car connects"
+    description: >-
+      Clears stale notifications on startup and asks home users to choose a mode
+      on car connection, applying the first valid response.
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: sensor.easee_control_charger_status
+        from: "disconnected"
+        id: car_connected
+      - trigger: homeassistant
+        event: start
+        id: home_assistant_start
+    # Resolve notification targets and determine whether this run is a test or a live connection.
+    variables:
+      test_mode: >-
+        {{ trigger is not defined or trigger is none or trigger.get('platform') is none }}
+      connected_statuses:
+        - ready_to_charge
+        - awaiting_start
+        - charging
+        - completed
+      home_notify_services: >-
+        {% set ns = namespace(services=[]) %}
+        {% for entity_id in integration_entities('mobile_app') %}
+          {% if entity_id.startswith('device_tracker.') and is_state(entity_id, 'home') %}
+            {% set device_name = device_attr(entity_id, 'name') %}
+            {% if device_name %}
+              {% set ns.services = ns.services + ['notify.mobile_app_' ~ slugify(device_name)] %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.services | unique | list }}
+      notification_tag: easee_mode_choice
+    actions:
+      # Make response IDs unique to this automation run so stale button taps cannot be applied.
+      - variables:
+          action_default: "{{ 'EASEE_DEFAULT_' ~ context.id }}"
+          action_boost: "{{ 'EASEE_BOOST_' ~ context.id }}"
+          action_solar_only: "{{ 'EASEE_SOLAR_ONLY_' ~ context.id }}"
+      # On Home Assistant startup, clear old mode prompts and exit without changing the mode.
+      - if:
+          - condition: trigger
+            id: home_assistant_start
+        then:
+          - repeat:
+              for_each: "{{ home_notify_services }}"
+              sequence:
+                - action: "{{ repeat.item }}"
+                  continue_on_error: true
+                  data:
+                    message: clear_notification
+                    data:
+                      tag: "{{ notification_tag }}"
+          - stop: Cleared old mode-choice notifications after Home Assistant startup
+      # Stop when no Companion App devices at home can receive the prompt.
+      - if:
+          - condition: template
+            value_template: "{{ home_notify_services | length == 0 }}"
+        then:
+          - stop: No Home Assistant Mobile App notification targets could be resolved for phones at home
+      # Allow charger state to settle, then continue only for a test run or a connected car.
+      - delay: "00:00:03"
+      - condition: template
+        value_template: >-
+          {{ test_mode or states('sensor.easee_control_charger_status') in connected_statuses }}
+      # Send the same actionable mode choices to every eligible phone.
+      - repeat:
+          for_each: "{{ home_notify_services }}"
+          sequence:
+            - action: "{{ repeat.item }}"
+              continue_on_error: true
+              data:
+                title: >-
+                  {{ "Test: choose a charging mode" if test_mode else "New charging session" }}
+                message: >-
+                  {{ "This is a test." if test_mode else "A car is connected to the Easee charger." }}
+                  Current charging mode: {{ states('input_select.easee_charging_mode') }}.
+                  Choose Default, Boost, or Solar only.
+                  {{ "The charging mode will not change during this test."
+                     if test_mode
+                     else "Without a choice, the current mode stays unchanged." }}
+                data:
+                  tag: "{{ notification_tag }}"
+                  group: easee_charging
+                  priority: high
+                  ttl: 0
+                  url: /lovelace/laden
+                  clickAction: /lovelace/laden
+                  actions:
+                    - action: "{{ action_default }}"
+                      title: Default
+                      authenticationRequired: true
+                    - action: "{{ action_boost }}"
+                      title: Boost
+                      authenticationRequired: true
+                    - action: "{{ action_solar_only }}"
+                      title: Solar only
+                      authenticationRequired: true
+      # Wait for one of this run's mode choices, a disconnect, or the configured timeout.
+      - wait_for_trigger:
+          - trigger: event
+            event_type: mobile_app_notification_action
+            event_data:
+              action: "{{ action_default }}"
+            id: default
+          - trigger: event
+            event_type: mobile_app_notification_action
+            event_data:
+              action: "{{ action_boost }}"
+            id: boost
+          - trigger: event
+            event_type: mobile_app_notification_action
+            event_data:
+              action: "{{ action_solar_only }}"
+            id: solar_only
+          - trigger: state
+            entity_id: sensor.easee_control_charger_status
+            to: "disconnected"
+            id: disconnected
+        timeout: "{{ '00:10:00' if test_mode else '24:00:00' }}"
+        continue_on_timeout: true
+      # Remove the prompt from all eligible phones after a response or timeout.
+      - repeat:
+          for_each: "{{ home_notify_services }}"
+          sequence:
+            - action: "{{ repeat.item }}"
+              continue_on_error: true
+              data:
+                message: clear_notification
+                data:
+                  tag: "{{ notification_tag }}"
+      # Test runs report the received choice but never change the actual charging mode.
+      - if:
+          - condition: template
+            value_template: "{{ test_mode }}"
+        then:
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: >-
+                      {{ wait.completed and wait.trigger is not none and
+                         wait.trigger.id in ['default', 'boost', 'solar_only'] }}
+                sequence:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: easee_mode_choice_test_result
+                      title: Mode-selection test succeeded
+                      message: >-
+                        Choice received:
+                        {{ {'default': 'Default', 'boost': 'Boost', 'solar_only': 'Solar only'}.get(wait.trigger.id, 'Unknown') }}.
+                        The charging mode was not changed.
+            default:
+              - action: persistent_notification.create
+                data:
+                  notification_id: easee_mode_choice_test_result
+                  title: Mode-selection test stopped
+                  message: >-
+                    No choice was received during the test, or the car was
+                    disconnected. The charging mode was not changed.
+          - stop: Test completed without changing the charging mode
+      # Apply a response only if it was received before timeout and the car remains connected.
+      - condition: template
+        value_template: >-
+          {{ wait.completed and wait.trigger is not none
+             and wait.trigger.id in ['default', 'boost', 'solar_only']
+             and states('sensor.easee_control_charger_status') in connected_statuses }}
+      # Dispatch the selected notification action to its matching mode script.
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ wait.trigger.id == 'default' }}"
+            sequence:
+              - action: script.easee_mode_default
+          - conditions:
+              - condition: template
+                value_template: "{{ wait.trigger.id == 'boost' }}"
+            sequence:
+              - action: script.easee_mode_boost
+          - conditions:
+              - condition: template
+                value_template: "{{ wait.trigger.id == 'solar_only' }}"
+            sequence:
+              - action: script.easee_mode_solar_only
