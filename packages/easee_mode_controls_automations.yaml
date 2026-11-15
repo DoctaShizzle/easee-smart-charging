@@ -231,9 +231,12 @@ automation:
                 title: >-
                   {{ "Test: choose a charging mode" if test_mode else "New charging session" }}
                 message: >-
-                  {{ "This is a test. Choose Default, Boost, or Solar only; the charging mode will not change."
+                  {{ "This is a test." if test_mode else "A car is connected to the Easee charger." }}
+                  Current charging mode: {{ states('input_select.easee_charging_mode') }}.
+                  Choose Default, Boost, or Solar only.
+                  {{ "The charging mode will not change during this test."
                      if test_mode
-                     else "A car is connected to the Easee charger. Choose Default, Boost, or Solar only. Without a choice, the current mode stays unchanged." }}
+                     else "Without a choice, the current mode stays unchanged." }}
                 data:
                   tag: "{{ notification_tag }}"
                   group: easee_charging
