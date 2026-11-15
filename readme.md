@@ -216,20 +216,13 @@ If you want that feature kept in its own file, create a uniquely named package s
 
 ## Home Assistant setup
 
-1. Copy the `packages` folder into your Home Assistant configuration directory and merge the package loader above into your existing `configuration.yaml`.
-2. Remove the old Easee `input_text`, `input_number`, `input_boolean`, `input_select`, inline `script`, and Easee/Marstek template definitions from the server's `configuration.yaml`; keep unrelated integrations and solar/PV template sensors. The package now provides the combined Marstek power sensor.
-3. Remove the seven Easee automations from the server's existing `automations.yaml` to avoid loading duplicate automation IDs. Keep any unrelated automations there; the repository's `automations.yaml` contains `[]` as a replacement when there are no other entries.
-4. Update the package's YAML-defined `input_text` site-mapping values for the Easee device ID, source entities, and Shelly ID/entities.
-5. In **Settings → Devices & Services → Helpers**, create the **Easee Charging Schedule** helper with entity ID `schedule.easee_charging_schedule` and configure weekday/weekend blocks.
-6. Ensure each phone runs the Home Assistant Companion App and has a Mobile App `device_tracker` that reports `home`; the automation discovers these devices automatically.
-7. Before reloading Home Assistant or enabling the new automations, stop/disable Node-RED's Easee writes. This is a direct replacement; do not run both writers together.
-8. Check the Home Assistant configuration, restart, and review persistent notifications and automation traces. The initialization automation seeds the six amperage settings once on first setup; later user changes are preserved. The new outside-schedule helper defaults to its 0 A minimum.
-9. Add the card in `ui.yaml` to a Lovelace dashboard (Edit dashboard → Add card → Manual → paste YAML).
-10. **Disable the Easee schedule** in the Easee app (or set it to always allow charging; the HA automation manages limits through the dynamic current limit API).
-
-## Rollback
-
-The Node-RED flow is intentionally absent from this branch; recover it from the backup branch if a rollback is needed. Before restoring or enabling any previous controller, first disable the HA charging-controller and disconnect-reset automations. Never leave two controllers writing to Easee.
+1. **Disable the Easee schedule** in the Easee app (or set it to always allow charging; the HA automation manages limits through the dynamic current limit API).
+2. Copy the `packages` folder into your Home Assistant configuration directory and merge the package loader above into your existing `configuration.yaml`.
+3. Update the package's YAML-defined `input_text` site-mapping values for the Easee device ID, source entities, and Shelly ID/entities.
+4. In **Settings → Devices & Services → Helpers**, create the **Easee Charging Schedule** helper with entity ID `schedule.easee_charging_schedule` and configure weekday/weekend blocks.
+5. Ensure each phone runs the Home Assistant Companion App, has notifications enabled, energy saving mode disabled, and has a Mobile App `device_tracker` that reports `home`, so location and location permissions enabled; the automation discovers these devices automatically.
+6. Check the Home Assistant configuration, restart, and review persistent notifications and automation traces. The initialization automation seeds the settings once on first setup; later user changes are preserved.
+7. Add the card in `ui.yaml` to a Lovelace dashboard (Edit dashboard → Add card → Manual → paste YAML).
 
 ---
 
