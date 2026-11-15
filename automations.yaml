@@ -7,8 +7,14 @@
 - id: easee_initialize_charging_settings
   alias: "Easee: initialize charging settings once"
   description: >-
-    Seed the five adjustable amperage helpers with the former Node-RED defaults
-    only while the initialization marker is off; later user changes are preserved.
+    Seed the adjustable amperage helpers once; later user changes are preserved.
+  variables:
+    inside_schedule_min_default_a: 6
+    outside_schedule_min_default_a: 0
+    solar_max_default_a: 32
+    boost_max_default_a: 32
+    solar_only_min_default_a: 0
+    solar_only_max_default_a: 32
   mode: single
   triggers:
     - trigger: time_pattern
@@ -33,29 +39,34 @@
           sequence:
             - action: input_number.set_value
               target:
-                entity_id: input_number.easee_schedule_floor_a
+                entity_id: input_number.easee_inside_schedule_min_a
               data:
-                value: 6
+                value: "{{ inside_schedule_min_default_a }}"
+            - action: input_number.set_value
+              target:
+                entity_id: input_number.easee_outside_schedule_min_a
+              data:
+                value: "{{ outside_schedule_min_default_a }}"
             - action: input_number.set_value
               target:
                 entity_id: input_number.easee_solar_max_a
               data:
-                value: 32
+                value: "{{ solar_max_default_a }}"
             - action: input_number.set_value
               target:
                 entity_id: input_number.easee_boost_max_a
               data:
-                value: 32
+                value: "{{ boost_max_default_a }}"
             - action: input_number.set_value
               target:
                 entity_id: input_number.easee_solar_only_min_a
               data:
-                value: 0
+                value: "{{ solar_only_min_default_a }}"
             - action: input_number.set_value
               target:
                 entity_id: input_number.easee_solar_only_max_a
               data:
-                value: 32
+                value: "{{ solar_only_max_default_a }}"
             - action: input_boolean.turn_on
               target:
                 entity_id: input_boolean.easee_charging_settings_initialized
@@ -68,17 +79,17 @@
             notification_id: easee_settings_initialization_error
             title: Easee settings were not initialized
             message: >-
-              The charging-settings initialization marker is unavailable or
-              invalid. Check input_boolean.easee_charging_settings_initialized.
+              A charging-settings initialization marker is unavailable or
+              invalid. Check the Easee settings initialization helpers.
 
 - id: easee_home_assistant_charging_controller
   alias: "Easee: Home Assistant charging controller"
   description: >-
-    Replaces the Node-RED control loop. Every 10 seconds it validates inputs,
-    calculates netPower as P1 minus Marstek, applies the schedule floor or mode
-    limit with the 1 A dead-band and EV-minimum hysteresis, then writes Easee
-    and synchronizes the commanded-current helper. Invalid inputs cause a
-    persistent notification and no charger write.
+    Every 10 seconds it validates inputs, calculates netPower as P1 minus
+    Marstek, applies the inside/outside schedule minimum or mode limit with the
+    1 A dead-band and EV-minimum hysteresis, then writes Easee and synchronizes
+    the commanded-current helper. Invalid inputs cause a persistent
+    notification and no charger write.
   mode: single
   variables:
     phase_voltage_v: 230      # Power-to-current conversion used by the existing controller.
@@ -116,7 +127,8 @@
           {{ states('sensor.marstek_power_import') if use_marstek_battery else '0' }}
         current_setpoint_raw: "{{ states('input_number.easee_dynamic_current') }}"
         schedule_state: "{{ states('schedule.easee_charging_schedule') }}"
-        schedule_floor_raw: "{{ states('input_number.easee_schedule_floor_a') }}"
+        inside_schedule_min_raw: "{{ states('input_number.easee_inside_schedule_min_a') }}"
+        outside_schedule_min_raw: "{{ states('input_number.easee_outside_schedule_min_a') }}"
         solar_max_raw: "{{ states('input_number.easee_solar_max_a') }}"
         boost_max_raw: "{{ states('input_number.easee_boost_max_a') }}"
         solar_only_min_raw: "{{ states('input_number.easee_solar_only_min_a') }}"
@@ -134,9 +146,12 @@
                    (
                      (current_mode == 'Default' and
                       schedule_state in ['on', 'off'] and
-                      is_number(schedule_floor_raw) and
-                      (schedule_floor_raw | float) >= 0 and
-                      (schedule_floor_raw | float) <= 32 and
+                      is_number(inside_schedule_min_raw) and
+                      (inside_schedule_min_raw | float) >= 0 and
+                      (inside_schedule_min_raw | float) <= 32 and
+                      is_number(outside_schedule_min_raw) and
+                      (outside_schedule_min_raw | float) >= 0 and
+                      (outside_schedule_min_raw | float) <= 32 and
                       is_number(solar_max_raw) and
                       (solar_max_raw | float) >= 0 and
                       (solar_max_raw | float) <= 32)
@@ -171,7 +186,7 @@
                       {% set limited_delta = [max_change_per_cycle_a, [-max_change_per_cycle_a, rounded_delta] | max] | min %}
                     {% endif %}
                     {% if current_mode == 'Default' %}
-                      {% set floor_a = schedule_floor_raw | float if schedule_state == 'on' else 0 %}
+                      {% set floor_a = inside_schedule_min_raw | float if schedule_state == 'on' else outside_schedule_min_raw | float %}
                       {% set ceiling_a = [solar_max_raw | float, floor_a] | max %}
                     {% else %}
                       {% set floor_a = solar_only_min_raw | float %}

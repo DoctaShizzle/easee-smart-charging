@@ -1,18 +1,18 @@
 # Easee Solar Charging
 
-A Home Assistant configuration for smart EV charging with an Easee charging station. The current Node-RED flow is retained during the staged migration.
+A Home Assistant configuration for smart EV charging with an Easee charging station. The live controller and supporting automations are implemented in Home Assistant YAML.
 
 ---
 
 ## Overview
 
-The Easee built-in schedule is **disabled**. The Home Assistant automation directly replaces the Node-RED controller and writes to the charger when the car is connected and required control inputs are valid. Invalid or unavailable inputs produce a persistent notification and no new charger command.
+The Easee built-in schedule is **disabled**. The Home Assistant automation writes directly to the charger when the car is connected and required control inputs are valid. Invalid or unavailable inputs produce a persistent notification and no new charger command.
 
-**Cutover safety:** Stop or disable Node-RED's Easee writes before loading/enabling the Home Assistant controller. Never run both controllers against the same charger. Keep `nodered-flow.json` available for rollback; disable the HA controller before re-enabling Node-RED.
+**Cutover safety:** On an existing installation, stop or disable any previous Node-RED Easee writes before enabling the Home Assistant controller. Never run two controllers against the same charger. The active branch no longer includes the Node-RED flow; restore it from the backup branch if a rollback is needed, and disable HA writes before enabling the previous controller.
 
 There are three modes selectable from the Home Assistant UI:
 
-- **Default**  the permanent mode: follows a configurable weekday/weekend schedule, with automatic solar ramp-up when the house is exporting energy.
+- **Default**  the permanent mode: uses separate minimum-current settings inside and outside a configurable weekday/weekend schedule, with automatic solar ramp-up when the house is exporting energy.
 - **Boost**  session-only: charges at maximum speed immediately, regardless of schedule or solar. Resets to Default when the car unplugs.
 - **Solar only**  session-only: follows solar export only, pausing completely when there is nothing to give. Resets to Default when the car unplugs.
 
@@ -32,20 +32,21 @@ This is the normal, always-on behaviour. It combines scheduled charging with opp
 
 The Home Assistant controller tracks **combined P1 + battery power** (net household power) by default. The `use_marstek_battery` constant can disable battery input; when disabled, battery power is treated as 0 W and control uses P1 alone. Every 10 seconds it calculates whether the house needs to import more, export less, or stay balanced—accounting for both grid flow and battery charge/discharge state when enabled. The charger is adjusted in small 1 A steps to reach a target net power position, preventing oscillation when conditions stabilize.
 
-1. **Inside a schedule window** — `input_number.easee_schedule_floor_a` is the shared minimum current for every active schedule block. From there:
+1. **Inside a schedule window** — `input_number.easee_inside_schedule_min_a` is the shared minimum current for every active schedule block. From there:
    - If combined `netPower` is **below `TARGET_NET_W`** (more surplus than the target), the current ramps **up** toward `input_number.easee_solar_max_a`.
-   - If combined `netPower` is **above `TARGET_NET_W`** (more import or less export than the target), the current ramps **down** toward the schedule floor.
+   - If combined `netPower` is **above `TARGET_NET_W`** (more import or less export than the target), the current ramps **down** toward the inside-schedule minimum.
    - Small adjustments (< 1 A) are ignored to prevent jitter — only moves of ≥1 A are applied, allowing transient spikes to settle.
 
-2. **Outside every schedule window** — the floor drops to 0 A, but the solar+battery tracking still runs with **EV-minimum hysteresis** (`CAR_MIN_A`, default 6 A):
+2. **Outside every schedule window** — `input_number.easee_outside_schedule_min_a` is used as the current floor instead of always using 0 A. At its default of 0 A, solar+battery tracking runs with **EV-minimum hysteresis** (`CAR_MIN_A`, default 6 A):
    - The car either charges at ≥ `CAR_MIN_A` or not at all — values 1–5 A are never commanded (the car ignores them anyway).
    - **OFF → ON**: only when surplus can sustain `CAR_MIN_A` (i.e. `idealDeltaA ≥ CAR_MIN_A`, meaning ≥ 1380 W of net export beyond target).
    - **ON → OFF**: only when the unclamped ideal target drops to 0 or below (real sustained deficit).
    - Between those thresholds the charging state is retained; while charging, the setpoint can still ramp toward the target by up to `MAX_CHANGE_PER_CYCLE` per cycle. This avoids rapid start/stop cycling.
+   - A nonzero outside-schedule minimum of at least `CAR_MIN_A` is a hard floor and can therefore cause grid import when solar/battery surplus is insufficient.
 
-The active windows come from one Home Assistant Schedule helper, `schedule.easee_charging_schedule`. It supports different time blocks for each weekday, so a single helper covers both weekday and weekend schedules. The shared `input_number.easee_schedule_floor_a` value is the minimum current for every active block.
+The active windows come from one Home Assistant Schedule helper, `schedule.easee_charging_schedule`. It supports different time blocks for each weekday, so a single helper covers both weekday and weekend schedules. `input_number.easee_inside_schedule_min_a` controls the inside-schedule minimum, and `input_number.easee_outside_schedule_min_a` controls the floor outside those windows.
 
-When the schedule floor is at least `CAR_MIN_A`, it is guaranteed during active blocks. If it is set below `CAR_MIN_A`, the EV-minimum hysteresis applies instead; the charger will not be commanded to charge at 1–5 A.
+When either applicable schedule minimum is at least `CAR_MIN_A`, it is guaranteed in that schedule state. If it is set below `CAR_MIN_A`, the EV-minimum hysteresis applies instead; the charger will not be commanded to charge at 1–5 A.
 
 ### Boost (session-only)
 
@@ -123,13 +124,14 @@ The following `input_number` helpers are adjustable in Home Assistant and are sh
 
 | Entity | Range | Recommended starting value |
 |---|---:|---:|
-| `input_number.easee_schedule_floor_a` | 0–32 A | 6 A |
+| `input_number.easee_inside_schedule_min_a` | 0–32 A | 6 A |
+| `input_number.easee_outside_schedule_min_a` | 0–32 A | 0 A |
 | `input_number.easee_solar_max_a` | 0–32 A | 32 A |
 | `input_number.easee_boost_max_a` | 0–32 A | 32 A |
 | `input_number.easee_solar_only_min_a` | 0–32 A | 0 A |
 | `input_number.easee_solar_only_max_a` | 0–32 A | 32 A |
 
-`easee_schedule_floor_a` is a shared minimum for all active schedule blocks, not a cap. If it is below `CAR_MIN_A`, the EV-minimum hysteresis applies instead. On first startup, the HA initialization automation seeds these helpers with the recommended values above and marks `input_boolean.easee_charging_settings_initialized` on. Later UI changes are restored across Home Assistant restarts and are not overwritten.
+Both schedule minimums are floors, not caps. A nonzero outside-schedule value of at least `CAR_MIN_A` can cause grid import. If either value is below `CAR_MIN_A`, EV-minimum hysteresis applies instead. On first setup, the initialization automation seeds all six amperage settings and marks `input_boolean.easee_charging_settings_initialized` on. On an existing installation where that marker is already on, the renamed inside-schedule helper starts at its 0 A minimum; set it once to the desired value (the last supplied state of the old helper was 6 A). The new outside-schedule helper also starts at 0 A. Later UI changes are restored across Home Assistant restarts and are not overwritten.
 
 ### Fixed tweakable constants
 
@@ -173,7 +175,6 @@ Unavailable or non-numeric power sources make the corresponding internal sensor 
 | `configuration.yaml` | Central site-ID/entity mapping, stable template sensors, Home Assistant helpers, and mode scripts. Integrate with your existing configuration. |
 | `automations.yaml` | One-time settings initialization, the 10-second charging controller, disconnect reset, Shelly automations, and mobile mode notification. |
 | `ui.yaml` | Lovelace card with mode buttons, stable internal charger sensors, schedule, and editable charging settings. Paste into a manual card. |
-| `nodered-flow.json` | Previous controller retained only as a rollback reference after direct cutover. |
 
 ---
 
@@ -183,13 +184,13 @@ Unavailable or non-numeric power sources make the corresponding internal sensor 
 2. In **Settings → Devices & Services → Helpers**, create the **Easee Charging Schedule** helper with entity ID `schedule.easee_charging_schedule` and configure weekday/weekend blocks.
 3. Ensure each phone runs the Home Assistant Companion App and has a Mobile App `device_tracker` that reports `home`; the automation discovers these devices automatically.
 4. Before reloading Home Assistant or enabling the new automations, stop/disable Node-RED's Easee writes. This is a direct replacement; do not run both writers together.
-5. Restart Home Assistant, confirm configuration validation succeeds, and check the persistent notifications and automation traces. The HA initialization automation seeds the five amperage helpers once; later user changes are preserved.
+5. Restart Home Assistant, confirm configuration validation succeeds, and check the persistent notifications and automation traces. The HA initialization automation seeds the six amperage settings once on first setup; later user changes are preserved. The new outside-schedule helper defaults to its 0 A minimum.
 6. Add the card in `ui.yaml` to a Lovelace dashboard (Edit dashboard → Add card → Manual → paste YAML).
 7. **Disable the Easee schedule** in the Easee app (or set it to always allow charging; the HA automation manages limits through the dynamic current limit API).
 
-## Node-RED rollback reference
+## Rollback
 
-Keep `nodered-flow.json` available until the HA controller is accepted. If rolling back, first disable the HA charging-controller and disconnect-reset automations, then re-enable Node-RED. Never leave both controllers writing to Easee.
+The Node-RED flow is intentionally absent from this branch; recover it from the backup branch if a rollback is needed. Before restoring or enabling any previous controller, first disable the HA charging-controller and disconnect-reset automations. Never leave two controllers writing to Easee.
 
 ---
 
@@ -236,17 +237,17 @@ This dual approach ensures:
 | netPower far above target (strong import) | Current decreases by 1 A (toward floor) |
 | netPower far below target (strong export) | Current increases by 1 A (toward ceiling) |
 | netPower close to target (within ±PHASE_VOLTAGE W) | **Current stays unchanged** — 1A dead-band prevents jitter |
-| Floor limit (Default) | `input_number.easee_schedule_floor_a` inside an active schedule block; 0 A outside |
+| Floor limit (Default) | `input_number.easee_inside_schedule_min_a` when the schedule is active; `input_number.easee_outside_schedule_min_a` otherwise |
 | Ceiling limit (Default & Solar only) | `input_number.easee_solar_max_a` and `input_number.easee_solar_only_max_a` respectively |
 
 The **1 A dead-band** prevents oscillation when the house is close to target. Brief cloud shadows or battery fluctuations won't trigger charger changes — only sustained deviation does.
 
 ### EV-minimum hysteresis (`CAR_MIN_A`)
 
-Outside schedule windows (floor = 0 A), the car's physical minimum charging current creates a step function: it either draws ≥ `CAR_MIN_A` × `PHASE_VOLTAGE` or nothing. The algorithm uses the household power readings and the last commanded setpoint to handle this minimum and avoid repeatedly starting and stopping the charger.
+When the outside-schedule minimum is 0 A, the car's physical minimum charging current creates a step function outside schedule windows: it either draws ≥ `CAR_MIN_A` × `PHASE_VOLTAGE` or nothing. The algorithm uses household power readings and the last commanded setpoint to handle this minimum and avoid repeatedly starting and stopping the charger.
 
 The setpoint is stored in `input_number.easee_dynamic_current` so the UI shows the live target and the value survives a Home Assistant restart.
 
-**Default mode** uses `input_number.easee_schedule_floor_a` as its floor during active schedule blocks. Outside blocks the floor is 0 A, so the car only charges if there is sufficient combined surplus.
+**Default mode** uses `input_number.easee_inside_schedule_min_a` while the schedule is active and `input_number.easee_outside_schedule_min_a` outside it. With an outside minimum of 0 A, off-schedule charging still requires sufficient combined surplus. A nonzero outside minimum of at least `CAR_MIN_A` is enforced even without surplus and can draw from the grid.
 
 **Solar only mode** also allows 0 A floor — the car halts completely when there is insufficient surplus, and restarts automatically when it returns.

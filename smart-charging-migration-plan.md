@@ -2,7 +2,7 @@
 
 **Status:** Draft
 **Created:** 2026-11-13
-**Last updated:** 2026-11-13
+**Last updated:** 2026-11-15
 **Scope:** Replace the Node-RED dependency first, then add provider-independent smart charging in Home Assistant.
 
 ## Executive summary
@@ -15,7 +15,6 @@ The user-facing dashboard is for charging controls and session setup, not cost o
 
 ## Current repository
 
-- [nodered-flow.json](./nodered-flow.json) contains the 10-second charging loop, P1/Marstek calculation, mode logic, helper initialization, Easee limit calls, and disconnect reset.
 - [configuration.yaml](./configuration.yaml) defines Home Assistant helpers, template sensors, and mode scripts.
 - [automations.yaml](./automations.yaml) handles Shelly controls/LEDs and the mobile mode-selection notification.
 - [ui.yaml](./ui.yaml) contains the Lovelace card.
@@ -51,7 +50,7 @@ The current Home Assistant configuration has both a `script: !include scripts.ya
 
 **Rationale:** The user will perform a direct replacement and wants to avoid carrying an extra shadow path. A strict stop-before-start sequence prevents competing writers.
 
-**Consequences:** Validate the HA controller after cutover using Home Assistant traces, entity history, and charger behavior. Keep the Node-RED flow available for rollback, but disable the HA writer before re-enabling Node-RED.
+**Consequences:** Validate the HA controller after cutover using Home Assistant traces, entity history, and charger behavior.
 
 ### 2026-11-13 - Use a 15-minute planner with live current control
 
@@ -74,6 +73,29 @@ The current Home Assistant configuration has both a `script: !include scripts.ya
 - **Active target:** The planner may schedule outside the weekly window.
 
 **Open naming detail:** Decide whether to retain the internal mode value `Default` for compatibility while displaying “Smart” in the UI, or rename the internal option as part of the migration.
+
+### 2026-11-15 - Use separate Default-mode minima inside and outside the schedule
+
+**Status:** Accepted
+
+**Context:** Default mode used one minimum during scheduled windows and a fixed 0 A floor outside them. The user wants to set each schedule state independently.
+
+**Options considered:**
+1. Keep the shared inside-schedule minimum and retain a fixed 0 A floor outside schedule windows.
+2. Add separate inside- and outside-schedule minimum controls selected by the weekly Schedule helper.
+
+**Decision:** Option 2. During an active schedule, use `input_number.easee_inside_schedule_min_a`; otherwise use `input_number.easee_outside_schedule_min_a`. The outside minimum defaults to 0 A. A nonzero outside minimum of at least the EV minimum is a hard floor and can cause grid import. Use the existing `input_boolean.easee_charging_settings_initialized` marker; do not add a separate marker.
+
+**Rationale:** This provides the requested independent settings and clear entity IDs while preserving the existing outside-schedule behavior at the 0 A default.
+
+**Consequences:** The HA controller and dashboard expose/use both minima. Fresh setup initializes both through `input_boolean.easee_charging_settings_initialized`; on an existing setup where that marker is already on, the renamed inside helper starts at its configured 0 A minimum and must be set once to the desired value. The new outside helper starts at 0 A. Both settings restore user changes across restarts. Boost and Solar-only behavior are unchanged.
+
+**Related Decisions:** 2026-11-13 - Define the modes and schedule behavior.
+
+**Open Questions:** None.
+
+**Revisions:**
+- 2026-11-15 - Initially planned to preserve the old entity ID, then superseded that choice after the user clarified the actual helper ID must become `input_number.easee_inside_schedule_min_a`. Reuse the existing initialization marker; no second marker is added.
 
 ### 2026-11-13 - Keep tariff providers separate from the planner
 
@@ -202,9 +224,9 @@ This is the first implementation step. Do not add tariff optimization or solar f
    - Disconnect reset of mode, setpoint, and Easee limit.
    - Shelly button/LED automations and mobile mode-selection/test notification.
 4. Consolidate the duplicate top-level `script:` configuration and update the README's migration/setup instructions.
-5. Before enabling the HA controller, stop/disable the Node-RED flow's Easee writes. This is a direct replacement; no shadow controller or second live writer is used.
-6. Validate the HA controller after cutover with Home Assistant traces, entity history, and charger behavior. Keep a documented rollback sequence: disable HA writes before re-enabling Node-RED.
-7. Remove Node-RED as a required runtime dependency only after all exit criteria pass. Keep the existing flow available in version history for rollback during the migration.
+5. Before enabling the HA controller on an existing installation, stop/disable any Node-RED Easee writes. This is a direct replacement; no shadow controller or second live writer is used.
+6. Validate the HA controller after cutover with Home Assistant traces, entity history, and charger behavior. For rollback, disable HA writes before restoring or enabling a previous controller from the backup branch.
+7. Remove Node-RED as a required runtime dependency. The user has accepted removing its flow from this active branch; recoverability is provided by the separate backup branch.
 
 **Exit criteria**
 
@@ -260,7 +282,7 @@ This planner-only validation phase occurs after the HA controller replaces Node-
 3. Re-run setup using a second-home configuration map to verify that changing site IDs/settings does not require editing planner logic.
 4. Remove obsolete Node-RED setup instructions and document any remaining UI-only tasks (for example the weekly Schedule helper).
 5. Document ENGIE rate-period constants and sensor mapping, direct Open-Meteo API setup/resolution assumptions, car/PV helper setup, dashboard use, troubleshooting, and any optional Python setup.
-6. Remove `nodered-flow.json` from the active setup once the migration is accepted; retain recoverability through version history during rollout.
+6. Keep the active setup Home Assistant-only. The Node-RED flow is absent from this branch and can be restored from the user's backup branch if needed.
 
 ## Validation plan
 
@@ -309,7 +331,7 @@ Use Home Assistant configuration validation and observe the direct controller af
 
 | Risk | Mitigation |
 |---|---|
-| Two controllers write to Easee at the same time | Stop Node-RED writes before enabling the HA controller. For rollback, disable HA writes before re-enabling Node-RED; never run both writers concurrently. |
+| Two controllers write to Easee at the same time | Stop any existing Node-RED writes before enabling the HA controller. For rollback, disable HA writes before restoring/enabling the prior controller; never run both writers concurrently. |
 | PV forecast is approximate or unavailable | Use a single aggregate array model, verify forecast resolution, re-plan from live P1/Marstek and delivered energy, and notify/fall back to schedule in Smart mode. Do not use historical load/production data. |
 | Tariff data is provider-specific or incomplete | Normalize through adapters; validate period constants and reject missing/stale interval data explicitly. |
 | YAML/Jinja optimizer becomes too complex | Keep the planner isolated behind a stable HA interface; allow a small tested local Python component as the documented fallback. |
@@ -318,7 +340,7 @@ Use Home Assistant configuration validation and observe the direct controller af
 
 ## Current design state
 
-Step 1 is complete per user acceptance on 2026-11-13. YAML syntax/duplicate-key checks and a local nine-case current-calculation comparison against the Node-RED function were performed in this repository session; no Home Assistant runtime configuration check was run here. Any further issues observed by the user will be handled as follow-up fixes. Smart scheduling, tariff adapters, direct Open-Meteo forecasting, and the session UI remain planned work. The supplied vehicle/PV characteristics and the no-history/no-overview constraints are recorded above; PV DC capacity, tariff period boundaries, usable battery capacities, and effective per-car AC limits remain open.
+Step 1 is complete per user acceptance on 2026-11-13. The live controller is Home Assistant-only; the old Node-RED flow was removed from this active branch on 2026-11-15 at the user's request, with a separate backup branch retained by the user. A follow-up change adds distinct inside/outside schedule minima to Default mode, renamed across the YAML, automation, and dashboard references; the new outside minimum defaults to 0 A. Smart scheduling, tariff adapters, direct Open-Meteo forecasting, and the session UI remain planned work. The supplied vehicle/PV characteristics and the no-history/no-overview constraints are recorded above; PV DC capacity, tariff period boundaries, usable battery capacities, and effective per-car AC limits remain open.
 
 ## Revisions
 
@@ -326,3 +348,4 @@ Step 1 is complete per user acceptance on 2026-11-13. YAML syntax/duplicate-key 
 - 2026-11-13 - Updated from user feedback: direct Open-Meteo API attempt, supplied vehicle and PV details, ENGIE rate-period constants, manual dashboard session flow, no historical estimates or user-facing overviews, and Smart-mode scheduled fallback.
 - 2026-11-13 - Removed the Step 1 HA shadow-controller approach per user preference; require stopping Node-RED before direct HA cutover, while keeping planner-output validation separate from live Easee writes.
 - 2026-11-13 - Marked Step 1 complete per user acceptance; future observed defects will be handled as follow-up fixes.
+- 2026-11-15 - Added separate inside/outside schedule minima with the renamed inside helper ID, reused the existing initialization marker, and removed the Node-RED flow from the active branch per user direction.

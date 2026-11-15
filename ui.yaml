@@ -126,8 +126,10 @@ cards:
         entities:
           - entity: schedule.easee_charging_schedule
             name: Charging Schedule
-          - entity: input_number.easee_schedule_floor_a
-            name: Schedule Floor
+          - entity: input_number.easee_inside_schedule_min_a
+            name: Inside Schedule Minimum
+          - entity: input_number.easee_outside_schedule_min_a
+            name: Outside Schedule Minimum
           - entity: input_number.easee_solar_max_a
             name: Solar Maximum
           - entity: input_number.easee_boost_max_a

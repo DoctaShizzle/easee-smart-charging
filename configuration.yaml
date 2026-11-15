@@ -122,8 +122,15 @@ input_number:
     icon: mdi:current-ac
 
   # These settings are user-adjustable; omit initial so Home Assistant restores their last values.
-  easee_schedule_floor_a:
-    name: Easee Schedule Floor
+  easee_inside_schedule_min_a:
+    name: Easee Inside Schedule Minimum
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+    icon: mdi:current-ac
+  easee_outside_schedule_min_a:
+    name: Easee Outside Schedule Minimum
     min: 0
     max: 32
     step: 1
@@ -159,7 +166,7 @@ input_number:
     icon: mdi:current-ac
 
 input_boolean:
-  # The controller sets this after seeding the five adjustable amperage helpers once.
+  # Tracks one-time initialization of the adjustable amperage helpers.
   easee_charging_settings_initialized:
     name: Easee Charging Settings Initialized
     icon: mdi:check-circle-outline
