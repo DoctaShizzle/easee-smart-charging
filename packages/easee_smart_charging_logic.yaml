@@ -1,0 +1,356 @@
+# Solar forecast and session behavior remain separate from installation inputs and tariff policy.
+rest:
+  - resource_template: >-
+      https://api.open-meteo.com/v1/forecast?latitude={{ state_attr('zone.home', 'latitude') }}&longitude={{ state_attr('zone.home', 'longitude') }}&minutely_15=global_tilted_irradiance_instant&tilt=20&azimuth=45&timezone=Europe%2FBrussels&timeformat=unixtime&forecast_minutely_15=288
+    scan_interval: 900
+    timeout: 20
+    sensor:
+      - name: Easee Open-Meteo Raw Solar Forecast
+        unique_id: easee_open_meteo_raw_solar_forecast
+        value_template: "{{ value_json.get('minutely_15', {}).get('time', []) | count }}"
+        json_attributes:
+          - minutely_15
+          - minutely_15_units
+          - utc_offset_seconds
+          - timezone
+          - timezone_abbreviation
+
+template:
+  - sensor:
+      # Selects the static profile record for the currently selected vehicle.
+      - name: Easee Selected Vehicle Profile
+        unique_id: easee_selected_vehicle_profile
+        availability: >
+          {% set profiles_raw = state_attr('sensor.easee_installation_defaults', 'vehicle_profiles') %}
+          {% set profiles = profiles_raw | from_json if profiles_raw not in [none, '', 'unknown', 'unavailable'] else {} %}
+          {{ profiles is mapping and states('input_select.easee_session_vehicle') in profiles }}
+        state: >
+          {% set profiles_raw = state_attr('sensor.easee_installation_defaults', 'vehicle_profiles') %}
+          {% set profiles = profiles_raw | from_json if profiles_raw not in [none, '', 'unknown', 'unavailable'] else {} %}
+          {% set vehicle = states('input_select.easee_session_vehicle') %}
+          {{ profiles.get(vehicle, {}) | to_json if profiles is mapping else '{}' }}
+
+      # Derives the selected vehicle's AC power ceiling from one shared profile record and formula.
+      - name: Easee Selected Vehicle Maximum AC Power
+        unique_id: easee_selected_vehicle_max_ac_power
+        unit_of_measurement: kW
+        availability: >
+          {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
+          {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+          {% set supply = states('input_select.easee_site_electrical_system') %}
+          {% set capacity = profile.get('usable_capacity_kwh') if profile is mapping else none %}
+          {% set charger = profile.get('onboard_charger_rating_kw') if profile is mapping else none %}
+          {% set onboard_phases = profile.get('onboard_charger_phases') if profile is mapping else none %}
+          {% set phases_220 = profile.get('phases_on_3x220_v') if profile is mapping else none %}
+          {% set max_current = states('sensor.easee_site_maximum_charger_current') %}
+          {{ supply in ['3x220 V', '3x400 V + N'] and
+             is_number(capacity) and (capacity | float) > 0 and
+             is_number(charger) and (charger | float) > 0 and
+             is_number(onboard_phases) and (onboard_phases | int) in [1, 2, 3] and
+             is_number(max_current) and (max_current | float) > 0 and
+             phases_220 in [1, 2] }}
+        state: >
+          {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
+          {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+          {% set supply = states('input_select.easee_site_electrical_system') %}
+          {% set charger_kw = profile.get('onboard_charger_rating_kw', 0) | float(0) %}
+          {% set onboard_phases = profile.get('onboard_charger_phases', 0) | int(0) %}
+          {% set site_phases = profile.get('phases_on_3x220_v', 0) | int(0) if supply == '3x220 V' else 3 %}
+          {% set phases = [onboard_phases, site_phases] | min %}
+          {% set phase_current_a = (charger_kw * 1000 / (onboard_phases * 230)) | round(0) | int if onboard_phases > 0 else 0 %}
+          {% set max_current_a = states('sensor.easee_site_maximum_charger_current') | float(0) %}
+          {% set allowed_current_a = [phase_current_a, max_current_a] | min %}
+          {% set phase_voltage_v = 220 if supply == '3x220 V' else 230 %}
+          {% if charger_kw > 0 and phases > 0 and max_current_a > 0 %}
+            {{ [charger_kw, (phases * phase_voltage_v * allowed_current_a / 1000)] | min | round(2) }}
+          {% else %}
+            {{ none }}
+          {% endif %}
+        attributes:
+          vehicle: "{{ states('input_select.easee_session_vehicle') }}"
+          supply_system: "{{ states('input_select.easee_site_electrical_system') }}"
+          usable_capacity_kwh: >
+            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
+            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+            {% if profile is mapping and is_number(profile.get('usable_capacity_kwh')) %}
+              {{ profile.get('usable_capacity_kwh') }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          onboard_charger_rating_kw: >
+            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
+            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+            {% if profile is mapping and is_number(profile.get('onboard_charger_rating_kw')) %}
+              {{ profile.get('onboard_charger_rating_kw') }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          onboard_charger_phases: >
+            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
+            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+            {% if profile is mapping and profile.get('onboard_charger_phases') in [1, 2, 3] %}
+              {{ profile.get('onboard_charger_phases') }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          maximum_phases_on_site: >
+            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
+            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+            {% set supply = states('input_select.easee_site_electrical_system') %}
+            {% set onboard_phases = profile.get('onboard_charger_phases', 0) | int(0) if profile is mapping else 0 %}
+            {% set site_phases = profile.get('phases_on_3x220_v', 0) | int(0) if supply == '3x220 V' and profile is mapping else 3 %}
+            {% if onboard_phases in [1, 2, 3] and site_phases > 0 %}
+              {{ [onboard_phases, site_phases] | min }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          maximum_current_per_phase_a: >
+            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
+            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+            {% set charger_kw = profile.get('onboard_charger_rating_kw', 0) | float(0) if profile is mapping else 0 %}
+            {% set onboard_phases = profile.get('onboard_charger_phases', 0) | int(0) if profile is mapping else 0 %}
+            {% set max_current_a = states('sensor.easee_site_maximum_charger_current') | float(0) %}
+            {% if charger_kw > 0 and onboard_phases > 0 and max_current_a > 0 %}
+              {{ [((charger_kw * 1000 / (onboard_phases * 230)) | round(0) | int), max_current_a] | min }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          calculation: >-
+            The profile's onboard-charger rating and phase count determine current per phase;
+            the selected supply phases and configured charger-current limit cap the result.
+
+      # Exposes the status and forecast horizon before any planner can use solar data.
+      - name: Easee Open-Meteo Forecast Status
+        unique_id: easee_open_meteo_forecast_status
+        state: >-
+          {% set entity = 'sensor.easee_open_meteo_raw_solar_forecast' %}
+          {% if states(entity) in ['unknown', 'unavailable'] %}
+            provider_unavailable
+          {% else %}
+            {% set forecast = state_attr(entity, 'minutely_15') %}
+            {% if forecast is not mapping %}
+              invalid_payload
+            {% else %}
+              {% set times = forecast.get('time', []) %}
+              {% set values = forecast.get('global_tilted_irradiance_instant', []) %}
+              {% set units = state_attr(entity, 'minutely_15_units') %}
+              {% set ns = namespace(valid=(times | length > 1 and times | length == values | length)) %}
+              {% for index in range(0, (times | length) - 1) %}
+                {% if not is_number(times[index]) or
+                      not is_number(times[index + 1]) or
+                      ((times[index + 1] | int) - (times[index] | int)) != 900 %}
+                  {% set ns.valid = false %}
+                {% endif %}
+              {% endfor %}
+              {% for value in values %}
+                {% if not is_number(value) %}
+                  {% set ns.valid = false %}
+                {% endif %}
+              {% endfor %}
+              {% set updated_at = as_timestamp(states[entity].last_updated, 0) %}
+              {% if units is not mapping or units.get('global_tilted_irradiance_instant') != 'W/m²' %}
+                invalid_units
+              {% elif not ns.valid %}
+                invalid_or_non_15_minute_payload
+              {% elif updated_at <= 0 or as_timestamp(now()) - updated_at > 1800 %}
+                stale
+              {% elif not is_state('input_boolean.easee_open_meteo_native_15m_verified', 'on') %}
+                best_effort_ready
+              {% else %}
+                ready
+              {% endif %}
+            {% endif %}
+          {% endif %}
+        attributes:
+          source: Open-Meteo minutely_15.global_tilted_irradiance_instant
+          unit: W/m²
+          interval_minutes: 15
+          native_resolution_verified: "{{ is_state('input_boolean.easee_open_meteo_native_15m_verified', 'on') }}"
+          source_updated_at_utc: >
+            {% set entity = 'sensor.easee_open_meteo_raw_solar_forecast' %}
+            {% if states(entity) not in ['unknown', 'unavailable'] %}
+              {{ as_timestamp(states[entity].last_updated, 0) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          forecast_start_utc: >
+            {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
+            {% if forecast is mapping and forecast.get('time', []) | length > 0 %}
+              {{ (forecast.get('time', [])[0] | int) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          forecast_end_utc: >
+            {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
+            {% if forecast is mapping and forecast.get('time', []) | length > 0 %}
+              {{ ((forecast.get('time', [])[-1] | int) + 900) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          forecast_horizon_hours: >
+            {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
+            {% set times = forecast.get('time', []) if forecast is mapping else [] %}
+            {% if times | length > 1 %}
+              {{ (((times[-1] | int) - (times[0] | int) + 900) / 3600) | round(1) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+
+      # Publishes validated instantaneous solar intervals and reports whether resolution is best effort.
+      - name: Easee Normalized Solar Forecast
+        unique_id: easee_normalized_solar_forecast
+        availability: "{{ states('sensor.easee_open_meteo_forecast_status') in ['ready', 'best_effort_ready'] }}"
+        state: >
+          {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
+          {% set times = forecast.get('time', []) if forecast is mapping else [] %}
+          {% if times | length > 1 %}
+            {{ (((times[-1] | int) - (times[0] | int) + 900) / 3600) | round(1) }}
+          {% else %}
+            {{ none }}
+          {% endif %}
+        unit_of_measurement: h
+        attributes:
+          interval_minutes: 15
+          irradiance_unit: W/m²
+          source: Open-Meteo minutely_15.global_tilted_irradiance_instant
+          timezone: Europe/Brussels
+          native_resolution_verified: "{{ is_state('input_boolean.easee_open_meteo_native_15m_verified', 'on') }}"
+          source_updated_at_utc: "{{ state_attr('sensor.easee_open_meteo_forecast_status', 'source_updated_at_utc') }}"
+          forecast_start_utc: "{{ state_attr('sensor.easee_open_meteo_forecast_status', 'forecast_start_utc') }}"
+          forecast_end_utc: "{{ state_attr('sensor.easee_open_meteo_forecast_status', 'forecast_end_utc') }}"
+          intervals: >
+            {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
+            {% set times = forecast.get('time', []) if forecast is mapping else [] %}
+            {% set values = forecast.get('global_tilted_irradiance_instant', []) if forecast is mapping else [] %}
+            {% set ns = namespace(items=[]) %}
+            {% for index in range(0, times | length) %}
+              {% set end_ts = times[index + 1] | int if index + 1 < times | length else (times[index] | int) + 900 %}
+              {% set ns.items = ns.items + [{
+                'start_utc': (times[index] | int) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                'end_utc': end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                'global_tilted_irradiance_instant_w_m2': values[index] | float
+              }] %}
+            {% endfor %}
+            {{ ns.items }}
+
+script:
+  # Validates explicit session inputs before arming a target while retaining the accepted Default fallback.
+  easee_start_smart_session:
+    alias: Easee Start Smart Session
+    description: >-
+      Validates the selected car, SoC values, departure, and explicit confirmation
+      before arming a session; Step 2 leaves the accepted live controller unchanged.
+    mode: single
+    sequence:
+      - variables:
+          vehicle: "{{ states('input_select.easee_session_vehicle') }}"
+          start_soc: "{{ states('input_number.easee_session_start_soc_percent') | float(-1) }}"
+          target_soc: "{{ states('input_number.easee_session_target_soc_percent') | float(-1) }}"
+          departure_ts: "{{ as_timestamp(states('input_datetime.easee_session_departure'), 0) }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{
+                    is_state('input_boolean.easee_session_inputs_confirmed', 'on') and
+                    not is_state('input_boolean.easee_smart_session_active', 'on') and
+                    vehicle in ['VW ID.3', 'Peugeot e-Expert'] and
+                    is_number(states('sensor.easee_site_pv_capacity')) and
+                    (states('sensor.easee_site_pv_capacity') | float) > 0 and
+                    is_number(states('sensor.easee_site_pv_inverter_limit')) and
+                    (states('sensor.easee_site_pv_inverter_limit') | float) > 0 and
+                    is_number(states('sensor.easee_selected_vehicle_max_ac_power')) and
+                    start_soc >= 0 and start_soc < 100 and
+                    target_soc > start_soc and target_soc <= 100 and
+                    departure_ts > as_timestamp(now()) and
+                    states('sensor.easee_control_charger_status') in
+                      ['ready_to_charge', 'awaiting_start', 'charging', 'completed']
+                  }}
+            sequence:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.easee_smart_session_active
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.easee_session_inputs_confirmed
+              - action: script.easee_mode_default
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: easee_smart_session_input_error
+        default:
+          # Reports invalid or incomplete inputs without arming a session or changing the charging mode.
+          - action: persistent_notification.create
+            data:
+              notification_id: easee_smart_session_input_error
+              title: Easee smart session was not started
+              message: >-
+                Select a supported vehicle, enter a valid start and target SoC,
+                choose a future departure, confirm the visible inputs, and make
+                sure the vehicle is connected and static PV inputs are valid.
+                No session was armed.
+
+  # Ends the manual session and returns mode selection to the accepted Default behavior.
+  easee_stop_smart_session:
+    alias: Easee Stop Smart Session
+    sequence:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.easee_smart_session_active
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.easee_session_inputs_confirmed
+      - action: script.easee_mode_default
+
+automation:
+  # Disarms the session and requires reconfirmation after session, site, or selected-profile changes.
+  - id: easee_invalidate_session_confirmation_on_edit
+    alias: "Easee: reset session after input changes"
+    description: >-
+      Disarms the current session and clears its confirmation when a selected
+      session value, site setting, or selected vehicle profile changes.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id:
+          - input_select.easee_session_vehicle
+          - input_number.easee_session_start_soc_percent
+          - input_number.easee_session_target_soc_percent
+          - input_datetime.easee_session_departure
+          - input_select.easee_site_electrical_system
+          - sensor.easee_selected_vehicle_profile
+          - sensor.easee_site_pv_capacity
+          - sensor.easee_site_pv_inverter_limit
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_session_inputs_confirmed
+        state: "on"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id:
+            - input_boolean.easee_session_inputs_confirmed
+            - input_boolean.easee_smart_session_active
+
+  # Clears session state after a stable disconnect without issuing another charger command.
+  - id: easee_clear_smart_session_on_disconnect
+    alias: "Easee: clear smart session after disconnect"
+    description: >-
+      Clears the Step 2 session state after a stable disconnect; the existing
+      controller remains the only Easee limit writer.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.easee_control_charger_status
+        for: "00:00:10"
+    conditions:
+      - condition: template
+        value_template: >
+          {{ states('sensor.easee_control_charger_status') not in
+             ['ready_to_charge', 'awaiting_start', 'charging', 'completed'] }}
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.easee_smart_session_active
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.easee_session_inputs_confirmed

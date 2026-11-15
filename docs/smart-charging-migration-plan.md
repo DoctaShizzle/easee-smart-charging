@@ -1,35 +1,38 @@
 # Easee Smart-Charging Design and Migration Plan
 
-- **Status:** In progress — Step 1 accepted; deployment preflight pending; Step 2 not started
-- **Version:** 1.0
-- **Last updated:** 2026-11-15
+- **Status:** In progress — Step 1 accepted; deployment preflight passed per user confirmation; Step 2 implementation complete, validation pending
+- **Version:** 1.1
+- **Last updated:** 2026-11-16
 - **Author:** Repository maintainers
 - **Scope:** Maintain the accepted Home Assistant controller, verify its server deployment, then add provider-independent smart charging in gated phases.
 
 ## Overview and current status
 
-The migration has two goals: preserve the existing charging behavior in Home Assistant, then add tariff- and forecast-aware scheduling without weakening the P1/Marstek live-control loop. The Home Assistant implementation of Step 1 was accepted, and the repository is organized into feature-specific packages.
+The migration has two goals: preserve the existing charging behavior in Home Assistant, then add tariff- and forecast-aware scheduling without weakening the P1 and aggregate home-battery live-control loop. The Home Assistant implementation of Step 1 was accepted, and the repository is organized into feature-specific packages. The user confirmed that deployment preflight passed and authorized Step 2 on 2026-11-15; the Home Assistant trace and configuration-check evidence remain on the server.
 
-Deployment preflight remains pending because the trace supplied for diagnosis showed the former `schedule_floor_raw` input, while the repository controller expects separate inside- and outside-schedule minima. Confirm the server is loading the current packages and only one Easee controller before planner work begins.
+Step 2's repository implementation follows the user-approved structure: static installation mappings/defaults, site and vehicle selectors, amperage helpers, and YAML-only PV values are centralized; per-session SoC helpers and other runtime entities live with the charging entities; vehicle facts use a static profile table and one generic calculation; and the tariff adapter owns its direct source IDs, schedules, and response script. The vehicle profile records onboard charger phase count separately from 3x220 V phase capability. Home Assistant requires fixed numeric helper bounds and initial values, so amperage helper definitions are co-located with installation current limits. PV values have one YAML source and are exposed as read-only sensors. The planner-facing tariff contract hides provider details. The user accepted a best-effort forecast approach; the adapter requests instantaneous GTI and labels unverified model resolution instead of claiming native 15-minute data. The user also approved a 48-hour tariff source-age limit; the actual source cadence is not assumed and older values fail closed. Step 2 is not marked complete because the actual forecast horizon at `zone.home` and target Home Assistant configuration/runtime validation remain outstanding.
 
-**Step 2 remains not started.** This documentation update is not authorization to implement it. Begin Step 2 only after the user explicitly says they are ready and its entry gates pass.
+The Open-Meteo instantaneous-GTI request was checked against a public API sample, but that does not verify the home's model coverage or horizon. Best-effort data are explicitly distinguished from verified native-resolution data. Do not mark Step 2 complete or start Step 3 until the remaining Home Assistant validation gates pass.
 
 ## Current repository and deployment status
 
 - [configuration.yaml](../configuration.yaml) is a paste-in package-loader reference, not a replacement for the server's full configuration.
-- [packages/easee_charging_entities.yaml](../packages/easee_charging_entities.yaml) defines site mappings, template sensors, and helpers.
+- [packages/easee_installation_inputs.yaml](../packages/easee_installation_inputs.yaml) centralizes static site mappings/current limits, site and vehicle selectors, amperage helpers, YAML-only PV values, defaults, and vehicle profile facts.
+- [packages/easee_charging_entities.yaml](../packages/easee_charging_entities.yaml) defines the per-session SoC helpers, other runtime helpers, and stable source wrappers.
 - [packages/easee_mode_scripts.yaml](../packages/easee_mode_scripts.yaml) defines the charging-mode scripts.
-- [packages/easee_charging_controller_automations.yaml](../packages/easee_charging_controller_automations.yaml) contains settings initialization, the live controller, and disconnect reset automations.
+- [packages/easee_charging_controller_automations.yaml](../packages/easee_charging_controller_automations.yaml) contains the live controller and disconnect reset automation.
 - [packages/easee_mode_controls_automations.yaml](../packages/easee_mode_controls_automations.yaml) contains Shelly and mobile-notification automations.
+- [packages/easee_tariff_adapter.yaml](../packages/easee_tariff_adapter.yaml) owns the static tariff schedules and provider-neutral response script.
+- [packages/easee_smart_charging_logic.yaml](../packages/easee_smart_charging_logic.yaml) contains session lifecycle logic and the Open-Meteo adapter.
 - The server's `automations.yaml` is the standard automation-list include; preserve unrelated automations in that file.
 - [ui.yaml](../ui.yaml) contains the Lovelace card.
 - [readme.md](../readme.md) documents setup and known configuration caveats.
 
-Home Assistant packages group Easee configuration by feature and YAML domain. Add the package loader under the server's existing `homeassistant:` key; do not create a duplicate root key. Package `automation` and `template` lists can coexist with the server's corresponding lists. Keep unrelated automations in the server's `automations.yaml` or give another feature its own package.
+Home Assistant packages group Easee configuration by feature and responsibility. Installation-time values are centralized in one package; tariff policy/response handling and session/solar logic remain separate. Add the package loader under the server's existing `homeassistant:` key; do not create a duplicate root key. Package `automation` and `template` lists can coexist with the server's corresponding lists. Keep unrelated automations in the server's `automations.yaml` or give another feature its own package.
 
 ### Deployment preflight
 
-The trace supplied for diagnosis appears to be from an older server-side controller: it snapshots `schedule_floor_raw` and `input_number.easee_schedule_floor_a`, while the repository controller uses `inside_schedule_min_raw` and `outside_schedule_min_raw`. Before Step 2:
+The trace supplied for diagnosis appeared to be from an older server-side controller: it snapshotted `schedule_floor_raw` and `input_number.easee_schedule_floor_a`, while the repository controller uses `inside_schedule_min_raw` and `outside_schedule_min_raw`. The user subsequently confirmed that the deployment preflight passed on 2026-11-15. The checks below remain the required evidence whenever the server configuration changes:
 
 1. Copy the current package files to the server and merge the package loader into the existing configuration.
 2. Remove only obsolete Easee controller entries and duplicate Easee definitions; retain unrelated automations and templates.
@@ -42,7 +45,7 @@ If any check fails, resolve the loaded configuration first. Do not start planner
 
 ### In scope
 
-- Preserve the current P1/Marstek balancing, Easee limit handling, weekly schedule, mode behavior, helper initialization, notifications, and disconnect cleanup.
+- Preserve the current P1 and aggregate home-battery balancing, Easee limit handling, weekly schedule, mode behavior, helper initialization, notifications, and disconnect cleanup.
 - Keep site-specific device/entity mappings centralized, fixed constants clearly grouped, and semi-static/user-adjustable values as Home Assistant entities.
 - Add manual car profiles, per-session inputs, ENGIE tariff normalization, direct Open-Meteo forecast inputs, and a 15-minute planner.
 - Keep the approximately 10-second live controller authoritative for immediate current changes.
@@ -63,7 +66,7 @@ Planner output may be evaluated offline or in simulation before live integration
 
 | ID | Requirement | Chunk(s) | Implementation / validation phase(s) | Completion evidence |
 |---|---|---|---|---|
-| R1 | Preserve current charging, P1/Marstek balancing, modes, schedule behavior, and cleanup. | C1, C5 | Step 1 baseline; Step 4 regression validation | Accepted HA baseline plus passing mode/schedule/P1/Marstek/disconnect checks after integration. |
+| R1 | Preserve current charging, P1 and aggregate home-battery balancing, modes, schedule behavior, and cleanup. | C1, C5 | Step 1 baseline; Step 4 regression validation | Accepted HA baseline plus passing mode/schedule/P1/home-battery/disconnect checks after integration. |
 | R2 | Centralize site mappings and keep the setup portable and clearly documented. | C1, C6 | Step 1; Step 5 portability validation | Stable mapping wrappers, setup documentation, and second-home setup requiring no planner/control edits. |
 | R3 | Support manual car selection, start/target SoC, departure time, and explicit session start. | C3, C5 | Step 2 implementation; Step 4 session validation | Helper/dashboard checks and traces showing only a valid explicit Start arms Smart mode. |
 | R4 | Normalize tariff and solar-forecast data into timestamped planning inputs. | C3 | Step 2 | Adapter checks confirm units, local-time intervals, source, freshness, and explicit unavailable states. |
@@ -74,8 +77,8 @@ Planner output may be evaluated offline or in simulation before live integration
 
 ## Current design
 
-- The accepted baseline uses Home Assistant packages for Easee entities/helpers/templates, mode scripts, controller automations, and mode-control automations.
-- The Home Assistant live controller preserves P1/Marstek balancing and is the only intended Easee limit writer. The active branch does not require the Node-RED flow.
+- The accepted baseline uses Home Assistant packages for static installation inputs, runtime entities, mode scripts, controller automations, and mode controls; smart-charging session/solar logic and the tariff adapter are separate packages.
+- The Home Assistant live controller preserves P1 and aggregate home-battery balancing and is the only intended Easee limit writer. The active branch does not require the Node-RED flow.
 - Default mode uses separate `input_number.easee_inside_schedule_min_a` and `input_number.easee_outside_schedule_min_a` helpers; the outside minimum defaults to 0 A and both use the existing settings-initialization marker.
 - Boost and Solar-only remain distinct modes. The repository implementation is accepted, but the latest trace means the target server's loaded configuration still needs the deployment preflight above.
 
@@ -85,12 +88,14 @@ Planner output may be evaluated offline or in simulation before live integration
 
 | Component | Responsibility |
 |---|---|
-| Site configuration | Centralize Easee, charger, P1, Marstek, Shelly, and tariff source IDs; expose stable internal entities. |
+| Installation inputs | Centralize static Easee/P1/home-battery/Shelly mappings and limits, site/vehicle selectors, amperage helpers, YAML-only PV values, defaults, and vehicle facts. |
+| Runtime entities | Define per-session SoC helpers, runtime boolean/mode/datetime helpers, and stable wrappers. |
+| Stable entity wrappers | Expose internal entities for the live controller without repeating site-specific source IDs. |
 | Session helpers and dashboard | Store selected car, start SoC, target SoC, departure date/time, and armed/active state; expose a validated Start action. |
-| Tariff adapter | Convert ENGIE import/injection prices and their time bands into provider-neutral local-time intervals. |
+| Tariff adapter | Read the six direct ENGIE import/injection entities and YAML time bands behind one provider-neutral interval response script. |
 | Solar adapter | Fetch and validate Open-Meteo forecast data, then estimate aggregate PV output using configured system properties. |
 | 15-minute planner | Allocate energy or a charging envelope to intervals based on price, solar opportunity, deadline, and limits. |
-| Live controller | Continue P1/Marstek feedback at the existing cadence and apply the planner's active-slot limit without surrendering immediate control. |
+| Live controller | Continue P1 and aggregate home-battery feedback at the existing cadence and apply the planner's active-slot limit without surrendering immediate control. |
 | Notifications | Prompt for session setup and report missing, stale, invalid, or infeasible inputs when user action is required. |
 
 ### Data flow
@@ -98,7 +103,7 @@ Planner output may be evaluated offline or in simulation before live integration
 1. The session form supplies the selected car, start/target SoC, and departure time.
 2. Provider adapters produce timestamped, validated tariff and solar inputs.
 3. The planner calculates a feasible 15-minute energy envelope and remaining target energy.
-4. The live controller combines that envelope with current P1/Marstek readings and writes the Easee limit.
+4. The live controller combines that envelope with current P1 and aggregate home-battery readings and writes the Easee limit.
 5. Measured delivered energy feeds the next plan; forecasts never replace live balancing.
 
 ### Input contracts
@@ -108,29 +113,31 @@ Planner output may be evaluated offline or in simulation before live integration
 - Local-time interval start and end.
 - Import price in EUR/kWh; injection/export price when available.
 - Provider/source and freshness/availability.
-- ENGIE peak, off-peak, and super-off-peak time rules as clearly grouped YAML constants. The rate sensors alone do not define those periods.
+- Three native Home Assistant Schedule entities for the supplied peak, off-peak, and super-off-peak time rules, defined in YAML and independent of the direct price-sensor references. The rate sensors alone do not define those periods.
+- Planner calls `script.easee_get_normalized_tariff_intervals` with `response_variable`; six mapped source entities remain adapter-private.
 
 **Solar forecast**
 
-- Direct Open-Meteo API data with timestamps, forecast values, and freshness/quality metadata.
-- Verify that the API provides suitable 15-minute radiation data for the required location and horizon; do not treat interpolated hourly data as true 15-minute observations.
+- Direct Open-Meteo instantaneous-GTI data with timestamps, values, units, and freshness/quality metadata.
+- Use the 15-minute endpoint as best effort when native model resolution is unknown; report that state explicitly and do not claim interpolated values are native 15-minute data.
+- Record the returned horizon at `zone.home` when the package is loaded in Home Assistant.
 - Model multiple arrays as one approximate southwest-facing array at 20 degrees, capped by the 8 kW AC inverter limit. The installed PV panel DC capacity in kWp is still required.
-- Do not use historical household load or PV production. Live P1 and Marstek data remain authoritative.
+- Do not use historical household load or PV production. Live P1 and aggregate home-battery data remain authoritative.
 
 **Vehicle and session**
 
-| Car | Supplied capacity | Supplied charging notes |
-|---|---:|---|
-| VW ID.3 | 58 kWh | 1- or 2-phase capability on the 3x220 V service; 11 kW onboard rating is for 3-phase charging. |
-| Peugeot e-Expert | 68 kWh | 1-phase capability on the 3x220 V service; 11 kW onboard rating is for 3-phase charging. |
+| Car | Supplied capacity | Onboard charger | 3x220 V capability |
+|---|---:|---|---|
+| VW ID.3 | 58 kWh | 11 kW, 3 phases | 2 phases |
+| Peugeot e-Expert | 68 kWh | 11 kW, 3 phases | 1 phase |
 
-Confirm usable capacity and effective AC power/current for each vehicle on the 3x220 V installation. Do not assume either car can charge at 11 kW. Enter session values manually; do not add vehicle integrations.
+The profile keeps onboard charger phase count separate from phase capability on 3x220 V. Confirm the supplied facts and effective AC power/current for each vehicle; do not assume either car can charge at 11 kW. Enter session values manually; do not add vehicle integrations.
 
 ### Mode and missing-data behavior
 
 - **Default / Smart:** With no active target, the weekly schedule remains a hard allowed window. With an active target, plan toward the requested SoC by departure; grid energy is allowed when required and feasible, and the planner may use slots outside the weekly window.
 - **Smart input loss:** If required tariff or forecast data is missing or stale, notify and return to existing scheduled behavior. The target is not guaranteed during fallback.
-- **Solar-only:** Best-effort progress without grid import; preserve the existing P1/Marstek balancing behavior. If forecast data is missing, notify and retain the live no-grid control. Never fall back to a schedule that could import grid energy.
+- **Solar-only:** Best-effort progress without grid import; preserve the existing P1 and aggregate home-battery balancing behavior. If forecast data is missing, notify and retain the live no-grid control. Never fall back to a schedule that could import grid energy.
 - **Boost:** Charge immediately at the configured maximum, without tariff or forecast scheduling.
 - **Session setup:** On plug-in, continue scheduled behavior and notify the user. The notification links to a dashboard form for car, SoC, and departure inputs. Only Start arms the session and switches it to Smart.
 - Invalid or infeasible session inputs must not silently start a plan. The mobile notification is a prompt/link, not a general dropdown-and-slider form.
@@ -138,9 +145,10 @@ Confirm usable capacity and effective AC power/current for each vehicle on the 3
 
 ### Configuration conventions
 
-- Put site-specific IDs in one documented mapping area and have automations, templates, and Lovelace use stable internal entities.
-- Define fixed algorithm and ENGIE time-band constants clearly at the start of the relevant YAML sections.
-- Keep semi-static values, such as vehicle capacities/limits and PV system properties, as Home Assistant entities; keep per-session values in helpers.
+- Put site-specific IDs, static current limits, selectors, amperage helpers, and YAML-only PV values in one documented installation-input package; have automations, templates, and Lovelace use stable internal entities.
+- Keep fixed algorithm constants clearly grouped; represent the static ENGIE rate bands as YAML-defined native Schedule entities.
+- Keep onboard charger rating, onboard phase count, and 3x220 V capability as distinct vehicle profile facts; keep per-session SoC values in runtime helpers.
+- Keep `input_number` bounds and initial values fixed; co-locate installation-adjusted values with installation inputs and runtime/session state with runtime entities.
 - Keep constants separate from editable values. A required unavailable input must fail explicitly; do not substitute a plausible-looking default.
 - Do not assume YAML anchors provide shared scope across separate packages and Lovelace files.
 
@@ -165,19 +173,20 @@ The plan describes the current design and remaining work; accepted rationale and
 
 | Input or decision | Supplied/known | Required before |
 |---|---|---|
-| Home electrical service | 3x220 V | Confirm per-car effective AC power/current and charger/circuit limit before energy feasibility is calculated. |
-| VW ID.3 | 58 kWh; 1- or 2-phase capability; 11 kW onboard rating on 3 phases | Confirm usable capacity and effective AC power/current on 3x220 V. |
-| Peugeot e-Expert | 68 kWh; 1-phase capability; 11 kW onboard rating on 3 phases | Confirm usable capacity and effective AC power/current on 3x220 V. |
-| ENGIE tariff periods | Existing import and injection price sensors; three rate categories | Supply exact weekday/weekend and time boundaries before mapping future intervals. Keep them as YAML constants. |
-| PV system | 8 kW AC inverter; multiple arrays approximated as southwest/20 degrees; no historical data | Supply total installed PV panel DC capacity in kWp before estimating forecast power. |
-| Open-Meteo | Direct API preferred; planner intervals are 15 minutes | Verify actual radiation variable resolution and forecast horizon before using it. |
+| Home electrical service | 3x220 V | Supplied; derive each car's AC ceiling from voltage, charger rating, and supported phases. |
+| VW ID.3 | 58 kWh usable; 11 kW onboard rating on 3 phases; 2-phase support on 3x220 V | Supplied; derived ceiling is about 7.04 kW at 3x220 V. |
+| Peugeot e-Expert | 68 kWh usable; 11 kW onboard rating on 3 phases; 1-phase support on 3x220 V | Supplied; derived ceiling is about 3.52 kW at 3x220 V. |
+| ENGIE tariff periods | Existing import/injection price sources and supplied weekday/weekend boundaries | Encoded as three YAML Schedule entities; verify the mapped sensor units and update cadence. |
+| PV system | 9 kWp DC; 8 kW AC inverter; aggregate southwest/20-degree model; no historical data | Supplied and stored as Home Assistant profile helpers. |
+| Open-Meteo | Direct API; instantaneous GTI; 288 15-minute samples requested | Best effort is accepted and labeled; after loading in Home Assistant, record the actual horizon for `zone.home`. Keep the native-resolution flag off unless model coverage is verified. |
+| ENGIE source freshness | Adapter rejects prices older than 48 hours | The user approved this as the maximum source age; the integration's actual reporting cadence is not assumed. |
 | Mode selector label | Existing internal `Default` mode | Decide before Step 4 whether the UI label becomes “Smart” while retaining the internal value, or the internal option is renamed. |
 | Solar-only forecast loss | Solar-only must never import grid energy | No open behavior decision: notify and retain no-grid control; never use a potentially grid-importing schedule fallback. |
 | Planner runtime | Home Assistant YAML preferred | Consider local Python only if YAML/Jinja cannot express and test the optimizer reliably; document any added setup. |
 
 ## Phased execution plan
 
-The plan is expressed in Markdown: the requirement traceability table maps requirements to chunks, phases, and completion evidence; the chunk inventory and dependency map show sequencing. Every phase below defines its boundary, objectives, prerequisites, outputs, exit criteria, pre-flight/post-phase gates, failure behavior, checkpoint, and state handoff. Step 2 remains blocked pending explicit authorization and its input-readiness gate.
+The plan is expressed in Markdown: the requirement traceability table maps requirements to chunks, phases, and completion evidence; the chunk inventory and dependency map show sequencing. Every phase below defines its boundary, objectives, prerequisites, outputs, exit criteria, pre-flight/post-phase gates, failure behavior, checkpoint, and state handoff. Step 2 is authorized and its repository implementation is complete; its completion gate remains open for external forecast and Home Assistant validation.
 
 ### Checkpoint record convention
 
@@ -203,7 +212,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 **Requirements:** R1, R2, R6, R8.
 
 **Objectives**
-- Preserve the 10-second controller cadence, connected-state gating, P1/Marstek calculation, battery setting, modes, limits, and disconnect cleanup.
+- Preserve the 10-second controller cadence, connected-state gating, P1 and aggregate home-battery calculation, battery setting, modes, limits, and disconnect cleanup.
 - Centralize site mappings and stable entities; retain one-time helper initialization and document setup.
 - Remove Node-RED as a required runtime and use a direct single-writer cutover.
 
@@ -211,7 +220,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - Existing behavior and its mode/schedule rules are documented.
 
 **Outputs**
-- Four domain-labeled Easee packages, dashboard references, and migration/setup documentation.
+- Home Assistant Easee packages, dashboard references, and migration/setup documentation.
 - A Home Assistant controller that preserves the accepted baseline behavior.
 
 **Pre-flight validation gate — direct cutover safety**
@@ -222,7 +231,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 
 **Exit criteria**
 - [x] The user accepted Step 1.
-- [x] Representative mode, schedule, P1, Marstek, and disconnect behavior has a documented parity basis.
+- [x] Representative mode, schedule, P1, aggregate home-battery, and disconnect behavior has a documented parity basis.
 - [x] Invalid or unavailable required inputs do not produce a new charger-limit command.
 - [x] No shadow controller or second live Easee writer was introduced.
 
@@ -241,7 +250,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 
 ### Deployment preflight — Verify the deployed Home Assistant configuration
 
-**Status:** Pending; **Chunk:** C2
+**Status:** Passed per user confirmation on 2026-11-15; **Chunk:** C2
 **Phase boundary:** Start from the accepted repository packages. End only when the server loads the current definitions, has exactly one Easee controller, and produces a fresh trace using the current helpers; pass that evidence to Step 2.
 **Requirements:** R8.
 
@@ -263,10 +272,12 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - **On failure:** Stop, record the failed check and trace/config evidence, then remediate or mark preflight blocked. Do not start planner work.
 
 **Exit criteria**
-- [ ] Home Assistant configuration validation passes.
-- [ ] A fresh trace snapshots `inside_schedule_min_raw` and `outside_schedule_min_raw`.
-- [ ] Exactly one loaded automation has ID `easee_home_assistant_charging_controller`.
-- [ ] Unrelated automations and template features remain present.
+- [x] Home Assistant configuration validation passes.
+- [x] A fresh trace snapshots `inside_schedule_min_raw` and `outside_schedule_min_raw`.
+- [x] Exactly one loaded automation has ID `easee_home_assistant_charging_controller`.
+- [x] Unrelated automations and template features remain present.
+
+**Evidence note:** These checks are recorded as passed based on the user's confirmation. The server-side validation result, trace, and loaded-automation list were not copied into the repository.
 
 **Post-phase validation gate**
 - Re-run Home Assistant configuration validation after the final server edit/reload.
@@ -279,42 +290,50 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - **Verify:** Re-run configuration validation and confirm exactly one controller and a fresh trace using current helper names.
 - **Rollback:** If consistency cannot be proven, leave Step 2 blocked and keep the last validated server configuration.
 
-**State transfer to Step 2:** Carry the validated package revision, package-loader location, configuration result, single-controller confirmation, and fresh trace reference. PV capacity, car limits/capacities, ENGIE periods, and Open-Meteo data resolution remain open until verified in Step 2.
+**State transfer to Step 2:** Carry the user-confirmed package/configuration validation, single-controller confirmation, and fresh trace from 2026-11-15. Vehicle/PV values and ENGIE rate boundaries have since been supplied; actual Open-Meteo resolution and horizon at `zone.home` remain open.
 
 ### Step 2 — Add session helpers and normalize provider inputs
 
-**Status:** Not started; **Chunk:** C3
-**Phase boundary:** Start only after deployment preflight passes, the user explicitly authorizes Step 2, and the required input owners/sources are confirmed. End with validated session helpers and normalized adapters ready for offline planning; no planner may consume unverified data.
+**Status:** Implementation complete; completion gate blocked on external and Home Assistant validation; **Chunk:** C3
+**Phase boundary:** Start from the user-confirmed passing deployment preflight, explicit Step 2 authorization, and supplied profile/tariff inputs. End only when the session helpers and normalized adapters are validated; no planner may consume unverified data.
 **Requirements:** R3, R4, R7, R8.
 
 **Objectives**
-- Define manual car profiles and per-session helpers for car, SoC, departure, and session state.
-- Define semi-static PV/vehicle values as Home Assistant entities; keep fixed period/algorithm constants grouped.
+- Define one static vehicle profile row per car and use one generic AC-ceiling calculation; keep session values in helpers.
+- Centralize static installation mappings/current limits, site and vehicle selectors, amperage helpers, YAML-only PV values, defaults, and vehicle facts; keep per-session SoC helpers with the charging entities and seed automations beside their logic.
 - Implement the ENGIE tariff adapter and direct Open-Meteo input adapter behind provider-neutral contracts.
 
 **Prerequisites**
-- Deployment preflight passes.
-- The user explicitly authorizes starting Step 2.
+- Deployment preflight passed per user confirmation on 2026-11-15.
+- The user explicitly authorized Step 2.
+- Vehicle capacities, charger ratings and phase counts, 3x220 V capability, tariff bands, and PV values have been supplied.
 
 **Outputs**
-- Session helpers and a validated dashboard input contract.
-- Timestamped, normalized tariff and solar inputs with explicit units, freshness, and failure state.
+- Centralized installation inputs plus session helpers and a Lovelace form with validation, confirmation, and automatic reconfirmation after edits.
+- Three YAML-defined tariff schedules and one response script with normalized intervals, source/unit/age metadata, and explicit failures.
+- A direct Open-Meteo REST adapter and normalized instantaneous-irradiance intervals, labeled best effort until location-specific native resolution is verified.
 
 **Pre-flight validation gate — authorization and input readiness**
-- Confirm the deployment-preflight exit criteria pass and the user has explicitly said to begin Step 2.
-- Verify vehicle, tariff, PV, and forecast values required by each adapter to be activated.
+- Deployment preflight and explicit authorization are user-confirmed; vehicle, tariff-band, and PV inputs are supplied and encoded.
+- Keep any adapter inactive when its required source is missing or stale. Best-effort Open-Meteo data may be exposed with an explicit unverified-resolution status, as accepted by the user; keep the native-verification helper off until model coverage is proven.
 - **On failure:** Do not start Step 2, or keep the affected adapter inactive. Record the missing input/evidence; do not invent values or silently use a placeholder.
 
 **Exit criteria**
-- [ ] Usable car capacity and effective AC limit are confirmed for each supported vehicle.
-- [ ] ENGIE weekday/weekend rate boundaries and installed PV DC capacity are supplied.
-- [ ] Open-Meteo radiation resolution and forecast horizon are verified for the home's location.
-- [ ] Every planner input has a unit, source, timestamp/availability rule, and failure behavior.
-- [ ] No planner input relies on a silent placeholder or inferred default.
+- [x] Usable capacities and derived AC ceilings are recorded for each supported vehicle: 58 kWh/7.04 kW for the ID.3 and 68 kWh/3.52 kW for the e-Expert on 3x220 V.
+- [x] Supplied ENGIE weekday/weekend boundaries and 9 kWp PV capacity are encoded; the 8 kW inverter cap is recorded.
+- [x] Open-Meteo requests instantaneous GTI; unverified model resolution is exposed as best effort, as accepted by the user.
+- [ ] Load the adapter in Home Assistant and record the actual forecast horizon at `zone.home`; do not mark model-native resolution as verified without evidence.
+- [x] Planner inputs expose units, sources, timestamps/availability, and explicit failure states; the tariff adapter's 48-hour source-age limit is surfaced.
+- [x] No unverified forecast or missing price is silently replaced with a usable value.
+- [x] The user approved the explicit 48-hour maximum source age; older or invalid price sources fail unavailable.
+- [ ] Load the package in Home Assistant and pass configuration validation; verify the new entities, schedules, and scripts are created.
+
+**Repository-level checks completed:** all seven Home Assistant packages and the Lovelace card parse as YAML without duplicate keys; 145 Jinja templates compile with Home Assistant-specific filters stubbed; all 672 weekly quarter-hour starts map to exactly one tariff band; a synthetic tariff request returns correctly banded and unit-normalized intervals, while a source older than 48 hours fails closed; the static vehicle table produces 7.04 kW and 3.52 kW on 3x220 V and 11 kW for the ID.3 on 3x400 V + N, and a synthetic single-phase onboard charger is capped by its configured current limit; YAML PV values of 9 kWp and 8 kW are exposed through read-only sensors and required by session validation; and session/site/profile edits clear confirmation and disarm the session. A synthetic 288-sample instantaneous-GTI payload was previously verified to normalize into contiguous 900-second intervals spanning 72 hours, and a public API sample returned 288 instant-GTI values in W/m² at 900-second spacing. These checks do not replace Home Assistant configuration/runtime validation or the location-specific forecast-horizon check.
 
 **Post-phase validation gate**
-- Validate helper/profile definitions and adapter outputs against their units, interval boundaries, freshness rules, and invalid/unavailable behavior.
+- Validate helper/profile definitions, session disarming and confirmation invalidation after edits, tariff interval boundaries/source checks, and solar unit/interval/freshness checks on Home Assistant.
 - Confirm each R3/R4/R7 output is covered by recorded checks and the baseline controller remains independent of the new inputs.
+- Confirm Home Assistant reports the actual horizon at `zone.home`, and that forecast status distinguishes `best_effort_ready` from verified `ready`; a public sample request is not location-specific evidence.
 - **On failure:** Stop before Step 3, record the failed check and evidence, and remediate or mark Step 2 blocked.
 
 **Checkpoint — Step 2 to Step 3**
@@ -323,7 +342,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - **Verify:** Re-run configuration validation and confirm the baseline controller behaves independently of the new inputs; rerun adapter checks after restoring.
 - **Rollback:** Do not enable a planner that consumes missing or unverified inputs.
 
-**State transfer to Step 3:** Carry normalized intervals, verified vehicle/PV/site limits, input freshness/failure rules, and recorded adapter evidence. Resolve any critical missing values before planner tests; record the implementation and open decisions in this plan and the active session checkpoint.
+**State transfer to Step 3:** Carry normalized intervals, verified vehicle/PV/site limits, input freshness/failure rules, and Home Assistant adapter evidence. Do not start Step 3 until all Step 2 exit criteria pass; the location-specific forecast gate and target Home Assistant configuration/runtime validation are still open.
 
 ### Step 3 — Validate the rolling planner offline
 
@@ -377,7 +396,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 
 **Objectives**
 - Apply the planner's current-slot energy envelope to the existing live controller.
-- Keep P1/Marstek balancing, battery-neutral behavior, hysteresis, dead band, and current ramp active.
+- Keep P1 and aggregate home-battery balancing, battery-neutral behavior, hysteresis, dead band, and current ramp active.
 - Add target-session behavior and explicit handling for missing data, infeasible targets, invalid profiles, and disconnection.
 
 **Prerequisites**
@@ -399,7 +418,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - [ ] Smart uses grid energy only as needed and feasible; missing tariff/forecast data notifies and returns to schedule.
 - [ ] Solar-only never imports from the grid, including when its forecast is missing.
 - [ ] Boost remains immediate and independent of planning.
-- [ ] No-target weekly schedule enforcement and existing P1/Marstek control remain intact.
+- [ ] No-target weekly schedule enforcement and existing P1/home-battery control remain intact.
 - [ ] Actual delivered energy updates remaining target energy and subsequent plans.
 
 **Post-phase validation gate**
@@ -510,7 +529,7 @@ The requirement-to-phase mapping is in [Requirements traceability](#requirements
 ### Current-behavior parity
 
 - Schedule on/off and unavailable schedule state.
-- P1 import/export signs; Marstek charging/discharging signs; battery enabled/disabled.
+- P1 import/export signs; aggregate home-battery charging/discharging signs; battery enabled/disabled.
 - EV minimum current start/stop thresholds and behavior around the dead band.
 - Current floor/ceiling and per-cycle ramp limits.
 - Default, Boost, and Solar-only transitions.
@@ -523,7 +542,7 @@ The requirement-to-phase mapping is in [Requirements traceability](#requirements
 - Target already met, target feasible, target infeasible, and departure across local-time/DST boundaries.
 - Lowest-cost intervals are ranked correctly; forecast solar changes the plan without fixing current for a whole slot.
 - Smart uses grid fallback when needed; Solar-only does not.
-- Battery-neutral P1/Marstek control remains intact.
+- Battery-neutral P1/home-battery control remains intact.
 - ENGIE time bands map correctly; missing/stale provider data triggers notification and scheduled fallback in Smart mode.
 - Open-Meteo provides verified 15-minute radiation data; unavailable, stale, or lower-resolution data triggers notification and scheduled fallback in Smart mode.
 - Solar-only remains no-grid if forecast data is unavailable; notify and retain the live no-grid controller.
@@ -538,7 +557,7 @@ Use Home Assistant configuration validation and inspect fresh traces before and 
 |---|---|
 | Two controllers write to Easee at the same time | Enforce the single-writer invariant; disable the active writer before any rollback or controller replacement. |
 | The server loads stale or duplicate configuration | Require the deployment preflight and a fresh trace using current helper names before Step 2. |
-| PV forecast is approximate or unavailable | Verify resolution, require installed DC capacity, use live P1/Marstek correction, and apply the documented mode-specific fallback. |
+| PV forecast is approximate or unavailable | Verify resolution, require installed DC capacity, use live P1/home-battery correction, and apply the documented mode-specific fallback. |
 | Tariff data is provider-specific or incomplete | Normalize through adapters; validate time-band constants and reject missing/stale intervals explicitly. |
 | YAML/Jinja optimizer becomes too complex | Keep its interface stable and isolated; use a small tested local Python planner only if YAML is not maintainable/testable. |
 | Home-specific IDs leak into control logic | Centralize mappings and validate the second-home setup using only documented site settings. |

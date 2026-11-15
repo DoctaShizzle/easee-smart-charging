@@ -4,10 +4,10 @@
 Accepted
 
 ## Context
-Tariffs and solar forecasts are useful for choosing when to charge, but they are estimates and cannot replace fast feedback from the P1 meter and Marstek batteries. The existing controller adjusts charging current approximately every 10 seconds.
+Tariffs and solar forecasts are useful for choosing when to charge, but they are estimates and cannot replace fast feedback from the P1 meter and aggregate home-battery power sensor. The existing controller adjusts charging current approximately every 10 seconds.
 
 ## Decision
-Plan charging energy or an allowed charging envelope in 15-minute intervals. Keep the existing fast P1/Marstek feedback loop authoritative for current adjustments, and feed measured delivered energy into subsequent plans. A planned slot is not a fixed-amperage command.
+Plan charging energy or an allowed charging envelope in 15-minute intervals. Keep the existing fast P1 and aggregate home-battery feedback authoritative for current adjustments, and feed measured delivered energy into subsequent plans. A planned slot is not a fixed-amperage command.
 
 During planner validation, test planner output without connecting it to the Easee command path. This is offline or simulated validation, not a second live controller.
 
@@ -40,7 +40,7 @@ During planner validation, test planner output without connecting it to the Ease
 **Created:** 2026-11-13
 **Author:** Project owner
 **Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
-**Constraints Referenced:** Preserve P1/Marstek live balancing; no second live writer.
+**Constraints Referenced:** Preserve P1 and aggregate home-battery live balancing; no second live writer.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** High
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.

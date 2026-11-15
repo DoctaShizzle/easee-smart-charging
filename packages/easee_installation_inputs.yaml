@@ -1,0 +1,188 @@
+# Edit this package when adapting site mappings, static charger limits, PV defaults, or vehicle facts.
+# Runtime helpers and automation logic are defined in their respective packages.
+
+# Keep amperage helper definitions with site current limits; PV values are YAML-only.
+input_number:
+  # Stores the last commanded current so the controller can ramp from its previous setpoint.
+  easee_dynamic_current:
+    name: Easee Dynamic Current
+    min: 0
+    max: 32
+    step: 1
+    initial: 6
+    unit_of_measurement: A
+    icon: mdi:current-ac
+  # Sets Default mode's in-schedule minimum; values at or above the configured 6 A start threshold are enforced as a hard floor.
+  easee_inside_schedule_min_a:
+    name: Easee Inside Schedule Minimum
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+    icon: mdi:current-ac
+  # Sets the minimum current outside the schedule in Default mode; values at or above the configured start threshold are hard floors.
+  easee_outside_schedule_min_a:
+    name: Easee Outside Schedule Minimum
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+    icon: mdi:current-ac
+  # Caps solar-balancing current in Default mode without lowering the selected schedule minimum.
+  easee_solar_max_a:
+    name: Easee Solar Maximum
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+    icon: mdi:current-ac
+  # Sets the requested current limit while Boost mode is active.
+  easee_boost_max_a:
+    name: Easee Boost Maximum
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+    icon: mdi:current-ac
+  # Sets the Solar-only lower bound; keep it at 0 A to avoid forcing grid-powered charging.
+  easee_solar_only_min_a:
+    name: Easee Solar Only Minimum
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+    icon: mdi:current-ac
+  # Caps the requested charging current while Solar-only mode is active.
+  easee_solar_only_max_a:
+    name: Easee Solar Only Maximum
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+    icon: mdi:current-ac
+input_text:
+  # Stores the Easee device ID passed to dynamic-current service calls.
+  easee_site_charger_device_id:
+    name: Easee Site Charger Device ID
+    max: 32
+    initial: b6930861fd4fcd8ce162a7643da311f5
+  # Names the source entity used to read the charger's current connection status.
+  easee_site_charger_status_entity:
+    name: Easee Site Charger Status Entity
+    max: 100
+    initial: sensor.easee_charger_status
+  # Names the source entity used to display charger power.
+  easee_site_charger_power_entity:
+    name: Easee Site Charger Power Entity
+    max: 100
+    initial: sensor.easee_charger_power
+  # Names the source entity used to display session energy.
+  easee_site_charger_session_energy_entity:
+    name: Easee Site Charger Session Energy Entity
+    max: 100
+    initial: sensor.easee_charger_session_energy
+  # Names the P1 meter power entity used by the live charging controller.
+  easee_site_p1_power_entity:
+    name: Easee Site P1 Power Entity
+    max: 100
+    initial: sensor.p1_meter_power_import_power
+  # Maps the aggregate home-battery power entity in watts; positive means charging, negative means discharging.
+  easee_site_home_batteries_power_entity:
+    name: Easee Site Home Batteries Power Entity
+    max: 100
+    initial: sensor.home_batteries_power_import
+  # Identifies the Shelly device whose button events select charging modes.
+  easee_site_shelly_device_id:
+    name: Easee Site Shelly Device ID
+    max: 64
+    initial: shellypro2-ec62609eaa2c
+  # Names Shelly output 0, which indicates Solar-only mode.
+  easee_site_shelly_output_0_entity:
+    name: Easee Site Shelly Output 0 Entity
+    max: 100
+    initial: switch.shellypro2_ec62609eaa2c_output_0
+  # Names Shelly output 1, which indicates Boost mode.
+  easee_site_shelly_output_1_entity:
+    name: Easee Site Shelly Output 1 Entity
+    max: 100
+    initial: switch.shellypro2_ec62609eaa2c_output_1
+
+input_select:
+  # Captures the site's installed supply type, which changes the usable vehicle AC power.
+  easee_site_electrical_system:
+    name: Easee Site Electrical System
+    options:
+      - "3x220 V"
+      - "3x400 V + N"
+    initial: "3x220 V"
+    icon: mdi:transmission-tower
+  # Lists supported vehicles beside their editable static profile facts.
+  easee_session_vehicle:
+    name: Easee Session Vehicle
+    options:
+      - Select vehicle
+      - "VW ID.3"
+      - "Peugeot e-Expert"
+    initial: Select vehicle
+    icon: mdi:car-electric
+
+template:
+  - sensor:
+      # Defines the install-time charger current limit used by control logic and helper defaults.
+      - name: Easee Site Maximum Charger Current
+        unique_id: easee_site_maximum_charger_current
+        unit_of_measurement: A
+        state: "{{ 32 }}"
+
+      # Defines the minimum current required before an EV can reliably start charging.
+      - name: Easee Site Minimum Charging Current
+        unique_id: easee_site_minimum_charging_current
+        unit_of_measurement: A
+        state: "{{ 6 }}"
+
+      # Stores site defaults and static vehicle facts separately from runtime-adjustable helpers.
+      - name: Easee Installation Defaults
+        unique_id: easee_installation_defaults
+        state: configured
+        attributes:
+          inside_schedule_min_a: "{{ states('sensor.easee_site_minimum_charging_current') }}"
+          outside_schedule_min_a: "{{ 0 }}"
+          solar_max_a: "{{ states('sensor.easee_site_maximum_charger_current') }}"
+          boost_max_a: "{{ states('sensor.easee_site_maximum_charger_current') }}"
+          solar_only_min_a: "{{ 0 }}"
+          solar_only_max_a: "{{ states('sensor.easee_site_maximum_charger_current') }}"
+          site_pv_capacity_kwp: "{{ 9 }}"
+          site_pv_inverter_limit_kw: "{{ 8 }}"
+          vehicle_profiles: >-
+            {{ {
+              'VW ID.3': {
+                'usable_capacity_kwh': 58,
+                'onboard_charger_rating_kw': 11,
+                'onboard_charger_phases': 3,
+                'phases_on_3x220_v': 2
+              },
+              'Peugeot e-Expert': {
+                'usable_capacity_kwh': 68,
+                'onboard_charger_rating_kw': 11,
+                'onboard_charger_phases': 3,
+                'phases_on_3x220_v': 1
+              }
+            } | to_json }}
+
+      # Exposes the static YAML-configured PV panel capacity as a read-only entity.
+      - name: Easee Site PV Capacity
+        unique_id: easee_site_pv_capacity
+        unit_of_measurement: kWp
+        availability: >
+          {% set value = state_attr('sensor.easee_installation_defaults', 'site_pv_capacity_kwp') %}
+          {{ is_number(value) and (value | float) > 0 }}
+        state: "{{ state_attr('sensor.easee_installation_defaults', 'site_pv_capacity_kwp') | float(0) }}"
+
+      # Exposes the static YAML-configured inverter limit as a read-only entity.
+      - name: Easee Site PV Inverter Limit
+        unique_id: easee_site_pv_inverter_limit
+        unit_of_measurement: kW
+        availability: >
+          {% set value = state_attr('sensor.easee_installation_defaults', 'site_pv_inverter_limit_kw') %}
+          {{ is_number(value) and (value | float) > 0 }}
+        state: "{{ state_attr('sensor.easee_installation_defaults', 'site_pv_inverter_limit_kw') | float(0) }}"

@@ -7,7 +7,7 @@ Accepted
 The server's standard configuration, automation, and script files separate configuration domains but scatter one feature across those files. Unrelated features, including Sunny Boy templates, should remain separate and must not create duplicate root keys in a single YAML file.
 
 ## Decision
-Use Home Assistant packages to group Easee configuration by feature and YAML domain. Load the package directory with `homeassistant: packages: !include_dir_named packages`, merged into the server's existing `homeassistant:` section. Keep separate files for entities/helpers/templates, mode scripts, controller automations, and mode-control automations.
+Use Home Assistant packages to group Easee configuration by responsibility. Load the package directory with `homeassistant: packages: !include_dir_named packages`, merged into the server's existing `homeassistant:` section. Keep static site mappings/defaults, site and vehicle selectors, vehicle profiles, amperage helpers (including the live setpoint), and YAML-only PV values in `easee_installation_inputs.yaml`. Keep per-session SoC numbers, runtime boolean/mode/datetime helpers, and stable wrappers in `easee_charging_entities.yaml`. Number helper bounds and initial values are fixed by Home Assistant's schema; co-locate amperage definitions with installation current limits and keep session-only values with runtime entities. Keep controller, mode, tariff, and smart-charging logic in focused packages.
 
 Keep the server's unrelated automations, scripts, and templates in their existing locations. List-based `automation` and `template` domains can be present in separate packages and the main configuration; entity-keyed IDs must remain unique.
 
@@ -33,7 +33,7 @@ Keep the server's unrelated automations, scripts, and templates in their existin
 - [ADR-010: Separate schedule minima](ADR-010-separate-schedule-minima.md)
 
 ## Implementation Notes
-- [x] Easee configuration is split across the four domain-labeled package files.
+- [x] Installation mappings/defaults, runtime entities, and controller/tariff/session logic are separated into focused packages.
 - [x] The repository `configuration.yaml` remains a package-loader reference, not a replacement server configuration.
 - [ ] Verify the target server has no duplicate legacy Easee controller or entity definitions.
 

@@ -1,63 +1,61 @@
-# =========================
-# Templates for Easee charging
-# =========================
+# Runtime charging/session helpers and stable wrappers for the configured source IDs live here.
+# Numeric wrappers become unavailable when a source is missing or invalid, preventing false zero readings.
+input_number:
+  # Collects the manually entered starting state of charge for this session.
+  easee_session_start_soc_percent:
+    name: Easee Session Start SoC
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    mode: box
+  # Collects the manually entered target state of charge for this session.
+  easee_session_target_soc_percent:
+    name: Easee Session Target SoC
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+    mode: box
 
-# Site mapping: update these source IDs once during installation.
-input_text:
-  # Stores the Easee device ID passed to dynamic-current service calls.
-  easee_site_charger_device_id:
-    name: Easee Site Charger Device ID
-    max: 32
-    initial: b6930861fd4fcd8ce162a7643da311f5
-  # Names the source entity used to read the charger's current connection status.
-  easee_site_charger_status_entity:
-    name: Easee Site Charger Status Entity
-    max: 100
-    initial: sensor.easee_charger_status
-  # Names the source entity used to display charger power.
-  easee_site_charger_power_entity:
-    name: Easee Site Charger Power Entity
-    max: 100
-    initial: sensor.easee_charger_power
-  # Names the source entity used to display session energy.
-  easee_site_charger_session_energy_entity:
-    name: Easee Site Charger Session Energy Entity
-    max: 100
-    initial: sensor.easee_charger_session_energy
-  # Names the P1 meter power entity used by the live charging controller.
-  easee_site_p1_power_entity:
-    name: Easee Site P1 Power Entity
-    max: 100
-    initial: sensor.p1_meter_power_import_power
-  # Stores the configured entity ID for the first Marstek power source.
-  easee_site_marstek_power_1_entity:
-    name: Easee Site Marstek Power 1 Entity
-    max: 100
-    initial: sensor.plug_1_power
-  # Stores the configured entity ID for the second Marstek power source.
-  easee_site_marstek_power_2_entity:
-    name: Easee Site Marstek Power 2 Entity
-    max: 100
-    initial: sensor.plug_2_power
-  # Identifies the Shelly device whose button events select charging modes.
-  easee_site_shelly_device_id:
-    name: Easee Site Shelly Device ID
-    max: 64
-    initial: shellypro2-ec62609eaa2c
-  # Names Shelly output 0, which indicates Solar-only mode.
-  easee_site_shelly_output_0_entity:
-    name: Easee Site Shelly Output 0 Entity
-    max: 100
-    initial: switch.shellypro2_ec62609eaa2c_output_0
-  # Names Shelly output 1, which indicates Boost mode.
-  easee_site_shelly_output_1_entity:
-    name: Easee Site Shelly Output 1 Entity
-    max: 100
-    initial: switch.shellypro2_ec62609eaa2c_output_1
+input_boolean:
+  # Tracks one-time initialization of the adjustable amperage helpers.
+  easee_charging_settings_initialized:
+    name: Easee Charging Settings Initialized
+    icon: mdi:check-circle-outline
+  # Requires the user to confirm the visible session values before pressing Start.
+  easee_session_inputs_confirmed:
+    name: Easee Session Inputs Confirmed
+    initial: false
+    icon: mdi:check-circle-outline
+  # Tracks the explicitly started session without connecting it to the live controller.
+  easee_smart_session_active:
+    name: Easee Smart Session Active
+    initial: false
+    icon: mdi:car-clock
+  # Records whether native 15-minute coverage is verified; otherwise forecast data are marked best effort.
+  easee_open_meteo_native_15m_verified:
+    name: Easee Open-Meteo Native 15-minute Data Verified
+    initial: false
+    icon: mdi:check-circle-outline
 
-# Stable internal entities wrap source IDs from the site mapping above. Numeric wrappers
-# become unavailable when their source is missing or invalid so the controller will not
-# silently treat missing power data as zero.
+input_select:
+  # Keep these option strings in sync with mode comparisons in the automation packages and Lovelace card.
+  easee_charging_mode:
+    name: Easee Charging Mode
+    options:
+      - Default
+      - Boost
+      - Solar only
+    initial: Default
+    icon: mdi:ev-station
+input_datetime:
+  # Collects the manually entered departure date and time for this session.
+  easee_session_departure:
+    name: Easee Session Departure
+    has_date: true
+    has_time: true
+
 template:
   - sensor:
       # Mirrors the mapped charger status through a stable internal entity.
@@ -110,22 +108,18 @@ template:
           {{ is_number(states(source)) }}
         state: "{{ states(states('input_text.easee_site_p1_power_entity')) | float }}"
 
-      # Combines the two mapped Marstek power readings for the live controller.
-      - name: marstek_power_import
-        unique_id: sensor.marstek_power_import
-        availability: >
-          {% set power1_entity = states('input_text.easee_site_marstek_power_1_entity') %}
-          {% set power2_entity = states('input_text.easee_site_marstek_power_2_entity') %}
-          {{ is_number(states(power1_entity)) and is_number(states(power2_entity)) }}
-        state: >
-          {% set power1_entity = states('input_text.easee_site_marstek_power_1_entity') %}
-          {% set power2_entity = states('input_text.easee_site_marstek_power_2_entity') %}
-          {% set power1 = states(power1_entity) | float %}
-          {% set power2 = states(power2_entity) | float %}
-          {{ power1 + power2 }}
-        unit_of_measurement: W
+      # Exposes the mapped aggregate home-battery power for live balancing.
+      - name: Easee Control Home Batteries Power
+        unique_id: easee_control_home_batteries_power
         device_class: power
         state_class: measurement
+        unit_of_measurement: W
+        availability: >
+          {% set source = states('input_text.easee_site_home_batteries_power_entity') %}
+          {{ source not in ['', 'unknown', 'unavailable'] and is_number(states(source)) }}
+        state: >
+          {% set source = states('input_text.easee_site_home_batteries_power_entity') %}
+          {{ states(source) | float }}
         icon: mdi:battery-charging-60
 
       # Mirrors the selected charging mode as a read-only sensor for dashboards.
@@ -138,83 +132,3 @@ template:
         state: "{{ states('input_number.easee_dynamic_current') | int }}"
         unit_of_measurement: "A"
         icon: mdi:current-ac
-
-# =========================
-# Helpers for Easee charging
-# =========================
-input_number:
-  # Stores the last commanded current so the controller can ramp from its previous setpoint.
-  easee_dynamic_current:
-    name: Easee Dynamic Current
-    min: 0
-    max: 32
-    step: 1
-    initial: 6
-    unit_of_measurement: A
-    icon: mdi:current-ac
-
-  # These settings are user-adjustable; omit initial so Home Assistant restores their last values.
-  # Sets Default mode's in-schedule minimum; values at or above 6 A are enforced as a hard floor.
-  easee_inside_schedule_min_a:
-    name: Easee Inside Schedule Minimum
-    min: 0
-    max: 32
-    step: 1
-    unit_of_measurement: A
-    icon: mdi:current-ac
-  # Sets the minimum current outside the schedule in Default mode; a value at or above 6 A is a hard floor.
-  easee_outside_schedule_min_a:
-    name: Easee Outside Schedule Minimum
-    min: 0
-    max: 32
-    step: 1
-    unit_of_measurement: A
-    icon: mdi:current-ac
-  # Caps solar-balancing current in Default mode without lowering the selected schedule minimum.
-  easee_solar_max_a:
-    name: Easee Solar Maximum
-    min: 0
-    max: 32
-    step: 1
-    unit_of_measurement: A
-    icon: mdi:current-ac
-  # Sets the requested current limit while Boost mode is active.
-  easee_boost_max_a:
-    name: Easee Boost Maximum
-    min: 0
-    max: 32
-    step: 1
-    unit_of_measurement: A
-    icon: mdi:current-ac
-  # Sets the Solar-only lower bound; keep it at 0 A to avoid forcing grid-powered charging.
-  easee_solar_only_min_a:
-    name: Easee Solar Only Minimum
-    min: 0
-    max: 32
-    step: 1
-    unit_of_measurement: A
-    icon: mdi:current-ac
-  # Caps the requested charging current while Solar-only mode is active.
-  easee_solar_only_max_a:
-    name: Easee Solar Only Maximum
-    min: 0
-    max: 32
-    step: 1
-    unit_of_measurement: A
-    icon: mdi:current-ac
-
-input_boolean:
-  # Tracks one-time initialization of the adjustable amperage helpers.
-  easee_charging_settings_initialized:
-    name: Easee Charging Settings Initialized
-    icon: mdi:check-circle-outline
-
-input_select:
-  # Keep these option strings in sync with mode comparisons in the automation packages and the Lovelace card.
-  easee_charging_mode:
-    name: Easee Charging Mode
-    options:
-      - Default
-      - Boost
-      - Solar only
-    icon: mdi:ev-station
