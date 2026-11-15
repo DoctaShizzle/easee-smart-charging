@@ -1,0 +1,16 @@
+# Architecture Decision Records
+
+| ADR | Title | Status | Date |
+|---|---|---|---|
+| [ADR-001](ADR-001-port-current-behavior.md) | Port current behavior before smart scheduling | Accepted | 2026-11-13 |
+| [ADR-002](ADR-002-direct-ha-controller-cutover.md) | Use a direct Home Assistant controller cutover | Accepted | 2026-11-13 |
+| [ADR-003](ADR-003-planner-and-live-controller.md) | Separate the 15-minute planner from live current control | Accepted | 2026-11-13 |
+| [ADR-004](ADR-004-charging-mode-contract.md) | Define charging mode and schedule behavior | Accepted | 2026-11-13 |
+| [ADR-005](ADR-005-provider-neutral-tariff-inputs.md) | Normalize tariff inputs behind provider adapters | Accepted | 2026-11-13 |
+| [ADR-006](ADR-006-open-meteo-and-pv-model.md) | Use Open-Meteo with a simple aggregate PV model | Accepted | 2026-11-13 |
+| [ADR-007](ADR-007-manual-car-profiles-and-session-ui.md) | Use manual car profiles and a dashboard session form | Accepted | 2026-11-13 |
+| [ADR-008](ADR-008-home-assistant-yaml-first.md) | Prefer Home Assistant YAML with a limited Python fallback | Accepted | 2026-11-13 |
+| [ADR-009](ADR-009-home-assistant-packages.md) | Group Easee configuration with Home Assistant packages | Accepted | 2026-11-15 |
+| [ADR-010](ADR-010-separate-schedule-minima.md) | Configure separate inside- and outside-schedule minima | Accepted | 2026-11-15 |
+
+ADRs preserve the rationale and alternatives for significant decisions. The migration plan describes the current design and remaining execution work.
