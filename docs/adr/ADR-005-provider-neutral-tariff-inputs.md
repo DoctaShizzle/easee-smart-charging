@@ -38,7 +38,7 @@ Do not add an all-in bill-cost model or a user-facing cost report in this scope.
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../../smart-charging-migration-plan.md)
+**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
 **Constraints Referenced:** Keep provider-specific logic outside the planner; do not add cost reporting.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium

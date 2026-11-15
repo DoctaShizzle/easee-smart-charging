@@ -45,7 +45,7 @@ The display label versus internal mode value (`Default` or `Smart`) remains an i
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../../smart-charging-migration-plan.md)
+**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
 **Constraints Referenced:** Solar-only must not import grid energy; Boost is immediate; no-target schedule remains a hard window.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** High

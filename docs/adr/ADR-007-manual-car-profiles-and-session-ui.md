@@ -48,7 +48,7 @@ Treat capacity usability and effective AC charging limits as unverified until co
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../../smart-charging-migration-plan.md)
+**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
 **Constraints Referenced:** No vehicle integrations; manual session setup; do not infer 3-phase charging capability.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium

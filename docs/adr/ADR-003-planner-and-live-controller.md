@@ -39,7 +39,7 @@ During planner validation, test planner output without connecting it to the Ease
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../../smart-charging-migration-plan.md)
+**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
 **Constraints Referenced:** Preserve P1/Marstek live balancing; no second live writer.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** High

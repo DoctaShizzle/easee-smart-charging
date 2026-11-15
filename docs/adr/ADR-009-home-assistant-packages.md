@@ -40,7 +40,7 @@ Keep the server's unrelated automations, scripts, and templates in their existin
 ## Metadata
 **Created:** 2026-11-15
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../../smart-charging-migration-plan.md)
+**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
 **Constraints Referenced:** One root key per domain per YAML file; preserve unrelated automations and templates; keep the configuration portable.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium

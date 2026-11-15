@@ -36,7 +36,7 @@ Port and validate the existing charging behavior in Home Assistant before implem
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../../smart-charging-migration-plan.md)
+**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
 **Constraints Referenced:** Preserve current behavior before changing the algorithm; keep the active setup Home Assistant-only.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium

@@ -38,7 +38,7 @@ Use `input_number.easee_inside_schedule_min_a` while the weekly schedule is acti
 ## Metadata
 **Created:** 2026-11-15
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../../smart-charging-migration-plan.md)
+**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
 **Constraints Referenced:** Preserve existing 0 A outside default; reuse the charging-settings initialization marker.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Low

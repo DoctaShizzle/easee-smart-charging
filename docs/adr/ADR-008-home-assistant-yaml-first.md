@@ -37,7 +37,7 @@ Use Home Assistant automations, scripts, helpers, and template entities wherever
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../../smart-charging-migration-plan.md)
+**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
 **Constraints Referenced:** YAML-first; no Node-RED runtime; document non-UI setup.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium
