@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import math
 import unittest
 from datetime import datetime, timezone
@@ -62,6 +63,10 @@ def _make_request(
     target_soc_percent: float = 10,
     measured_ac_energy_delivered_kwh: float = 0,
     maximum_ac_power_kw: float = 4,
+    charging_phase_count: int = 1,
+    phase_voltage_v: float = 230,
+    minimum_charging_current_a: float = 6,
+    maximum_charging_current_a: float = 32,
     charging_efficiency_percent: float = 90,
     energy_reserve_kwh: float = 0,
     pv_capacity_kwp: float = 9,
@@ -74,8 +79,8 @@ def _make_request(
     departure_ts = now_ts + duration_slots * 900
     first_solar_ts = math.floor(now_ts / 900) * 900
     slot_count = math.ceil((departure_ts - first_solar_ts) / 900)
-    import_prices = import_prices or [0.2] * duration_slots
-    export_prices = export_prices or [0.05] * duration_slots
+    import_prices = import_prices or [0.2] * slot_count
+    export_prices = export_prices or [0.05] * slot_count
     irradiance_values = irradiance_values or [0] * slot_count
 
     tariff_intervals = []
@@ -124,6 +129,10 @@ def _make_request(
         "target_soc_percent": target_soc_percent,
         "measured_ac_energy_delivered_kwh": measured_ac_energy_delivered_kwh,
         "maximum_ac_power_kw": maximum_ac_power_kw,
+        "charging_phase_count": charging_phase_count,
+        "phase_voltage_v": phase_voltage_v,
+        "minimum_charging_current_a": minimum_charging_current_a,
+        "maximum_charging_current_a": maximum_charging_current_a,
         "charging_efficiency_percent": charging_efficiency_percent,
         "energy_reserve_kwh": energy_reserve_kwh,
         "pv_capacity_kwp": pv_capacity_kwp,
@@ -163,6 +172,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         environment.filters.update(
             combine=_combine,
             timestamp_custom=_timestamp_custom,
+            to_json=json.dumps,
         )
         cls.template = environment.from_string(template_source)
         observation_sequence = package["script"]["easee_evaluate_smart_session_plan"][
@@ -172,6 +182,9 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         observation_variables = observation_sequence[2]["variables"]
         cls.measured_energy_template = environment.from_string(
             observation_variables["measured_ac_energy_delivered_kwh"]
+        )
+        cls.phase_count_template = environment.from_string(
+            observation_variables["selected_charging_phase_count"]
         )
         cls.solar_template = environment.from_string(observation_variables["solar_forecast"])
         planner_action = next(
@@ -188,6 +201,35 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         cls.sensor_state_template = environment.from_string(
             package["template"][0]["sensor"][0]["state"]
         )
+        sensor_attributes = package["template"][0]["sensor"][0]["attributes"]
+        cls.sensor_target_current_attribute_template = environment.from_string(
+            sensor_attributes["target_current_a"]
+        )
+        cls.sensor_active_duration_attribute_template = environment.from_string(
+            sensor_attributes["planned_active_duration_seconds"]
+        )
+        cls.sensor_charge_start_attribute_template = environment.from_string(
+            sensor_attributes["planned_charge_start_utc"]
+        )
+        cls.sensor_charge_end_attribute_template = environment.from_string(
+            sensor_attributes["planned_charge_end_utc"]
+        )
+        cls.sensor_energy_envelope_attribute_template = environment.from_string(
+            sensor_attributes["energy_envelope"]
+        )
+        installation_package = yaml.safe_load(
+            (ROOT / "packages" / "easee_installation_inputs.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        installation_sensor = next(
+            sensor
+            for sensor in installation_package["template"][0]["sensor"]
+            if sensor["name"] == "Easee Installation Defaults"
+        )
+        cls.vehicle_profiles_template = environment.from_string(
+            installation_sensor["attributes"]["vehicle_profiles"]
+        )
 
     def _plan(self, request: dict[str, Any]) -> dict[str, Any]:
         rendered = self.template.render(planner_input=request)
@@ -202,8 +244,153 @@ class EaseeChargingPlannerTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "target_met")
         self.assertTrue(result["available"])
+        self.assertEqual(result["current_unit"], "A")
         self.assertEqual(result["energy_envelope"], [])
-        self.assertEqual(result["required_ac_energy_kwh"], 0)
+
+    def test_vehicle_profiles_define_supported_automatic_phase_counts(self) -> None:
+        profiles = json.loads(self.vehicle_profiles_template.render())
+
+        self.assertEqual(
+            profiles["VW ID.3"]["phase_count_by_supply_and_charger_mode"]["3x220 V"][
+                "Automatic"
+            ],
+            2,
+        )
+        self.assertEqual(
+            profiles["VW ID.3"]["phase_count_by_supply_and_charger_mode"][
+                "3x400 V + N"
+            ]["Automatic"],
+            3,
+        )
+        self.assertIsNone(
+            profiles["Peugeot e-Expert"]["phase_count_by_supply_and_charger_mode"][
+                "3x220 V"
+            ]["Automatic"]
+        )
+        self.assertEqual(
+            profiles["Peugeot e-Expert"]["phase_count_by_supply_and_charger_mode"][
+                "3x400 V + N"
+            ]["Automatic"],
+            3,
+        )
+
+    def test_target_current_uses_phase_count_and_rounds_up(self) -> None:
+        for phase_count, expected_current in ((1, 18), (2, 9), (3, 6)):
+            with self.subTest(phase_count=phase_count):
+                request = _make_request(
+                    duration_slots=1,
+                    charging_phase_count=phase_count,
+                    usable_capacity_kwh=10,
+                    target_soc_percent=10,
+                    charging_efficiency_percent=100,
+                )
+
+                result = self._plan(request)
+                slot = result["energy_envelope"][0]
+
+                self.assertEqual(result["status"], "ready")
+                self.assertAlmostEqual(slot["allowed_energy_kwh"], 1)
+                self.assertAlmostEqual(
+                    slot["required_current_a"],
+                    3600000 / (900 * phase_count * 230),
+                    places=3,
+                )
+                self.assertEqual(slot["target_current_a"], expected_current)
+                self.assertAlmostEqual(slot["target_power_kw"], 4)
+                self.assertAlmostEqual(slot["planned_active_duration_seconds"], 900)
+
+    def test_minimum_current_uses_shorter_duration_for_partial_allocation(self) -> None:
+        request = _make_request(
+            duration_slots=2,
+            usable_capacity_kwh=10,
+            target_soc_percent=1,
+            charging_efficiency_percent=100,
+            import_prices=[0.1, 0.2],
+        )
+
+        result = self._plan(request)
+        planned_slot, unallocated_slot = result["energy_envelope"]
+
+        self.assertAlmostEqual(planned_slot["allowed_energy_kwh"], 0.1)
+        self.assertAlmostEqual(
+            planned_slot["required_current_a"],
+            0.1 * 3600000 / (900 * 230),
+            places=3,
+        )
+        self.assertEqual(planned_slot["target_current_a"], 6)
+        self.assertAlmostEqual(planned_slot["target_power_kw"], 1.38)
+        self.assertAlmostEqual(
+            planned_slot["planned_active_duration_seconds"],
+            0.1 * 3600 / 1.38,
+            places=3,
+        )
+        self.assertLess(planned_slot["planned_active_duration_seconds"], 900)
+        self.assertEqual(planned_slot["planned_charge_start_utc"], "2026-11-16T12:00:00Z")
+        self.assertEqual(planned_slot["planned_charge_end_utc"], "2026-11-16T12:04:20Z")
+        self.assertEqual(unallocated_slot["allowed_energy_kwh"], 0)
+        self.assertEqual(unallocated_slot["required_current_a"], 0)
+        self.assertEqual(unallocated_slot["target_current_a"], 0)
+        self.assertEqual(unallocated_slot["planned_active_duration_seconds"], 0)
+        self.assertIsNone(unallocated_slot["planned_charge_start_utc"])
+        self.assertIsNone(unallocated_slot["planned_charge_end_utc"])
+
+    def test_planned_duration_uses_only_remaining_time_in_partial_slot(self) -> None:
+        request = _make_request(
+            now_utc="2026-11-16T12:07:30Z",
+            duration_slots=1,
+            usable_capacity_kwh=10,
+            target_soc_percent=5,
+            charging_efficiency_percent=100,
+            import_prices=[0.1, 0.2],
+        )
+
+        result = self._plan(request)
+        current_slot, later_slot = result["energy_envelope"]
+
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(current_slot["start_utc"], "2026-11-16T12:07:30Z")
+        self.assertEqual(current_slot["end_utc"], "2026-11-16T12:15:00Z")
+        self.assertEqual(current_slot["slot_duration_seconds"], 450)
+        self.assertAlmostEqual(current_slot["allowed_energy_kwh"], 0.5)
+        self.assertEqual(current_slot["target_current_a"], 18)
+        self.assertAlmostEqual(current_slot["target_power_kw"], 4)
+        self.assertAlmostEqual(current_slot["planned_active_duration_seconds"], 450)
+        self.assertEqual(current_slot["planned_charge_end_utc"], "2026-11-16T12:15:00Z")
+        self.assertEqual(later_slot["allowed_energy_kwh"], 0)
+        self.assertEqual(later_slot["target_current_a"], 0)
+
+    def test_site_current_limit_reduces_plannable_energy(self) -> None:
+        request = _make_request(
+            duration_slots=1,
+            usable_capacity_kwh=10,
+            target_soc_percent=10,
+            charging_efficiency_percent=100,
+            maximum_charging_current_a=10,
+        )
+
+        result = self._plan(request)
+
+        self.assertEqual(result["status"], "infeasible")
+        self.assertAlmostEqual(result["max_plannable_ac_energy_kwh"], 0.575)
+        self.assertEqual(result["required_ac_energy_kwh"], 1)
+
+    def test_target_current_and_power_respect_site_limit(self) -> None:
+        request = _make_request(
+            duration_slots=1,
+            usable_capacity_kwh=10,
+            target_soc_percent=5.75,
+            charging_efficiency_percent=100,
+            maximum_charging_current_a=10,
+        )
+
+        result = self._plan(request)
+        slot = result["energy_envelope"][0]
+
+        self.assertEqual(result["status"], "ready")
+        self.assertAlmostEqual(slot["allowed_energy_kwh"], 0.575)
+        self.assertEqual(slot["target_current_a"], 10)
+        self.assertAlmostEqual(slot["target_power_kw"], 2.3)
+        self.assertAlmostEqual(slot["planned_active_duration_seconds"], 900)
 
     def test_replan_uses_measured_delivered_energy(self) -> None:
         request = _make_request(
@@ -394,14 +581,22 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             "input_text.easee_session_energy_baseline_kwh": "2.0",
             "input_select.easee_session_vehicle": "VW ID.3",
             "sensor.easee_site_electrical_system": "3x220 V",
-            "input_select.easee_site_charger_mode": "1-phase",
+            "input_select.easee_site_charger_mode": "Automatic",
             "input_number.easee_session_start_soc_percent": "0",
             "input_number.easee_session_target_soc_percent": "10",
             "sensor.easee_selected_vehicle_maximum_ac_power": "4",
+            "sensor.easee_site_minimum_charging_current": "6",
+            "sensor.easee_site_maximum_charger_current": "32",
             "sensor.easee_planner_charging_efficiency": "90",
             "sensor.easee_planner_energy_reserve": "0",
             "sensor.easee_site_pv_capacity": "9",
             "sensor.easee_site_pv_inverter_limit": "8",
+        }
+        selected_vehicle_profile = {
+            "usable_capacity_kwh": 10,
+            "phase_count_by_supply_and_charger_mode": {
+                "3x220 V": {"Automatic": 2},
+            },
         }
 
         def states(entity: str) -> str:
@@ -416,13 +611,19 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         measured_energy = float(
             self.measured_energy_template.render(states=states).strip()
         )
+        selected_charging_phase_count = self.phase_count_template.render(
+            states=states,
+            selected_vehicle_profile=selected_vehicle_profile,
+        ).strip()
+        selected_charging_phase_count_value = int(selected_charging_phase_count)
 
         def assemble_input(measured_ac_energy_kwh: float) -> dict[str, Any]:
             return ast.literal_eval(
                 self.input_template.render(
                     planner_now_utc=request["now_utc"],
                     session_departure=request["departure_utc"],
-                    selected_vehicle_profile={"usable_capacity_kwh": 10},
+                    selected_vehicle_profile=selected_vehicle_profile,
+                    selected_charging_phase_count=selected_charging_phase_count,
                     measured_ac_energy_delivered_kwh=measured_ac_energy_kwh,
                     tariff_response=request["tariff"],
                     solar_forecast=solar,
@@ -440,7 +641,8 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             self.result_template.render(
                 planner_response=planner_result,
                 planner_now_utc=request["now_utc"],
-                selected_vehicle_profile={"usable_capacity_kwh": 10},
+                selected_vehicle_profile=selected_vehicle_profile,
+                selected_charging_phase_count=selected_charging_phase_count_value,
                 measured_ac_energy_delivered_kwh=measured_energy,
                 session_departure=request["departure_utc"],
                 tariff_response=request["tariff"],
@@ -455,6 +657,9 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         self.assertEqual(assembled["solar"]["interval_minutes"], 15)
         self.assertEqual(assembled["solar"]["source_max_age_seconds"], 1800)
         self.assertAlmostEqual(assembled["measured_ac_energy_delivered_kwh"], 0.7)
+        self.assertEqual(assembled["charging_phase_count"], 2)
+        self.assertEqual(assembled["minimum_charging_current_a"], 6)
+        self.assertEqual(assembled["maximum_charging_current_a"], 32)
         self.assertEqual(planner_result["status"], "ready")
         self.assertEqual(observation["status"], "ready")
         self.assertEqual(observation["tariff"]["interval_count"], 4)
@@ -466,9 +671,57 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         history_value = float(
             self.sensor_state_template.render(planner_observation=observation).strip()
         )
+        history_current_attribute = float(
+            self.sensor_target_current_attribute_template.render(
+                planner_observation=observation
+            ).strip()
+        )
+        history_duration_attribute = float(
+            self.sensor_active_duration_attribute_template.render(
+                planner_observation=observation
+            ).strip()
+        )
+        history_charge_start_attribute = self.sensor_charge_start_attribute_template.render(
+            planner_observation=observation
+        ).strip()
+        history_charge_end_attribute = self.sensor_charge_end_attribute_template.render(
+            planner_observation=observation
+        ).strip()
+        history_envelope_attribute = ast.literal_eval(
+            self.sensor_energy_envelope_attribute_template.render(
+                planner_observation=observation
+            ).strip()
+        )
+        self.assertEqual(history_value, planner_result["energy_envelope"][0]["target_current_a"])
+        self.assertEqual(history_current_attribute, history_value)
         self.assertEqual(
-            history_value,
+            history_duration_attribute,
+            planner_result["energy_envelope"][0]["planned_active_duration_seconds"],
+        )
+        self.assertEqual(
+            history_charge_start_attribute,
+            planner_result["energy_envelope"][0]["planned_charge_start_utc"],
+        )
+        self.assertEqual(
+            history_charge_end_attribute,
+            planner_result["energy_envelope"][0]["planned_charge_end_utc"],
+        )
+        self.assertEqual(
+            history_envelope_attribute[0]["allowed_energy_kwh"],
             planner_result["energy_envelope"][0]["allowed_energy_kwh"],
+        )
+        self.assertEqual(
+            history_envelope_attribute[0]["target_current_a"],
+            history_value,
+        )
+        self.assertEqual(observation["inputs"]["charging_phase_count"], 2)
+        sensor = self.package["template"][0]["sensor"][0]
+        self.assertEqual(sensor["unit_of_measurement"], "A")
+        self.assertEqual(sensor["device_class"], "current")
+        self.assertEqual(sensor["state_class"], "measurement")
+        self.assertEqual(
+            sensor["attributes"]["current_role"],
+            "planned_slot_setpoint",
         )
 
         state_values["sensor.easee_control_charger_session_energy"] = "1.5"

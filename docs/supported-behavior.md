@@ -23,9 +23,9 @@ The hard schedule window for no-target operation and the strict Solar-only no-gr
 
 ## Planner observation
 
-While a Smart session is active, Home Assistant combines the session, vehicle/site settings, normalized tariff intervals, and solar forecast, then records the planner result in `sensor.easee_smart_charging_plan`. The sensor updates on session changes, forecast updates, and every 15 minutes; its kWh state is the current interval's allocated AC energy, while attributes contain the status, inputs, source metadata, errors, and full envelope. With no active session its `plan_status` is `no_session` and its state is unknown.
+While a Smart session is active, Home Assistant combines the session, vehicle/site settings, normalized tariff intervals, and solar forecast, then records the planner result in `sensor.easee_smart_charging_plan`. The sensor updates on session changes, forecast updates, and every 15 minutes; its A state is the current interval's planned whole-amp target current, while attributes contain status, inputs, source metadata, errors, and the full envelope with allocated kWh, target current, estimated power, and planned active window. For a small allocation below the EV start-current rate, the plan uses the start-current setpoint for a shorter duration. With no active session its `plan_status` is `no_session` and its state is unknown.
 
-This entity is read-only observation, not a charging control. Its history is available in Home Assistant and Developer Tools; it is not shown on the end-user dashboard and it does not write to Easee. The existing charging controller remains the sole Easee writer.
+This entity is read-only observation, not a charging control. The planned current and duration are estimates for the interval; the charger session-energy counter tracks actual delivered AC kWh since the session baseline, and planned energy is not counted as delivered. The planner uses the latest forecast but does not compare actual PV with forecast in Step 4A. Its history is available in Home Assistant and Developer Tools; it is not shown on the end-user dashboard and it does not write to Easee. The existing charging controller remains the sole Easee writer.
 
 ## Charging schedule and settings
 

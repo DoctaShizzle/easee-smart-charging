@@ -95,6 +95,10 @@ The adapter normalizes irradiance intervals for the target planner; forecast val
 | `target_soc_percent` | % | Requested departure SoC; must be 0–100%. If already met, the planner returns `target_met`. |
 | `measured_ac_energy_delivered_kwh` | kWh AC | Charger-delivered energy since Smart was armed. The session-start counter baseline excludes pre-arm energy; planned energy is never counted as delivered. Must be non-negative. |
 | `maximum_ac_power_kw` | kW AC | Configured AC power ceiling for the selected vehicle, site supply, and Easee charger mode; must be positive. |
+| `charging_phase_count` | Phases | Number of active charging phases from the selected vehicle/supply/mode profile; must be 1, 2, or 3. Automatic mode uses the highest supported phase count for that combination. |
+| `phase_voltage_v` | V | Nominal per-phase voltage used for AC power/current conversion; currently 230 V, matching the live controller. |
+| `minimum_charging_current_a` | A | Positive EV charging-start threshold; the planner rounds it up to a whole amp and uses it as the minimum setpoint for positive allocations. |
+| `maximum_charging_current_a` | A | Positive installed charger current limit; the planner rounds it down to a whole amp. Together with phase count and voltage, it caps effective AC power and every setpoint. |
 | `charging_efficiency_percent` | % | Estimated share of charger-delivered AC energy stored in the EV traction battery; must be greater than 0% and at most 100%. It does not describe home-battery inverter losses. |
 | `energy_reserve_kwh` | kWh battery | Extra EV battery-side target margin; must be non-negative and is capped at the EV's remaining capacity. It is not reserve capacity in the home's batteries. |
 | `pv_capacity_kwp` | kWp | Installed PV array capacity; must be positive. |
@@ -135,6 +139,23 @@ effective_price = import_price × (1 - solar_fraction) + injection_price × sola
 
 This makes solar's opportunity cost depend on the normalized injection price instead of a manually selected weight. The forecast represents gross generation, not household surplus; household-load history is unavailable, so the score is only a best-effort opportunity estimate. The live P1 and aggregate home-battery controller remain authoritative for real-time power balance.
 
+For slot capacity and current calculations, the effective AC power ceiling is the lower of the configured vehicle ceiling and `floor(maximum_charging_current_a) × charging_phase_count × phase_voltage_v / 1000`. This keeps the energy envelope within the installed charger's settable whole-amp limit. For each allocated slot, the plan derives an integer current target and the active time needed at that setpoint:
+
+```text
+required_current_a = allowed_energy_kwh × 3,600,000
+                     / (slot_duration_seconds × charging_phase_count × phase_voltage_v)
+target_current_a = 0, when allowed_energy_kwh is 0
+target_current_a = min(floor(maximum_charging_current_a),
+                       max(ceil(minimum_charging_current_a), ceil(required_current_a)))
+target_power_kw = min(target_current_a × charging_phase_count × phase_voltage_v / 1000,
+                      effective_max_ac_kw)
+planned_active_duration_seconds = allowed_energy_kwh × 3,600 / target_power_kw
+planned_charge_start_utc = start_utc
+planned_charge_end_utc = start_utc + planned_active_duration_seconds
+```
+
+`required_current_a` is retained to three decimal places for diagnosis. `target_current_a` is the whole-amp current limit the plan calls for during that slot; it is zero when no energy is allocated. For positive allocations it is rounded up and raised to the EV start-current threshold, then capped at the installed current limit. The duration is shortened as needed so a 6 A (or other minimum) target does not run for the whole interval when its allocation is smaller than the energy that current could deliver. The start/end window also uses the actual overlap duration for a partial current interval. The end timestamp is displayed to whole-second precision; the duration attribute retains milliseconds. These durations are planning estimates, so a future controller must stop or replan from measured delivery if actual charging power differs or live solar feedback raises current.
+
 An armed target session may use intervals outside the weekly charging schedule, as defined by the migration policy; the planner therefore ranks all covered intervals through departure. No-target weekly schedule behavior remains separate from this planner.
 
 ### Planner output contract
@@ -146,10 +167,11 @@ The `script.easee_plan_charging_energy` response contains all of the following f
 | `status` | Enum | `ready` means the target fits and an allocation is returned; `target_met` means no further energy is needed; `infeasible` means the target does not fit before departure at the configured power ceiling; `unavailable` means required input validation failed. |
 | `available` | Boolean | `true` for `ready` and `target_met`; `false` for `infeasible` and `unavailable`. |
 | `energy_unit` | String | `kWh AC`; the envelope and AC-energy totals use charger-delivered energy. Fields explicitly named `*_battery_energy_kwh` are battery-side. |
+| `current_unit` | String | `A`; per-slot current fields use amperes. |
 | `target_battery_energy_kwh` | kWh battery | Battery-side energy goal, including the configured margin and capped at the EV's physical capacity. |
 | `remaining_battery_energy_kwh` | kWh battery | Battery-side energy still needed after accounting for measured AC delivery and charging efficiency. |
 | `required_ac_energy_kwh` | kWh AC | AC energy still required to supply the remaining battery-side goal at the configured efficiency. |
-| `max_plannable_ac_energy_kwh` | kWh AC | Sum of the maximum AC energy available across the tariff intervals before departure, including partial intervals. |
+| `max_plannable_ac_energy_kwh` | kWh AC | Sum of the maximum AC energy available across the tariff intervals before departure, including partial intervals and the site-current cap. |
 | `unmet_battery_energy_kwh` | kWh battery | Battery-side target energy that cannot fit in the available horizon; zero when the target is met or feasible. |
 | `energy_envelope` | Array | Chronologically ordered interval allocations for `ready`; empty when there is no allocation (`target_met`, `infeasible`, or `unavailable`). |
 | `errors` | Array of strings | Empty when the inputs are valid; contains explicit validation/source errors when the planner is `unavailable`. |
@@ -159,25 +181,31 @@ Each `energy_envelope` entry contains:
 | Field | Type/unit | Meaning |
 |---|---|---|
 | `start_utc`, `end_utc` | UTC timestamps | Start and end of the tariff interval overlapping the session horizon; the first or last interval may be partial. |
+| `slot_duration_seconds` | Seconds | Actual duration of the interval overlap available for this plan; partial intervals use only their remaining time. |
 | `rate_band` | Enum | `peak`, `off_peak`, or `super_off_peak`. |
-| `maximum_energy_kwh` | kWh AC | Slot capacity at `maximum_ac_power_kw` for the slot's duration. |
-| `allowed_energy_kwh` | kWh AC | Energy allocated to this slot. It may be less than the maximum or zero; it is an energy budget, not an amperage command. |
+| `maximum_energy_kwh` | kWh AC | Slot capacity at the effective vehicle/site AC power ceiling for the slot's duration. |
+| `allowed_energy_kwh` | kWh AC | Energy allocated to this slot. It may be less than the maximum or zero; it is an energy budget, not an Easee command. |
 | `priority_rank` | Positive integer | Position when intervals are ranked from lowest to highest effective price; rank order can differ from the chronological envelope order. |
+| `required_current_a` | A | Calculated average current corresponding to `allowed_energy_kwh` over this slot, before whole-amp and minimum-start-current adjustments; rounded to 0.001 A. |
+| `target_current_a` | A | Whole-amp current limit the plan calls for in this slot; zero for no allocation, otherwise the rounded-up required current with the EV start-current minimum applied and capped at the site maximum. |
+| `target_power_kw` | kW | Estimated AC power at `target_current_a`, capped by the vehicle and site power limits. |
+| `planned_active_duration_seconds` | Seconds | Estimated time at `target_current_a` / `target_power_kw` needed to deliver `allowed_energy_kwh`; shorter than `slot_duration_seconds` for partial allocations below the EV minimum-current rate. |
+| `planned_charge_start_utc`, `planned_charge_end_utc` | UTC timestamps or null | Planned active window within this slot. Both are null when `allowed_energy_kwh` is zero. The end timestamp is formatted to whole seconds. |
 | `import_price_eur_per_kwh` | EUR/kWh | Normalized import price for the slot. |
 | `export_price_eur_per_kwh` | EUR/kWh | Normalized export/injection price used as solar's opportunity cost. |
 | `estimated_pv_power_kw` | kW | Forecast-derived PV power estimate, capped by the inverter limit. |
 | `estimated_solar_fraction` | Fraction, 0–1 | Estimated share of the vehicle's maximum AC charging power that PV could cover. |
 | `effective_price_eur_per_kwh` | EUR/kWh | Weighted import/export price used to rank the slot. |
 
-The planner does not return an amperage setpoint or a charging-duration schedule. Converting a slot's `allowed_energy_kwh` into a feasible current limit or charging duration is outside Step 4A and must be designed and validated as part of Step 4B.
+The Step 4A sensor state is the first/current slot's `target_current_a` in A (0 when the target is met). Its attributes retain the target current, allocated AC energy, estimated power, and planned active window for every slot. The target is the whole-amp limit that a future Smart controller should set for the planned slot; it is the baseline target that live surplus feedback may raise. Step 4A only records it and makes no Easee writes. The planner already handles partial interval time, partial energy allocations, and the EV minimum-current threshold by shortening the planned active window.
 
 ## Planner observation
 
 `script.easee_evaluate_smart_session_plan` assembles an active session from the manual session helpers and selected vehicle profile, reads the installed site limits, invokes the normalized tariff adapter, and passes the normalized solar-forecast sensor attributes into the planner. At Smart-session Start, the mapped charger session-energy counter is saved in `input_text.easee_session_energy_baseline_kwh`; the planner receives the current counter minus that baseline. An unavailable or decreasing counter is invalid, so pre-arm energy is never silently counted against the manual starting SoC.
 
-The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes. Its state is the first/current interval's allocated AC energy in kWh (0 when the target is met); its attributes preserve the planner status, source timestamps and metadata, input snapshot, errors, and complete energy envelope. The sensor is for Home Assistant history and Developer Tools, is not added to Lovelace, and does not issue or trigger an Easee write. The existing controller remains the only Easee writer until a separately accepted live-integration phase consumes planner output.
+The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes. Its state is the first/current interval's planned whole-amp target (0 when the target is met); its attributes preserve the planner status, source timestamps and metadata, input snapshot, errors, and complete energy/current/window envelope. The sensor is for Home Assistant history and Developer Tools, is not added to Lovelace, and does not issue or trigger an Easee write. The existing controller remains the only Easee writer until a separately accepted live-integration phase consumes planner output.
 
-The current controller derives amperage from real-time P1 and home-battery power feedback; it does not consume the planner's energy envelope. Step 4B must define how allocated energy is converted to a realizable control target while preserving that feedback loop and its current limits.
+The existing controller derives amperage from real-time P1 and home-battery power feedback; it does not yet consume the planner's target-current schedule. Step 4A recalculates from the latest forecast and measured charger-delivered energy, but does not compare actual PV generation with forecast. Step 4B must apply the plan's target current and active window, stop or replan using measured delivery rather than blindly relying on estimated duration, allow real-time surplus feedback to raise current above the planned target, and preserve the existing current limits.
 
 ## Session validation boundary
 
@@ -191,3 +219,5 @@ The Start script validates the selected supported vehicle, PV capacity and inver
 - [ADR-012: Use Open-Meteo as a best-effort forecast](adr/ADR-012-best-effort-open-meteo-forecast.md)
 - [ADR-015: Implement the energy planner in YAML/Jinja](adr/ADR-015-offline-yaml-energy-planner.md)
 - [ADR-016: Observe real planner output before live control](adr/ADR-016-observe-planner-before-live-control.md)
+- [ADR-017: Include phase-aware minimum-current floors in Step 4A](adr/ADR-017-phase-aware-minimum-current-floor.md)
+- [ADR-018: Plan settable current targets and active durations in Step 4A](adr/ADR-018-plan-current-targets-and-durations-in-step-4a.md)

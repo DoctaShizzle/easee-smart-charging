@@ -407,13 +407,17 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 
 **Objectives**
 - Assemble the active session, vehicle/site limits, normalized tariff response, and solar forecast for each planner evaluation.
-- Record current-slot allowed AC energy, the full energy envelope, planner status, source timestamps, and input metadata in `sensor.easee_smart_charging_plan` history.
+- Calculate a phase-aware, whole-amp target current and planned active duration for each allocated slot while retaining its AC-energy allocation, exact required current, and target power in the envelope.
+- Handle partial current intervals using only their available time; for allocations below the EV minimum-current rate, use the minimum settable current for a shorter planned active window.
+- Record the current slot's target current in `sensor.easee_smart_charging_plan` history, alongside the planned active window, full energy envelope, planner status, source timestamps, and input metadata.
 - Capture the charger session-energy counter when Smart is armed and count only energy delivered after that point; invalid or reset counters must fail closed.
 - Keep the observer read-only; the existing live controller remains the sole Easee writer.
 
 **Triggers and output**
 - Evaluate at Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes.
-- The sensor state is the current interval's allocated AC energy in kWh (0 when the target is met); status, inputs, source metadata, errors, and the full plan are attributes.
+- The sensor state is the current interval's whole-amp target current in A (0 when the target is met); attributes include required current, target power, allocated AC energy, planned active duration/start/end, and the full plan.
+- The target current is the planned base setpoint for an allocated slot; the finer-grained live feedback may raise it when measured surplus is higher than forecast. Step 4A remains observational and does not issue this setpoint to Easee.
+- Replan with the latest forecast and measured charger-delivered energy. Actual PV-versus-forecast deviation is not an input to the Step 4A planner; live feedback handling remains a Step 4B responsibility.
 - Do not add a dashboard card or connect the observation result to an Easee write.
 
 **Pre-flight validation gate**
@@ -424,7 +428,8 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 
 **Exit criteria — pending Home Assistant evidence**
 - [ ] Home Assistant validates and loads the package; `sensor.easee_smart_charging_plan` exists.
-- [ ] With an active session, tariff and forecast source metadata and the planner's interval calculations reflect actual adapter inputs; unavailable or invalid data produces explicit planner errors.
+- [ ] Tests and Home Assistant inspection verify the integer target current, estimated power, planned duration, and start/end window for full/partial allocations, partial current intervals, zero allocations, and allocations below the EV minimum-current threshold.
+- [ ] With an active session, tariff and forecast source metadata and per-slot target schedules reflect actual inputs; unavailable or invalid data produces explicit planner errors.
 - [ ] History refreshes at the expected cadence and records several days of results for user review.
 - [ ] The user accepts the observed history before Step 4B begins.
 - [ ] The observer makes no Easee writes and the baseline controller remains the sole writer.
@@ -438,13 +443,17 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - Re-run deployment preflight and confirm exactly one controller can write to Easee.
 
 **Objectives**
-- Define and validate how each slot's `allowed_energy_kwh` is converted into a feasible current limit or charging duration for the remaining slot. Account for measured delivery, remaining time, vehicle/charger/site limits, EV minimum-current and ramp behavior, and real-time P1/home-battery balancing; an energy allocation is not itself an amperage command.
-- Apply the accepted planner allocation through the existing live controller using the documented energy-to-control policy.
+- Apply the accepted planner's per-slot target current and active window through the existing live controller. Preserve the plan's whole-amp, vehicle, charger, and site limits.
+- Use the charger energy counter to reconcile delivered energy and stop or replan when the allocated AC energy has been reached; do not rely on estimated duration alone when measured power differs.
+- Keep P1/home-battery feedback active above the planner target so actual solar surplus may raise charging current; account for the faster energy delivery when current is raised.
+- Do not treat forecast PV as measured delivery or count planned energy as delivered.
 - Keep P1 and aggregate home-battery balancing, battery-neutral behavior, hysteresis, dead band, and current ramp active.
 - Add target-session behavior and explicit handling for missing data, infeasible targets, invalid profiles, and disconnection.
 
 **Exit criteria**
-- [ ] The energy-to-control policy is documented and traces verify how full, partial, and zero slot allocations are handled using measured delivered energy.
+- [ ] Traces verify the controller applies the planned setpoint/window and handles measured energy for full, partial, and zero allocations, including allocations below the EV minimum-current threshold.
+- [ ] Real-time surplus can raise current above the planner target within vehicle/site limits, while the measured-energy stop/replan prevents the increased current from exceeding the allocation.
+- [ ] Lower-than-forecast solar does not cause planned energy to be counted as delivered.
 - [ ] Smart uses grid energy only as needed and feasible; missing tariff/forecast data notifies and returns to schedule.
 - [ ] Solar-only never imports from the grid, including when its forecast is missing.
 - [ ] Boost remains immediate and independent of planning.

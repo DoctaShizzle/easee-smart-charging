@@ -178,6 +178,18 @@ template:
                     'Automatic': 11,
                     '3-phase': 11
                   }
+                },
+                'phase_count_by_supply_and_charger_mode': {
+                  '3x220 V': {
+                    '1-phase': 1,
+                    'Automatic': 2,
+                    '3-phase': none
+                  },
+                  '3x400 V + N': {
+                    '1-phase': 1,
+                    'Automatic': 3,
+                    '3-phase': 3
+                  }
                 }
               },
               'Peugeot e-Expert': {
@@ -192,6 +204,18 @@ template:
                     '1-phase': 7.4,
                     'Automatic': 11,
                     '3-phase': 11
+                  }
+                },
+                'phase_count_by_supply_and_charger_mode': {
+                  '3x220 V': {
+                    '1-phase': 1,
+                    'Automatic': none,
+                    '3-phase': none
+                  },
+                  '3x400 V + N': {
+                    '1-phase': 1,
+                    'Automatic': 3,
+                    '3-phase': 3
                   }
                 }
               }

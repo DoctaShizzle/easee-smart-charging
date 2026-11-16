@@ -118,11 +118,11 @@ The tariff and forecast adapters feed a read-only planner observation. It is not
 
 ### Planner observation
 
-After loading the planner package, `sensor.easee_smart_charging_plan` records the current interval's allocated AC energy in kWh and stores planner status, inputs, source metadata, errors, and the full energy envelope in its attributes. It evaluates on session start/stop, normalized forecast updates, and every 15 minutes while a Smart session is active. Inspect it in Home Assistant Developer Tools or History; it is intentionally not added to the Lovelace card.
+After loading the planner package, `sensor.easee_smart_charging_plan` has the current interval's phase-aware whole-amp target current as its state in A. Its attributes retain planner status, inputs, source metadata, errors, and the full envelope with allocated AC energy, exact required current, target current/power, and planned active duration/start/end for each slot. Small allocations below the EV start-current rate use the minimum current for a shorter planned duration. It evaluates on session start/stop, normalized forecast updates, and every 15 minutes while a Smart session is active. Inspect it in Home Assistant Developer Tools or History; it is intentionally not added to the Lovelace card and remains read-only in Step 4A.
 
 The Start script snapshots `sensor.easee_control_charger_session_energy` in the YAML-defined internal helper `input_text.easee_session_energy_baseline_kwh`. The planner subtracts that baseline so charging before the manual starting SoC does not count toward the goal. If the counter is unavailable or decreases below the baseline, the plan fails closed and reports an error instead of assuming zero delivered energy.
 
-For the Step 4A observation period, confirm that an active session produces a usable plan with current tariff and forecast metadata, that the history refreshes over several days, and that planner status/errors match the source state. The observer does not apply the plan to Easee; do not connect it to live control until the user accepts the history.
+For the Step 4A observation period, confirm that an active session produces a usable plan with current tariff and forecast metadata, that target current, planned duration, and energy allocations are plausible for both full and partial intervals, that history refreshes over several days, and that planner status/errors match the source state. The observer does not apply the plan to Easee; do not connect it to live control until the user accepts the history.
 
 ## 5. Configure phone and Shelly controls (optional)
 
