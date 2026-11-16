@@ -1,7 +1,7 @@
 # ADR-007: Use Manual Car Profiles and a Dashboard Session Form
 
 ## Status
-Accepted
+Superseded in part by ADR-011 for the vehicle AC-ceiling schema and calculation; the manual profile selection and session-form decisions remain accepted.
 
 ## Context
 The planner needs a vehicle capacity, starting SoC, target SoC, and departure time. The user wants to select among household vehicles and enter session data without relying on vehicle integrations.

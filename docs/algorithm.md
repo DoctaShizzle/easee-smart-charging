@@ -1,0 +1,89 @@
+# Algorithm and Data Flow
+
+This document describes the current live feedback controller and the input adapters. The target-based 15-minute planner is not implemented or connected to the controller; session targets, tariffs, and forecasts do not currently determine charger limits.
+
+For user-visible behavior, see [Supported behavior](supported-behavior.md). For setup, see the [installation guide](installation.md).
+
+## Live controller
+
+The `easee_home_assistant_charging_controller` automation runs every 10 seconds and after relevant startup or charger-state events. It only acts after the charger has remained in a connected/active state for 10 seconds. Its required inputs are the configured charger device ID, P1 power, aggregate home-battery power (unless disabled in the controller constants), the current setpoint, charger current limit, and valid settings for the selected mode.
+
+### Power signals and target
+
+- P1 power is in watts: positive means importing from the grid; negative means exporting.
+- Aggregate home-battery power is in watts: positive means charging; negative means discharging.
+- `use_home_batteries` is `true` by default. When enabled, the controller computes:
+
+```text
+net_power_w = p1_power_w - home_batteries_power_w
+```
+
+The controller aims for `target_net_power_w = -100 W`. When `use_home_batteries` is set to `false`, the battery term is treated as 0 W and control uses P1 alone. The power error is converted to an ideal current correction using `phase_voltage_v = 230 V`. Corrections smaller than 1 A are ignored; other corrections are rounded to whole amps and limited to at most 1 A per 10-second cycle. The last commanded value, stored in `input_number.easee_dynamic_current`, is the starting point for the next cycle.
+
+These are control-loop tuning values and are separate from the vehicle's configured AC ceiling.
+
+### Mode limits and EV-minimum hysteresis
+
+| Mode | Lower bound | Upper bound |
+|---|---|---|
+| Default | Inside-schedule minimum when `schedule.easee_charging_schedule` is on; outside-schedule minimum otherwise | Default solar maximum, but never below the selected floor |
+| Boost | Not used for feedback balancing | Configured Boost maximum, applied directly |
+| Solar only | Configured Solar-only minimum | Configured Solar-only maximum |
+
+The configured car-start threshold is 6 A. A selected floor at or above that threshold is enforced even when the feedback correction points lower, so it can require grid import.
+
+When the applicable floor is below 6 A:
+
+- If the charger is off, it starts only when the ideal correction can support at least 6 A.
+- If it is already charging, a proposed 1-5 A target is held at 6 A. It stops when the unrounded target reaches zero or below.
+- At the default target and voltage, the off-to-on threshold corresponds to about 1,480 W of net export (`-100 W - 6 A * 230 V`).
+
+The controller writes the resulting limit through `easee.set_circuit_dynamic_limit` and saves the command as the next setpoint. If a required value fails validation, it emits a persistent notification and performs no new limit write.
+
+After the charger remains outside the active states for 10 seconds, the disconnect-reset automation returns the mode to Default, sets the local setpoint to 0 A, and sends a 0 A limit to Easee when the charger device ID is available.
+
+Selecting Default through its mode script sets the local setpoint helper to 6 A before the next controller cycle.
+
+## Vehicle AC-ceiling lookup
+
+The vehicle profile in `packages/easee_installation_inputs.yaml` stores usable capacity and explicit AC ceilings for each supported combination of site supply and Easee charger mode. The controller does not derive these ceilings from phase counts. `input_select.easee_site_electrical_system` and `input_select.easee_site_charger_mode` select the profile entry exposed as `sensor.easee_selected_vehicle_max_ac_power`.
+
+| Vehicle | Usable capacity | 3x220 V, 1-phase | 3x220 V, Automatic | 3x220 V, 3-phase | 3x400 V + N, 1-phase | 3x400 V + N, Automatic | 3x400 V + N, 3-phase |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| VW ID.3 | 58 kWh | 7.0 kW | 7.9 kW | Not configured | 7.4 kW | 11 kW | 11 kW |
+| Peugeot e-Expert | 68 kWh | 7.0 kW | Not applicable | Not configured | 7.4 kW | 11 kW | 11 kW |
+
+On 3x220 V, `Automatic` uses the reported observed ceiling for the ID.3 and is unavailable for the e-Expert; 3-phase remains unconfigured for both. On 3x400 V + N, both profiles use 7.4 kW in 1-phase and 11 kW in Automatic or 3-phase. Other unsupported combinations are stored as null, so the selected-vehicle sensor becomes unavailable rather than showing an inferred value. The charger-mode selector records the mode currently configured on the Easee; changing the Home Assistant selector does not change the charger's physical setting.
+
+## Tariff adapter
+
+`script.easee_get_normalized_tariff_intervals` combines the three YAML-defined tariff schedules with six directly configured ENGIE price sources (import and export for each band). It returns provider-neutral 15-minute intervals and can be called with a `response_variable`.
+
+The adapter:
+
+- Accepts EUR/kWh or common cent/kWh units and normalizes prices to EUR/kWh.
+- Requires all six source values to be available, numeric, supported-unit, timestamped, and no older than 48 hours.
+- Requires exactly one of peak, off-peak, or super-off-peak to match each interval.
+- Uses the Home Assistant timezone to evaluate schedule blocks; the intended site timezone is `Europe/Brussels`.
+- Rejects invalid ranges and requests longer than seven days. The start defaults to now and the end defaults to the session departure helper.
+- Returns source timestamps and explicit errors. Invalid input produces `unavailable` with no usable interval list.
+
+The weekly charging schedule is not one of these tariff bands. The tariff adapter is not currently called by the live controller.
+
+## Solar forecast adapter
+
+`packages/easee_smart_charging_logic.yaml` requests `minutely_15.global_tilted_irradiance_instant` from Open-Meteo using the coordinates of `zone.home`, a 20-degree tilt, a 45-degree azimuth, the `Europe/Brussels` timezone, and 288 requested 15-minute samples (about 72 hours). This uses instantaneous tilted irradiance rather than the hourly value averaged over the preceding hour.
+
+The REST sensor refreshes every 15 minutes with a 20-second request timeout. The status sensor checks that the payload contains matching time/value arrays, numeric values, 900-second timestamp spacing, `W/m²` units, and a response no older than 30 minutes. It reports `best_effort_ready` until `input_boolean.easee_open_meteo_native_15m_verified` is on; the adapter cannot infer native model resolution from the timestamps alone. The returned forecast horizon is exposed as an attribute and must be checked at the actual `zone.home` location before native resolution is marked verified.
+
+The adapter currently normalizes irradiance intervals; it does not yet produce a planned charging schedule or connect forecast values to the live current controller.
+
+## Session validation boundary
+
+The Start script validates the selected supported vehicle, confirmation state, PV capacity and inverter values, configured vehicle AC ceiling for the selected supply and charger mode, SoC range/order, future departure, and connected charger status. On success it records an active session and returns the mode to Default. It does not compute required energy by departure or alter the live controller's current target.
+
+## Related documentation
+
+- [Supported behavior](supported-behavior.md)
+- [Installation guide](installation.md)
+- [Smart-charging migration plan](smart-charging-migration-plan.md)

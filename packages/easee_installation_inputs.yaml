@@ -116,6 +116,15 @@ input_select:
       - "3x400 V + N"
     initial: "3x220 V"
     icon: mdi:transmission-tower
+  # Tracks the Easee charging mode used for the vehicle ceiling lookup; it does not change the charger setting.
+  easee_site_charger_mode:
+    name: Easee Site Charger Mode
+    options:
+      - "1-phase"
+      - "Automatic"
+      - "3-phase"
+    initial: "1-phase"
+    icon: mdi:ev-station
   # Lists supported vehicles beside their editable static profile facts.
   easee_session_vehicle:
     name: Easee Session Vehicle
@@ -157,15 +166,33 @@ template:
             {{ {
               'VW ID.3': {
                 'usable_capacity_kwh': 58,
-                'onboard_charger_rating_kw': 11,
-                'onboard_charger_phases': 3,
-                'phases_on_3x220_v': 2
+                'max_ac_power_kw_by_supply_and_charger_mode': {
+                  '3x220 V': {
+                    '1-phase': 7.0,
+                    'Automatic': 7.9,
+                    '3-phase': none
+                  },
+                  '3x400 V + N': {
+                    '1-phase': 7.4,
+                    'Automatic': 11,
+                    '3-phase': 11
+                  }
+                }
               },
               'Peugeot e-Expert': {
                 'usable_capacity_kwh': 68,
-                'onboard_charger_rating_kw': 11,
-                'onboard_charger_phases': 3,
-                'phases_on_3x220_v': 1
+                'max_ac_power_kw_by_supply_and_charger_mode': {
+                  '3x220 V': {
+                    '1-phase': 7.0,
+                    'Automatic': none,
+                    '3-phase': none
+                  },
+                  '3x400 V + N': {
+                    '1-phase': 7.4,
+                    'Automatic': 11,
+                    '3-phase': 11
+                  }
+                }
               }
             } | to_json }}
 

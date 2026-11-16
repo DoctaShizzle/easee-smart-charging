@@ -30,7 +30,7 @@ template:
           {% set vehicle = states('input_select.easee_session_vehicle') %}
           {{ profiles.get(vehicle, {}) | to_json if profiles is mapping else '{}' }}
 
-      # Derives the selected vehicle's AC power ceiling from one shared profile record and formula.
+      # Reads the selected vehicle's explicit AC ceiling for the configured site supply.
       - name: Easee Selected Vehicle Maximum AC Power
         unique_id: easee_selected_vehicle_max_ac_power
         unit_of_measurement: kW
@@ -38,37 +38,28 @@ template:
           {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
           {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
           {% set supply = states('input_select.easee_site_electrical_system') %}
+          {% set charger_mode = states('input_select.easee_site_charger_mode') %}
           {% set capacity = profile.get('usable_capacity_kwh') if profile is mapping else none %}
-          {% set charger = profile.get('onboard_charger_rating_kw') if profile is mapping else none %}
-          {% set onboard_phases = profile.get('onboard_charger_phases') if profile is mapping else none %}
-          {% set phases_220 = profile.get('phases_on_3x220_v') if profile is mapping else none %}
-          {% set max_current = states('sensor.easee_site_maximum_charger_current') %}
+          {% set limits_by_supply = profile.get('max_ac_power_kw_by_supply_and_charger_mode') if profile is mapping else none %}
+          {% set limits_by_mode = limits_by_supply.get(supply) if limits_by_supply is mapping else none %}
+          {% set max_power = limits_by_mode.get(charger_mode) if limits_by_mode is mapping else none %}
           {{ supply in ['3x220 V', '3x400 V + N'] and
+             charger_mode in ['1-phase', 'Automatic', '3-phase'] and
              is_number(capacity) and (capacity | float) > 0 and
-             is_number(charger) and (charger | float) > 0 and
-             is_number(onboard_phases) and (onboard_phases | int) in [1, 2, 3] and
-             is_number(max_current) and (max_current | float) > 0 and
-             phases_220 in [1, 2] }}
+             is_number(max_power) and (max_power | float) > 0 }}
         state: >
           {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
           {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
           {% set supply = states('input_select.easee_site_electrical_system') %}
-          {% set charger_kw = profile.get('onboard_charger_rating_kw', 0) | float(0) %}
-          {% set onboard_phases = profile.get('onboard_charger_phases', 0) | int(0) %}
-          {% set site_phases = profile.get('phases_on_3x220_v', 0) | int(0) if supply == '3x220 V' else 3 %}
-          {% set phases = [onboard_phases, site_phases] | min %}
-          {% set phase_current_a = (charger_kw * 1000 / (onboard_phases * 230)) | round(0) | int if onboard_phases > 0 else 0 %}
-          {% set max_current_a = states('sensor.easee_site_maximum_charger_current') | float(0) %}
-          {% set allowed_current_a = [phase_current_a, max_current_a] | min %}
-          {% set phase_voltage_v = 220 if supply == '3x220 V' else 230 %}
-          {% if charger_kw > 0 and phases > 0 and max_current_a > 0 %}
-            {{ [charger_kw, (phases * phase_voltage_v * allowed_current_a / 1000)] | min | round(2) }}
-          {% else %}
-            {{ none }}
-          {% endif %}
+          {% set charger_mode = states('input_select.easee_site_charger_mode') %}
+          {% set limits_by_supply = profile.get('max_ac_power_kw_by_supply_and_charger_mode') if profile is mapping else none %}
+          {% set limits_by_mode = limits_by_supply.get(supply) if limits_by_supply is mapping else none %}
+          {% set max_power = limits_by_mode.get(charger_mode) if limits_by_mode is mapping else none %}
+          {{ max_power | float | round(2) if is_number(max_power) and (max_power | float) > 0 else none }}
         attributes:
           vehicle: "{{ states('input_select.easee_session_vehicle') }}"
           supply_system: "{{ states('input_select.easee_site_electrical_system') }}"
+          charger_mode: "{{ states('input_select.easee_site_charger_mode') }}"
           usable_capacity_kwh: >
             {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
             {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
@@ -77,47 +68,17 @@ template:
             {% else %}
               {{ none }}
             {% endif %}
-          onboard_charger_rating_kw: >
-            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
-            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
-            {% if profile is mapping and is_number(profile.get('onboard_charger_rating_kw')) %}
-              {{ profile.get('onboard_charger_rating_kw') }}
-            {% else %}
-              {{ none }}
-            {% endif %}
-          onboard_charger_phases: >
-            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
-            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
-            {% if profile is mapping and profile.get('onboard_charger_phases') in [1, 2, 3] %}
-              {{ profile.get('onboard_charger_phases') }}
-            {% else %}
-              {{ none }}
-            {% endif %}
-          maximum_phases_on_site: >
+          configured_max_ac_power_kw: >
             {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
             {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
             {% set supply = states('input_select.easee_site_electrical_system') %}
-            {% set onboard_phases = profile.get('onboard_charger_phases', 0) | int(0) if profile is mapping else 0 %}
-            {% set site_phases = profile.get('phases_on_3x220_v', 0) | int(0) if supply == '3x220 V' and profile is mapping else 3 %}
-            {% if onboard_phases in [1, 2, 3] and site_phases > 0 %}
-              {{ [onboard_phases, site_phases] | min }}
-            {% else %}
-              {{ none }}
-            {% endif %}
-          maximum_current_per_phase_a: >
-            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
-            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
-            {% set charger_kw = profile.get('onboard_charger_rating_kw', 0) | float(0) if profile is mapping else 0 %}
-            {% set onboard_phases = profile.get('onboard_charger_phases', 0) | int(0) if profile is mapping else 0 %}
-            {% set max_current_a = states('sensor.easee_site_maximum_charger_current') | float(0) %}
-            {% if charger_kw > 0 and onboard_phases > 0 and max_current_a > 0 %}
-              {{ [((charger_kw * 1000 / (onboard_phases * 230)) | round(0) | int), max_current_a] | min }}
-            {% else %}
-              {{ none }}
-            {% endif %}
+            {% set charger_mode = states('input_select.easee_site_charger_mode') %}
+            {% set limits_by_supply = profile.get('max_ac_power_kw_by_supply_and_charger_mode') if profile is mapping else none %}
+            {% set limits_by_mode = limits_by_supply.get(supply) if limits_by_supply is mapping else none %}
+            {% set max_power = limits_by_mode.get(charger_mode) if limits_by_mode is mapping else none %}
+            {{ max_power if is_number(max_power) and (max_power | float) > 0 else none }}
           calculation: >-
-            The profile's onboard-charger rating and phase count determine current per phase;
-            the selected supply phases and configured charger-current limit cap the result.
+            The ceiling is read directly from the selected vehicle profile for the configured site supply and Easee charger mode.
 
       # Exposes the status and forecast horizon before any planner can use solar data.
       - name: Easee Open-Meteo Forecast Status
@@ -317,13 +278,19 @@ automation:
           - input_number.easee_session_target_soc_percent
           - input_datetime.easee_session_departure
           - input_select.easee_site_electrical_system
+          - input_select.easee_site_charger_mode
           - sensor.easee_selected_vehicle_profile
           - sensor.easee_site_pv_capacity
           - sensor.easee_site_pv_inverter_limit
     conditions:
-      - condition: state
-        entity_id: input_boolean.easee_session_inputs_confirmed
-        state: "on"
+      - condition: or
+        conditions:
+          - condition: state
+            entity_id: input_boolean.easee_session_inputs_confirmed
+            state: "on"
+          - condition: state
+            entity_id: input_boolean.easee_smart_session_active
+            state: "on"
     actions:
       - action: input_boolean.turn_off
         target:

@@ -10,14 +10,14 @@
 
 The migration has two goals: preserve the existing charging behavior in Home Assistant, then add tariff- and forecast-aware scheduling without weakening the P1 and aggregate home-battery live-control loop. The Home Assistant implementation of Step 1 was accepted, and the repository is organized into feature-specific packages. The user confirmed that deployment preflight passed and authorized Step 2 on 2026-11-15; the Home Assistant trace and configuration-check evidence remain on the server.
 
-Step 2's repository implementation follows the user-approved structure: static installation mappings/defaults, site and vehicle selectors, amperage helpers, and YAML-only PV values are centralized; per-session SoC helpers and other runtime entities live with the charging entities; vehicle facts use a static profile table and one generic calculation; and the tariff adapter owns its direct source IDs, schedules, and response script. The vehicle profile records onboard charger phase count separately from 3x220 V phase capability. Home Assistant requires fixed numeric helper bounds and initial values, so amperage helper definitions are co-located with installation current limits. PV values have one YAML source and are exposed as read-only sensors. The planner-facing tariff contract hides provider details. The user accepted a best-effort forecast approach; the adapter requests instantaneous GTI and labels unverified model resolution instead of claiming native 15-minute data. The user also approved a 48-hour tariff source-age limit; the actual source cadence is not assumed and older values fail closed. Step 2 is not marked complete because the actual forecast horizon at `zone.home` and target Home Assistant configuration/runtime validation remain outstanding.
+Step 2's repository implementation follows the user-approved structure: static installation mappings/defaults, site and vehicle selectors, amperage helpers, and YAML-only PV values are centralized; per-session SoC helpers and other runtime entities live with the charging entities; vehicle profiles store explicit AC ceilings by site supply and Easee charger mode; and the tariff adapter owns its direct source IDs, schedules, and response script. Unsupported or unmeasured vehicle/supply/mode combinations are unavailable rather than inferred from phase counts. Home Assistant requires fixed numeric helper bounds and initial values, so amperage helper definitions are co-located with installation current limits. PV values have one YAML source and are exposed as read-only sensors. The planner-facing tariff contract hides provider details. The user accepted a best-effort forecast approach; the adapter requests instantaneous GTI and labels unverified model resolution instead of claiming native 15-minute data. The user also approved a 48-hour tariff source-age limit; the actual source cadence is not assumed and older values fail closed. Step 2 is not marked complete because the actual forecast horizon at `zone.home` and target Home Assistant configuration/runtime validation remain outstanding.
 
 The Open-Meteo instantaneous-GTI request was checked against a public API sample, but that does not verify the home's model coverage or horizon. Best-effort data are explicitly distinguished from verified native-resolution data. Do not mark Step 2 complete or start Step 3 until the remaining Home Assistant validation gates pass.
 
 ## Current repository and deployment status
 
 - [configuration.yaml](../configuration.yaml) is a paste-in package-loader reference, not a replacement for the server's full configuration.
-- [packages/easee_installation_inputs.yaml](../packages/easee_installation_inputs.yaml) centralizes static site mappings/current limits, site and vehicle selectors, amperage helpers, YAML-only PV values, defaults, and vehicle profile facts.
+- [packages/easee_installation_inputs.yaml](../packages/easee_installation_inputs.yaml) centralizes static site mappings/current limits, site-supply, charger-mode, and vehicle selectors, amperage helpers, YAML-only PV values, defaults, and vehicle profile ceilings.
 - [packages/easee_charging_entities.yaml](../packages/easee_charging_entities.yaml) defines the per-session SoC helpers, other runtime helpers, and stable source wrappers.
 - [packages/easee_mode_scripts.yaml](../packages/easee_mode_scripts.yaml) defines the charging-mode scripts.
 - [packages/easee_charging_controller_automations.yaml](../packages/easee_charging_controller_automations.yaml) contains the live controller and disconnect reset automation.
@@ -26,7 +26,7 @@ The Open-Meteo instantaneous-GTI request was checked against a public API sample
 - [packages/easee_smart_charging_logic.yaml](../packages/easee_smart_charging_logic.yaml) contains session lifecycle logic and the Open-Meteo adapter.
 - The server's `automations.yaml` is the standard automation-list include; preserve unrelated automations in that file.
 - [ui.yaml](../ui.yaml) contains the Lovelace card.
-- [readme.md](../readme.md) documents setup and known configuration caveats.
+- [readme.md](../readme.md) is the project overview; detailed installation, supported behavior, and algorithm documentation are split into linked guides.
 
 Home Assistant packages group Easee configuration by feature and responsibility. Installation-time values are centralized in one package; tariff policy/response handling and session/solar logic remain separate. Add the package loader under the server's existing `homeassistant:` key; do not create a duplicate root key. Package `automation` and `template` lists can coexist with the server's corresponding lists. Keep unrelated automations in the server's `automations.yaml` or give another feature its own package.
 
@@ -126,12 +126,12 @@ Planner output may be evaluated offline or in simulation before live integration
 
 **Vehicle and session**
 
-| Car | Supplied capacity | Onboard charger | 3x220 V capability |
-|---|---:|---|---|
-| VW ID.3 | 58 kWh | 11 kW, 3 phases | 2 phases |
-| Peugeot e-Expert | 68 kWh | 11 kW, 3 phases | 1 phase |
+| Car | Usable capacity | 3x220 V, 1-phase | 3x220 V, Automatic | 3x220 V, 3-phase | 3x400 V + N, 1-phase | 3x400 V + N, Automatic | 3x400 V + N, 3-phase |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| VW ID.3 | 58 kWh | 7.0 kW | 7.9 kW | Not configured | 7.4 kW | 11 kW | 11 kW |
+| Peugeot e-Expert | 68 kWh | 7.0 kW | Not applicable | Not configured | 7.4 kW | 11 kW | 11 kW |
 
-The profile keeps onboard charger phase count separate from phase capability on 3x220 V. Confirm the supplied facts and effective AC power/current for each vehicle; do not assume either car can charge at 11 kW. Enter session values manually; do not add vehicle integrations.
+Vehicle AC ceilings are explicit profile values selected by the installed supply and the Easee mode (`1-phase`, `Automatic`, or `3-phase`). They are not derived from phase counts. On 3x400 V + N, both vehicles are configured for 7.4 kW in 1-phase and 11 kW in Automatic or 3-phase. On the current 3x220 V supply, Automatic is supported for the ID.3 and not applicable to the e-Expert; 3-phase ceilings remain unavailable until confirmed. Enter session values manually; do not add vehicle integrations.
 
 ### Mode and missing-data behavior
 
@@ -147,7 +147,8 @@ The profile keeps onboard charger phase count separate from phase capability on 
 
 - Put site-specific IDs, static current limits, selectors, amperage helpers, and YAML-only PV values in one documented installation-input package; have automations, templates, and Lovelace use stable internal entities.
 - Keep fixed algorithm constants clearly grouped; represent the static ENGIE rate bands as YAML-defined native Schedule entities.
-- Keep onboard charger rating, onboard phase count, and 3x220 V capability as distinct vehicle profile facts; keep per-session SoC values in runtime helpers.
+- Store explicit vehicle AC ceilings for each supported site-supply and Easee-mode combination; keep unknown combinations unavailable instead of deriving them from phase counts.
+- Keep per-session SoC values in runtime helpers.
 - Keep `input_number` bounds and initial values fixed; co-locate installation-adjusted values with installation inputs and runtime/session state with runtime entities.
 - Keep constants separate from editable values. A required unavailable input must fail explicitly; do not substitute a plausible-looking default.
 - Do not assume YAML anchors provide shared scope across separate packages and Lovelace files.
@@ -168,14 +169,16 @@ The plan describes the current design and remaining work; accepted rationale and
 | [ADR-008](./adr/ADR-008-home-assistant-yaml-first.md) | Prefer Home Assistant YAML with a limited Python fallback |
 | [ADR-009](./adr/ADR-009-home-assistant-packages.md) | Group Easee configuration with Home Assistant packages |
 | [ADR-010](./adr/ADR-010-separate-schedule-minima.md) | Configure separate inside- and outside-schedule minima |
+| [ADR-011](./adr/ADR-011-explicit-vehicle-ac-ceilings.md) | Store explicit vehicle AC ceilings by supply and charger mode |
 
 ## Inputs and decisions to close
 
 | Input or decision | Supplied/known | Required before |
 |---|---|---|
-| Home electrical service | 3x220 V | Supplied; derive each car's AC ceiling from voltage, charger rating, and supported phases. |
-| VW ID.3 | 58 kWh usable; 11 kW onboard rating on 3 phases; 2-phase support on 3x220 V | Supplied; derived ceiling is about 7.04 kW at 3x220 V. |
-| Peugeot e-Expert | 68 kWh usable; 11 kW onboard rating on 3 phases; 1-phase support on 3x220 V | Supplied; derived ceiling is about 3.52 kW at 3x220 V. |
+| Home electrical service | 3x220 V | Supplied; select ceilings from the explicit vehicle/supply/charger-mode profile. |
+| Easee charger mode | 1-phase, Automatic, or 3-phase | Select in Home Assistant to match the mode currently configured on the charger; this selector does not change the charger itself. |
+| VW ID.3 | 58 kWh usable | Configured ceilings: 7.0 kW on 3x220 V 1-phase, 7.9 kW on 3x220 V Automatic, 7.4 kW on 3x400 V + N 1-phase, and 11 kW on 3x400 V + N Automatic/3-phase. 3x220 V 3-phase remains unconfigured. |
+| Peugeot e-Expert | 68 kWh usable; 11 kW maximum | Configured ceilings: 7.0 kW on 3x220 V 1-phase; Automatic is not applicable and 3-phase remains unconfigured on 3x220 V. On 3x400 V + N, ceilings are 7.4 kW in 1-phase and 11 kW in Automatic/3-phase. |
 | ENGIE tariff periods | Existing import/injection price sources and supplied weekday/weekend boundaries | Encoded as three YAML Schedule entities; verify the mapped sensor units and update cadence. |
 | PV system | 9 kWp DC; 8 kW AC inverter; aggregate southwest/20-degree model; no historical data | Supplied and stored as Home Assistant profile helpers. |
 | Open-Meteo | Direct API; instantaneous GTI; 288 15-minute samples requested | Best effort is accepted and labeled; after loading in Home Assistant, record the actual horizon for `zone.home`. Keep the native-resolution flag off unless model coverage is verified. |
@@ -299,14 +302,14 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 **Requirements:** R3, R4, R7, R8.
 
 **Objectives**
-- Define one static vehicle profile row per car and use one generic AC-ceiling calculation; keep session values in helpers.
-- Centralize static installation mappings/current limits, site and vehicle selectors, amperage helpers, YAML-only PV values, defaults, and vehicle facts; keep per-session SoC helpers with the charging entities and seed automations beside their logic.
+- Define one static vehicle profile row per car and use explicit AC ceilings for supported supply/mode combinations; keep session values in helpers.
+- Centralize static installation mappings/current limits, site-supply, charger-mode, and vehicle selectors, amperage helpers, YAML-only PV values, defaults, and vehicle ceiling profiles; keep per-session SoC helpers with the charging entities and seed automations beside their logic.
 - Implement the ENGIE tariff adapter and direct Open-Meteo input adapter behind provider-neutral contracts.
 
 **Prerequisites**
 - Deployment preflight passed per user confirmation on 2026-11-15.
 - The user explicitly authorized Step 2.
-- Vehicle capacities, charger ratings and phase counts, 3x220 V capability, tariff bands, and PV values have been supplied.
+- Vehicle capacities and supported supply/mode AC ceilings, tariff bands, and PV values have been supplied.
 
 **Outputs**
 - Centralized installation inputs plus session helpers and a Lovelace form with validation, confirmation, and automatic reconfirmation after edits.
@@ -319,7 +322,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - **On failure:** Do not start Step 2, or keep the affected adapter inactive. Record the missing input/evidence; do not invent values or silently use a placeholder.
 
 **Exit criteria**
-- [x] Usable capacities and derived AC ceilings are recorded for each supported vehicle: 58 kWh/7.04 kW for the ID.3 and 68 kWh/3.52 kW for the e-Expert on 3x220 V.
+- [x] Usable capacities and explicit AC ceilings are recorded for the supported vehicle/supply/mode combinations; unmeasured combinations fail unavailable rather than being estimated.
 - [x] Supplied ENGIE weekday/weekend boundaries and 9 kWp PV capacity are encoded; the 8 kW inverter cap is recorded.
 - [x] Open-Meteo requests instantaneous GTI; unverified model resolution is exposed as best effort, as accepted by the user.
 - [ ] Load the adapter in Home Assistant and record the actual forecast horizon at `zone.home`; do not mark model-native resolution as verified without evidence.
@@ -328,7 +331,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - [x] The user approved the explicit 48-hour maximum source age; older or invalid price sources fail unavailable.
 - [ ] Load the package in Home Assistant and pass configuration validation; verify the new entities, schedules, and scripts are created.
 
-**Repository-level checks completed:** all seven Home Assistant packages and the Lovelace card parse as YAML without duplicate keys; 145 Jinja templates compile with Home Assistant-specific filters stubbed; all 672 weekly quarter-hour starts map to exactly one tariff band; a synthetic tariff request returns correctly banded and unit-normalized intervals, while a source older than 48 hours fails closed; the static vehicle table produces 7.04 kW and 3.52 kW on 3x220 V and 11 kW for the ID.3 on 3x400 V + N, and a synthetic single-phase onboard charger is capped by its configured current limit; YAML PV values of 9 kWp and 8 kW are exposed through read-only sensors and required by session validation; and session/site/profile edits clear confirmation and disarm the session. A synthetic 288-sample instantaneous-GTI payload was previously verified to normalize into contiguous 900-second intervals spanning 72 hours, and a public API sample returned 288 instant-GTI values in W/m² at 900-second spacing. These checks do not replace Home Assistant configuration/runtime validation or the location-specific forecast-horizon check.
+**Repository-level checks completed:** all seven Home Assistant packages and the Lovelace card parse as YAML without duplicate keys; 145 Jinja templates compile with Home Assistant-specific filters stubbed; all 672 weekly quarter-hour starts map to exactly one tariff band; a synthetic tariff request returns correctly banded and unit-normalized intervals, while a source older than 48 hours fails closed; explicit profile lookups return 7.0 kW for either vehicle in 3x220 V 1-phase, 7.9 kW for the ID.3 in 3x220 V Automatic, and the configured values for 3x400 V + N, while unsupported combinations are unavailable; YAML PV values of 9 kWp and 8 kW are exposed through read-only sensors and required by session validation; and watched session, site, charger-mode, or profile edits disarm and clear confirmation. A synthetic 288-sample instantaneous-GTI payload was previously verified to normalize into contiguous 900-second intervals spanning 72 hours, and a public API sample returned 288 instant-GTI values in W/m² at 900-second spacing. These checks do not replace Home Assistant configuration/runtime validation or the location-specific forecast-horizon check.
 
 **Post-phase validation gate**
 - Validate helper/profile definitions, session disarming and confirmation invalidation after edits, tariff interval boundaries/source checks, and solar unit/interval/freshness checks on Home Assistant.

@@ -146,16 +146,17 @@ cards:
 
           Enter the vehicle, starting and target SoC, and departure time, then
           confirm the inputs before arming the session. Any change to these
-          values or the site supply disarms the session and clears
-          its confirmation. Until the planner is integrated, this records the
-          session and returns to Default; it does not schedule target charging.
+          values, site supply, or Easee charger-mode selection disarms the
+          session and clears its confirmation. Until the planner is integrated,
+          this records the session and returns to Default; it does not schedule
+          target charging.
       - type: entities
         title: Session Inputs
         show_header_toggle: false
         entities:
           - entity: input_select.easee_session_vehicle
           - entity: sensor.easee_selected_vehicle_max_ac_power
-            name: Calculated vehicle AC limit
+            name: Configured vehicle AC ceiling
           - entity: input_number.easee_session_start_soc_percent
           - entity: input_number.easee_session_target_soc_percent
           - entity: input_datetime.easee_session_departure
@@ -180,8 +181,14 @@ cards:
         show_header_toggle: false
         entities:
           - entity: input_select.easee_site_electrical_system
+          - entity: input_select.easee_site_charger_mode
           - entity: sensor.easee_site_pv_capacity
           - entity: sensor.easee_site_pv_inverter_limit
+      - type: markdown
+        content: >-
+          Set the charger-mode selector to match the mode currently configured
+          on the Easee charger. This selector chooses the vehicle AC ceiling;
+          it does not change the charger's mode.
       - type: entities
         title: Tariff Adapter and Solar Forecast
         show_header_toggle: false
