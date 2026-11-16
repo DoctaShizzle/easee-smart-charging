@@ -154,6 +154,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         package = yaml.safe_load(PLANNER_PATH.read_text(encoding="utf-8"))
+        cls.package = package
         template_source = package["script"]["easee_plan_charging_energy"]["sequence"][0][
             "variables"
         ]["planner_result"]
@@ -164,6 +165,29 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             timestamp_custom=_timestamp_custom,
         )
         cls.template = environment.from_string(template_source)
+        observation_sequence = package["script"]["easee_evaluate_smart_session_plan"][
+            "sequence"
+        ][1]["choose"][0]["sequence"]
+        cls.observation_sequence = observation_sequence
+        observation_variables = observation_sequence[2]["variables"]
+        cls.measured_energy_template = environment.from_string(
+            observation_variables["measured_ac_energy_delivered_kwh"]
+        )
+        cls.solar_template = environment.from_string(observation_variables["solar_forecast"])
+        planner_action = next(
+            step
+            for step in observation_sequence
+            if step.get("action") == "script.easee_plan_charging_energy"
+        )
+        cls.input_template = environment.from_string(
+            planner_action["data"]["planner_input"]
+        )
+        cls.result_template = environment.from_string(
+            observation_sequence[4]["variables"]["session_plan_result"]
+        )
+        cls.sensor_state_template = environment.from_string(
+            package["template"][0]["sensor"][0]["state"]
+        )
 
     def _plan(self, request: dict[str, Any]) -> dict[str, Any]:
         rendered = self.template.render(planner_input=request)
@@ -353,6 +377,186 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         self.assertEqual(result["energy_envelope"], [])
         self.assertEqual(tariff_result["status"], "unavailable")
         self.assertTrue(any("tariff errors must be a list" in error for error in tariff_result["errors"]))
+
+    def test_observer_assembles_normalized_inputs_and_session_energy_delta(self) -> None:
+        request = _make_request()
+        solar_attributes = {
+            "interval_minutes": str(request["solar"]["interval_minutes"]),
+            "irradiance_unit": request["solar"]["irradiance_unit"],
+            "source_max_age_seconds": str(request["solar"]["source_max_age_seconds"]),
+            "source_updated_at_utc": request["solar"]["source_updated_at_utc"],
+            "forecast_start_utc": request["solar"]["intervals"][0]["start_utc"],
+            "forecast_end_utc": request["solar"]["intervals"][-1]["end_utc"],
+            "intervals": request["solar"]["intervals"],
+        }
+        state_values = {
+            "sensor.easee_control_charger_session_energy": "2.7",
+            "input_text.easee_session_energy_baseline_kwh": "2.0",
+            "input_select.easee_session_vehicle": "VW ID.3",
+            "sensor.easee_site_electrical_system": "3x220 V",
+            "input_select.easee_site_charger_mode": "1-phase",
+            "input_number.easee_session_start_soc_percent": "0",
+            "input_number.easee_session_target_soc_percent": "10",
+            "sensor.easee_selected_vehicle_maximum_ac_power": "4",
+            "sensor.easee_planner_charging_efficiency": "90",
+            "sensor.easee_planner_energy_reserve": "0",
+            "sensor.easee_site_pv_capacity": "9",
+            "sensor.easee_site_pv_inverter_limit": "8",
+        }
+
+        def states(entity: str) -> str:
+            return state_values.get(entity, "unknown")
+
+        solar = ast.literal_eval(
+            self.solar_template.render(
+                has_value=lambda entity: entity == "sensor.easee_normalized_solar_forecast",
+                state_attr=lambda entity, attribute: solar_attributes.get(attribute),
+            ).strip()
+        )
+        measured_energy = float(
+            self.measured_energy_template.render(states=states).strip()
+        )
+
+        def assemble_input(measured_ac_energy_kwh: float) -> dict[str, Any]:
+            return ast.literal_eval(
+                self.input_template.render(
+                    planner_now_utc=request["now_utc"],
+                    session_departure=request["departure_utc"],
+                    selected_vehicle_profile={"usable_capacity_kwh": 10},
+                    measured_ac_energy_delivered_kwh=measured_ac_energy_kwh,
+                    tariff_response=request["tariff"],
+                    solar_forecast=solar,
+                    states=states,
+                ).strip()
+            )
+
+        assembled = assemble_input(measured_energy)
+        planner_result = self._plan(assembled)
+
+        def state_attr(entity: str, attribute: str) -> Any:
+            return solar_attributes.get(attribute) if entity == "sensor.easee_normalized_solar_forecast" else None
+
+        observation = ast.literal_eval(
+            self.result_template.render(
+                planner_response=planner_result,
+                planner_now_utc=request["now_utc"],
+                selected_vehicle_profile={"usable_capacity_kwh": 10},
+                measured_ac_energy_delivered_kwh=measured_energy,
+                session_departure=request["departure_utc"],
+                tariff_response=request["tariff"],
+                solar_forecast=solar,
+                states=states,
+                state_attr=state_attr,
+            ).strip()
+        )
+
+        self.assertEqual(assembled["tariff"], request["tariff"])
+        self.assertEqual(assembled["solar"]["intervals"], request["solar"]["intervals"])
+        self.assertEqual(assembled["solar"]["interval_minutes"], 15)
+        self.assertEqual(assembled["solar"]["source_max_age_seconds"], 1800)
+        self.assertAlmostEqual(assembled["measured_ac_energy_delivered_kwh"], 0.7)
+        self.assertEqual(planner_result["status"], "ready")
+        self.assertEqual(observation["status"], "ready")
+        self.assertEqual(observation["tariff"]["interval_count"], 4)
+        self.assertEqual(observation["solar"]["interval_count"], 4)
+        self.assertEqual(
+            observation["solar"]["source_updated_at_utc"],
+            request["now_utc"],
+        )
+        history_value = float(
+            self.sensor_state_template.render(planner_observation=observation).strip()
+        )
+        self.assertEqual(
+            history_value,
+            planner_result["energy_envelope"][0]["allowed_energy_kwh"],
+        )
+
+        state_values["sensor.easee_control_charger_session_energy"] = "1.5"
+        reset_counter_energy = float(
+            self.measured_energy_template.render(states=states).strip()
+        )
+        self.assertEqual(reset_counter_energy, -1)
+        reset_result = self._plan(assemble_input(reset_counter_energy))
+        self.assertEqual(reset_result["status"], "unavailable")
+
+    def test_session_start_captures_energy_before_arming_and_stop_clears_baseline(self) -> None:
+        logic_package_path = ROOT / "packages" / "easee_smart_charging_logic.yaml"
+        logic_package = yaml.safe_load(logic_package_path.read_text(encoding="utf-8"))
+        start_sequence = logic_package["script"]["easee_start_smart_session"][
+            "sequence"
+        ][1]["choose"][0]["sequence"]
+        stop_sequence = logic_package["script"]["easee_stop_smart_session"]["sequence"]
+
+        baseline_capture_index = next(
+            index
+            for index, step in enumerate(start_sequence)
+            if step.get("action") == "input_text.set_value"
+            and step.get("target", {}).get("entity_id")
+            == "input_text.easee_session_energy_baseline_kwh"
+        )
+        session_arm_index = next(
+            index
+            for index, step in enumerate(start_sequence)
+            if step.get("action") == "input_boolean.turn_on"
+            and step.get("target", {}).get("entity_id")
+            == "input_boolean.easee_smart_session_active"
+        )
+        baseline_reset = next(
+            step
+            for step in stop_sequence
+            if step.get("action") == "input_text.set_value"
+            and step.get("target", {}).get("entity_id")
+            == "input_text.easee_session_energy_baseline_kwh"
+        )
+        baseline_capture_template = Environment(undefined=StrictUndefined).from_string(
+            start_sequence[baseline_capture_index]["data"]["value"]
+        )
+        numeric_baseline = baseline_capture_template.render(
+            states=lambda entity: "2.7",
+            is_number=_is_number,
+        )
+        missing_baseline = baseline_capture_template.render(
+            states=lambda entity: "unavailable",
+            is_number=_is_number,
+        )
+
+        self.assertLess(baseline_capture_index, session_arm_index)
+        self.assertEqual(numeric_baseline.strip(), "2.7")
+        self.assertEqual(missing_baseline.strip(), "not captured")
+        self.assertEqual(baseline_reset["data"]["value"], "not captured")
+
+    def test_observation_sensor_updates_periodically_without_a_controller_write(self) -> None:
+        template_config = self.package["template"][0]
+        sensor = template_config["sensor"][0]
+        triggers = template_config["triggers"]
+
+        self.assertIn(
+            {"trigger": "time_pattern", "minutes": "/15", "id": "quarter_hour"},
+            triggers,
+        )
+        self.assertEqual(
+            sensor["default_entity_id"],
+            "sensor.easee_smart_charging_plan",
+        )
+        self.assertIn("energy_envelope", sensor["attributes"])
+        observer_actions = [
+            step.get("action") for step in self.observation_sequence if "action" in step
+        ]
+        self.assertIn("script.easee_get_normalized_tariff_intervals", observer_actions)
+        self.assertIn(
+            "script.easee_plan_charging_energy",
+            observer_actions,
+        )
+        self.assertNotIn(
+            "easee.set_circuit_dynamic_limit",
+            PLANNER_PATH.read_text(encoding="utf-8"),
+        )
+        for package_path in (ROOT / "packages").glob("*.yaml"):
+            if package_path != PLANNER_PATH:
+                self.assertNotIn(
+                    "script.easee_evaluate_smart_session_plan",
+                    package_path.read_text(encoding="utf-8"),
+                )
 
     def test_planner_package_has_no_easee_write_or_call_path(self) -> None:
         planner_package = yaml.safe_load(PLANNER_PATH.read_text(encoding="utf-8"))

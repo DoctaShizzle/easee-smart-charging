@@ -68,7 +68,7 @@ The adapter:
 - Rejects invalid ranges and requests longer than seven days. The start defaults to now and the end defaults to the session departure helper.
 - Returns source timestamps and explicit errors. Invalid input produces `unavailable` with no usable interval list.
 
-The weekly charging schedule is not one of these tariff bands. The tariff adapter is not currently called by the live controller.
+The weekly charging schedule is not one of these tariff bands. The planner-observation script calls this adapter, but the live controller does not read tariff data.
 
 ## Solar forecast adapter
 
@@ -76,7 +76,7 @@ The weekly charging schedule is not one of these tariff bands. The tariff adapte
 
 The REST sensor refreshes every 15 minutes with a 20-second request timeout. Its state is the number of returned samples (the current request asks for 288, shown as `samples`). The normalized sensor state is the returned coverage horizon in hours (for example, 72 hours); its `intervals` attribute contains timestamped irradiance values in `W/m²`. The adapter uses valid returned data as best effort without a manual native-resolution verification flag or a separate status sensor. The normalized sensor is unavailable when the payload is missing, malformed, stale, has unsupported units, or lacks 15-minute timestamp spacing; evenly spaced timestamps are not treated as proof of native model resolution.
 
-The adapter normalizes irradiance intervals for the target planner; it does not connect forecast values to the live current controller.
+The adapter normalizes irradiance intervals for the target planner; forecast values do not connect directly to the live current controller.
 
 ## Target planner
 
@@ -86,7 +86,7 @@ The request includes:
 
 - `now_utc` and `departure_utc` timestamps.
 - `usable_capacity_kwh`, `start_soc_percent`, and `target_soc_percent` from the selected vehicle/session.
-- `measured_ac_energy_delivered_kwh`, the actual charger-delivered AC energy since the session began; planned energy is never treated as delivered.
+- `measured_ac_energy_delivered_kwh`, actual charger-delivered AC energy since the manual Smart session was armed; the session-start counter baseline excludes energy delivered beforehand, and planned energy is never treated as delivered.
 - `maximum_ac_power_kw` for the selected vehicle, supply, and charger mode.
 - `charging_efficiency_percent` and `energy_reserve_kwh` from the static installation inputs. The efficiency models AC energy delivered to the EV versus energy stored in its traction battery, including onboard-charger and vehicle charging losses; it does not describe home-battery inverter losses. The energy reserve is an extra EV battery-side target margin, not reserve capacity in the home's batteries.
 - `pv_capacity_kwp` and `pv_inverter_limit_kw` from the site installation inputs.
@@ -105,7 +105,13 @@ This makes solar's opportunity cost depend on the normalized injection price ins
 
 An armed target session may use intervals outside the weekly charging schedule, as defined by the migration policy; the planner therefore ranks all covered intervals through departure. No-target weekly schedule behavior remains separate from this planner.
 
-Results use `ready`, `target_met`, `infeasible`, or `unavailable` status. A ready result gives each interval's maximum and allocated AC energy, priority rank, import/injection rates, estimated solar fraction, and effective price. An infeasible result has no usable envelope and reports the unmet battery energy; stale, malformed, missing, or non-contiguous inputs return `unavailable` with explicit errors. The response is an internal script result only; no dashboard plan, cost, or solar-use report is added.
+Results use `ready`, `target_met`, `infeasible`, or `unavailable` status. A ready result gives each interval's maximum and allocated AC energy, priority rank, import/injection rates, estimated solar fraction, and effective price. An infeasible result has no usable envelope and reports the unmet battery energy; stale, malformed, missing, or non-contiguous inputs return `unavailable` with explicit errors.
+
+## Planner observation
+
+`script.easee_evaluate_smart_session_plan` assembles an active session from the manual session helpers and selected vehicle profile, reads the installed site limits, invokes the normalized tariff adapter, and passes the normalized solar-forecast sensor attributes into the planner. At Smart-session Start, the mapped charger session-energy counter is saved in `input_text.easee_session_energy_baseline_kwh`; the planner receives the current counter minus that baseline. An unavailable or decreasing counter is invalid, so pre-arm energy is never silently counted against the manual starting SoC.
+
+The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes. Its state is the first/current interval's allocated AC energy in kWh (0 when the target is met); its attributes preserve the planner status, source timestamps and metadata, input snapshot, errors, and complete energy envelope. The sensor is for Home Assistant history and Developer Tools, is not added to Lovelace, and does not issue or trigger an Easee write. The existing controller remains the only Easee writer until a separately accepted live-integration phase consumes planner output.
 
 ## Session validation boundary
 
@@ -117,3 +123,5 @@ The Start script validates the selected supported vehicle, PV capacity and inver
 - [Installation guide](installation.md)
 - [Smart-charging migration plan](smart-charging-migration-plan.md)
 - [ADR-012: Use Open-Meteo as a best-effort forecast](adr/ADR-012-best-effort-open-meteo-forecast.md)
+- [ADR-015: Implement the energy planner in YAML/Jinja](adr/ADR-015-offline-yaml-energy-planner.md)
+- [ADR-016: Observe real planner output before live control](adr/ADR-016-observe-planner-before-live-control.md)

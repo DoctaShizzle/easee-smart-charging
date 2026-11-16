@@ -114,7 +114,15 @@ The REST sensor reads latitude and longitude from `zone.home`; ensure the Home A
 
 After loading the package, inspect `sensor.easee_normalized_solar_forecast` and `sensor.easee_open_meteo_raw_solar_forecast`. The normalized sensor shows the returned coverage in hours (for example, 72 hours); the raw sensor shows the sample count (for example, 288 samples). Check the actual start, end, and horizon for `zone.home`; use the returned forecast as best effort without manually verifying native model resolution.
 
-The tariff and forecast adapters currently provide normalized inputs only. They are not yet connected to the live charging controller.
+The tariff and forecast adapters feed a read-only planner observation. It is not connected to the live charging controller; the existing controller remains the sole Easee writer.
+
+### Planner observation
+
+After loading the planner package, `sensor.easee_smart_charging_plan` records the current interval's allocated AC energy in kWh and stores planner status, inputs, source metadata, errors, and the full energy envelope in its attributes. It evaluates on session start/stop, normalized forecast updates, and every 15 minutes while a Smart session is active. Inspect it in Home Assistant Developer Tools or History; it is intentionally not added to the Lovelace card.
+
+The Start script snapshots `sensor.easee_control_charger_session_energy` in the YAML-defined internal helper `input_text.easee_session_energy_baseline_kwh`. The planner subtracts that baseline so charging before the manual starting SoC does not count toward the goal. If the counter is unavailable or decreases below the baseline, the plan fails closed and reports an error instead of assuming zero delivered energy.
+
+For the Step 4A observation period, confirm that an active session produces a usable plan with current tariff and forecast metadata, that the history refreshes over several days, and that planner status/errors match the source state. The observer does not apply the plan to Easee; do not connect it to live control until the user accepts the history.
 
 ## 5. Configure phone and Shelly controls (optional)
 
@@ -126,7 +134,7 @@ For physical controls, configure the Shelly device ID and two output entity IDs 
 
 Open a Lovelace dashboard, choose **Edit dashboard -> Add card -> Manual**, and paste the contents of [`ui.yaml`](../ui.yaml). The card provides mode controls, charger readings, amperage settings, the weekly schedule, session inputs, vehicle AC limit, and site configuration. Tariff and forecast adapter entities are implementation details and are not displayed on the end-user card; inspect them through Home Assistant Developer Tools when validating the adapters.
 
-The session SoC, boolean, mode, and datetime helpers are already defined in `packages/easee_charging_entities.yaml`; do not create them separately in the UI.
+The session SoC, boolean, mode, datetime, and internal energy-baseline helpers are already defined in `packages/easee_charging_entities.yaml`; do not create them separately in the UI.
 
 ## 7. Validate the deployment
 
@@ -138,6 +146,7 @@ The session SoC, boolean, mode, and datetime helpers are already defined in `pac
 6. Confirm all six tariff sources are available and fresh, and that `script.easee_get_normalized_tariff_intervals` loads.
 7. Wait for a forecast refresh, inspect its status and actual horizon, and keep native-resolution verification off unless established.
 8. Test invalid and valid session inputs as described in [Supported behavior](supported-behavior.md). Remember that Start only records a session; it does not schedule target charging.
+9. During Step 4A, inspect `sensor.easee_smart_charging_plan` in History over several days and verify it remains read-only. The baseline controller remains the sole Easee writer.
 
 If a required live-control input is invalid, the controller reports it and skips a new charger write rather than using a default reading.
 
@@ -147,12 +156,12 @@ If a required live-control input is invalid, the controller reports it and skips
 |---|---|
 | `configuration.yaml` | Package-loader snippet to merge into the server configuration. |
 | `packages/easee_installation_inputs.yaml` | Site mappings, electrical-system, charger-mode and vehicle selectors, amperage helpers/defaults, current limits, PV values, and vehicle profiles. |
-| `packages/easee_charging_entities.yaml` | Session helpers, runtime mode and boolean helpers, and stable source wrappers. |
+| `packages/easee_charging_entities.yaml` | Session helpers, internal energy-baseline helper, runtime mode and boolean helpers, and stable source wrappers. |
 | `packages/easee_mode_scripts.yaml` | Scripts that select the charging modes. |
 | `packages/easee_charging_controller_automations.yaml` | Live controller, disconnect reset, and one-time amperage initialization. |
 | `packages/easee_mode_controls_automations.yaml` | Shelly controls, mode LEDs, and Companion App mode-choice notifications. |
 | `packages/easee_tariff_adapter.yaml` | YAML tariff schedules, direct ENGIE source IDs, and normalized tariff response script. |
 | `packages/easee_smart_charging_logic.yaml` | Vehicle AC ceiling, session lifecycle, PV validation, and Open-Meteo forecast logic. |
-| `packages/easee_charging_planner.yaml` | 15-minute target-session energy planner. |
+| `packages/easee_charging_planner.yaml` | Target-session energy planner, read-only input assembly, and planner-history sensor. |
 | `automations.yaml` | Standard list include for unrelated or standalone automations; keep the existing server include. |
 | `ui.yaml` | Manual Lovelace card. |

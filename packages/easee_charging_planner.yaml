@@ -1,4 +1,4 @@
-# Keep the energy planner isolated from all live charger-control paths.
+# Keep planner evaluation read-only; the existing controller remains the only Easee writer.
 script:
   # Allocates a target-session energy envelope without issuing any charger commands.
   easee_plan_charging_energy:
@@ -336,3 +336,220 @@ script:
             } }}
       - stop: Return the energy envelope
         response_variable: planner_result
+
+  # Gathers the active session and normalized source data, then returns a plan without changing charger limits.
+  easee_evaluate_smart_session_plan:
+    alias: Easee Evaluate Smart Session Plan
+    description: >-
+      Combines the active session, normalized tariff response, and solar forecast
+      into a planner result for observation and later controller integration.
+    mode: single
+    sequence:
+      - variables:
+          no_session_result: >-
+            {{ {
+              'status': 'no_session',
+              'available': false,
+              'evaluated_at_utc': as_timestamp(now()) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+              'inputs': {},
+              'tariff': {
+                'status': 'not_requested',
+                'generated_at_utc': none,
+                'source_metadata': {},
+                'errors': []
+              },
+              'solar': {
+                'available': false,
+                'source_updated_at_utc': none,
+                'forecast_start_utc': none,
+                'forecast_end_utc': none
+              },
+              'plan': {
+                'status': 'no_session',
+                'available': false,
+                'energy_unit': 'kWh AC',
+                'target_battery_energy_kwh': none,
+                'remaining_battery_energy_kwh': none,
+                'required_ac_energy_kwh': none,
+                'max_plannable_ac_energy_kwh': none,
+                'unmet_battery_energy_kwh': none,
+                'energy_envelope': [],
+                'errors': []
+              }
+            } }}
+      - choose:
+          - conditions:
+              - condition: state
+                entity_id: input_boolean.easee_smart_session_active
+                state: "on"
+            sequence:
+              - variables:
+                  tariff_request_start_utc: >-
+                    {{ as_timestamp(now()) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+                  session_departure: "{{ states('input_datetime.easee_session_departure') }}"
+                  selected_vehicle_profile_state: "{{ states('sensor.easee_selected_vehicle_profile') }}"
+                  selected_vehicle_profile: >-
+                    {% if selected_vehicle_profile_state not in ['', 'unknown', 'unavailable'] %}
+                      {{ selected_vehicle_profile_state | from_json }}
+                    {% else %}
+                      {{ {} }}
+                    {% endif %}
+              - action: script.easee_get_normalized_tariff_intervals
+                data:
+                  start_at: "{{ tariff_request_start_utc }}"
+                  end_at: "{{ session_departure }}"
+                response_variable: tariff_response
+              - variables:
+                  planner_now_utc: >-
+                    {{ as_timestamp(now()) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+                  measured_ac_energy_delivered_kwh: >-
+                    {% set current = states('sensor.easee_control_charger_session_energy') %}
+                    {% set baseline = states('input_text.easee_session_energy_baseline_kwh') %}
+                    {% if is_number(current) and is_number(baseline) and current | float >= baseline | float %}
+                      {{ (current | float - baseline | float) | round(2) }}
+                    {% else %}
+                      {{ -1 }}
+                    {% endif %}
+                  solar_forecast: >-
+                    {% set entity = 'sensor.easee_normalized_solar_forecast' %}
+                    {{ {
+                      'available': has_value(entity),
+                      'interval_minutes': state_attr(entity, 'interval_minutes') | int(0),
+                      'irradiance_unit': state_attr(entity, 'irradiance_unit'),
+                      'source_max_age_seconds': state_attr(entity, 'source_max_age_seconds') | int(0),
+                      'source_updated_at_utc': state_attr(entity, 'source_updated_at_utc'),
+                      'intervals': state_attr(entity, 'intervals')
+                    } }}
+              - action: script.easee_plan_charging_energy
+                data:
+                  planner_input: >-
+                    {{ {
+                      'now_utc': planner_now_utc,
+                      'departure_utc': as_timestamp(session_departure, 0) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                      'usable_capacity_kwh': selected_vehicle_profile.get('usable_capacity_kwh') if selected_vehicle_profile is mapping else none,
+                      'start_soc_percent': states('input_number.easee_session_start_soc_percent') | float(-1),
+                      'target_soc_percent': states('input_number.easee_session_target_soc_percent') | float(-1),
+                      'measured_ac_energy_delivered_kwh': measured_ac_energy_delivered_kwh | float(-1),
+                      'maximum_ac_power_kw': states('sensor.easee_selected_vehicle_maximum_ac_power') | float(-1),
+                      'charging_efficiency_percent': states('sensor.easee_planner_charging_efficiency') | float(-1),
+                      'energy_reserve_kwh': states('sensor.easee_planner_energy_reserve') | float(-1),
+                      'pv_capacity_kwp': states('sensor.easee_site_pv_capacity') | float(-1),
+                      'pv_inverter_limit_kw': states('sensor.easee_site_pv_inverter_limit') | float(-1),
+                      'tariff': tariff_response,
+                      'solar': solar_forecast
+                    } }}
+                response_variable: planner_response
+              - variables:
+                  session_plan_result: >-
+                    {{ {
+                      'status': planner_response.get('status', 'unavailable'),
+                      'available': planner_response.get('available', false),
+                      'evaluated_at_utc': planner_now_utc,
+                      'inputs': {
+                        'vehicle': states('input_select.easee_session_vehicle'),
+                        'supply_system': states('sensor.easee_site_electrical_system'),
+                        'charger_mode': states('input_select.easee_site_charger_mode'),
+                        'usable_capacity_kwh': selected_vehicle_profile.get('usable_capacity_kwh') if selected_vehicle_profile is mapping else none,
+                        'start_soc_percent': states('input_number.easee_session_start_soc_percent'),
+                        'target_soc_percent': states('input_number.easee_session_target_soc_percent'),
+                        'departure_utc': as_timestamp(session_departure, 0) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                        'charger_session_energy_kwh': states('sensor.easee_control_charger_session_energy'),
+                        'session_energy_baseline_kwh': states('input_text.easee_session_energy_baseline_kwh'),
+                        'measured_ac_energy_delivered_kwh': measured_ac_energy_delivered_kwh | float(-1),
+                        'maximum_ac_power_kw': states('sensor.easee_selected_vehicle_maximum_ac_power'),
+                        'charging_efficiency_percent': states('sensor.easee_planner_charging_efficiency'),
+                        'energy_reserve_kwh': states('sensor.easee_planner_energy_reserve'),
+                        'pv_capacity_kwp': states('sensor.easee_site_pv_capacity'),
+                        'pv_inverter_limit_kw': states('sensor.easee_site_pv_inverter_limit')
+                      },
+                      'tariff': {
+                        'status': tariff_response.get('status'),
+                        'generated_at_utc': tariff_response.get('generated_at_utc'),
+                        'requested_start_utc': tariff_response.get('requested_start_utc'),
+                        'requested_end_utc': tariff_response.get('requested_end_utc'),
+                        'interval_count': tariff_response.get('intervals', []) | count
+                          if tariff_response.get('intervals', []) is sequence and
+                             tariff_response.get('intervals', []) is not string
+                          else 0,
+                        'source_metadata': tariff_response.get('source_metadata', {}),
+                        'errors': tariff_response.get('errors', [])
+                      },
+                      'solar': {
+                        'available': solar_forecast.get('available'),
+                        'interval_minutes': solar_forecast.get('interval_minutes'),
+                        'irradiance_unit': solar_forecast.get('irradiance_unit'),
+                        'source_max_age_seconds': solar_forecast.get('source_max_age_seconds'),
+                        'source_updated_at_utc': solar_forecast.get('source_updated_at_utc'),
+                        'forecast_start_utc': state_attr('sensor.easee_normalized_solar_forecast', 'forecast_start_utc'),
+                        'forecast_end_utc': state_attr('sensor.easee_normalized_solar_forecast', 'forecast_end_utc'),
+                        'interval_count': solar_forecast.get('intervals', []) | count
+                          if solar_forecast.get('intervals', []) is sequence and
+                             solar_forecast.get('intervals', []) is not string
+                          else 0
+                      },
+                      'plan': planner_response
+                    } }}
+              - stop: Return the combined session plan
+                response_variable: session_plan_result
+      - stop: Return the no-session status
+        response_variable: no_session_result
+
+template:
+  - triggers:
+      - trigger: homeassistant
+        event: start
+        id: startup
+      - trigger: time_pattern
+        minutes: "/15"
+        id: quarter_hour
+      - trigger: state
+        entity_id: input_boolean.easee_smart_session_active
+        id: session
+      - trigger: state
+        entity_id: sensor.easee_normalized_solar_forecast
+        id: solar_forecast
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ is_state('input_boolean.easee_smart_session_active', 'on') or
+             trigger.id in ['startup', 'session'] }}
+    actions:
+      - action: script.easee_evaluate_smart_session_plan
+        response_variable: planner_observation
+    sensor:
+      # Records the planner's current-slot energy and full envelope in Home Assistant history.
+      - name: Easee Smart Charging Plan
+        default_entity_id: sensor.easee_smart_charging_plan
+        unique_id: easee_smart_charging_plan_history
+        unit_of_measurement: kWh
+        availability: "{{ planner_observation is mapping }}"
+        state: >-
+          {% set plan = planner_observation.get('plan', {}) %}
+          {% set envelope = plan.get('energy_envelope', []) %}
+          {% if plan.get('status') == 'ready' and
+                envelope is sequence and
+                envelope is not string and
+                envelope | length > 0 %}
+            {{ envelope[0].get('allowed_energy_kwh') }}
+          {% elif plan.get('status') == 'target_met' %}
+            0
+          {% else %}
+            {{ none }}
+          {% endif %}
+        attributes:
+          plan_status: "{{ planner_observation.get('status', 'unavailable') }}"
+          plan_available: "{{ planner_observation.get('available', false) }}"
+          evaluated_at_utc: "{{ planner_observation.get('evaluated_at_utc') }}"
+          inputs: "{{ planner_observation.get('inputs', {}) }}"
+          tariff_status: "{{ planner_observation.get('tariff', {}).get('status') }}"
+          tariff_generated_at_utc: "{{ planner_observation.get('tariff', {}).get('generated_at_utc') }}"
+          tariff_source_metadata: "{{ planner_observation.get('tariff', {}).get('source_metadata', {}) }}"
+          tariff_errors: "{{ planner_observation.get('tariff', {}).get('errors', []) }}"
+          solar: "{{ planner_observation.get('solar', {}) }}"
+          target_battery_energy_kwh: "{{ planner_observation.get('plan', {}).get('target_battery_energy_kwh') }}"
+          remaining_battery_energy_kwh: "{{ planner_observation.get('plan', {}).get('remaining_battery_energy_kwh') }}"
+          required_ac_energy_kwh: "{{ planner_observation.get('plan', {}).get('required_ac_energy_kwh') }}"
+          max_plannable_ac_energy_kwh: "{{ planner_observation.get('plan', {}).get('max_plannable_ac_energy_kwh') }}"
+          unmet_battery_energy_kwh: "{{ planner_observation.get('plan', {}).get('unmet_battery_energy_kwh') }}"
+          energy_envelope: "{{ planner_observation.get('plan', {}).get('energy_envelope', []) }}"
+          errors: "{{ planner_observation.get('plan', {}).get('errors', []) }}"

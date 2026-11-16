@@ -19,6 +19,13 @@ input_number:
     unit_of_measurement: "%"
     mode: box
 
+input_text:
+  # Captures the charger energy counter when the manually tracked Smart session starts.
+  easee_session_energy_baseline_kwh:
+    name: Easee Session Energy Baseline
+    max: 32
+    initial: not captured
+
 input_boolean:
   # Tracks one-time initialization of the adjustable amperage helpers.
   easee_charging_settings_initialized:

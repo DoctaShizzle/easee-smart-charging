@@ -17,9 +17,15 @@ Boost and Solar only are session modes: after a stable disconnect, the system re
 - The weekly schedule is **not currently a hard off-window** in Default mode. It selects the inside- or outside-schedule minimum; it does not prevent solar-following behavior outside the schedule. In particular, the default outside-schedule minimum is 0 A, so the controller can still start charging from surplus outside scheduled blocks.
 - A nonzero minimum of at least the vehicle's 6 A start threshold is enforced as a floor and can cause grid import when household surplus is insufficient.
 - Solar only uses live feedback, not the Open-Meteo forecast. With a 0 A minimum it does not force a positive current floor, but the controller's periodic, ramp-limited response means this implementation should not be treated as a strict zero-grid-import guarantee during sudden changes.
-- The tariff and solar adapters expose normalized inputs, but they currently do not change the live charging limit.
+- The tariff and solar adapters feed a read-only planner observation, but planner results do not change the live charging limit.
 
 The hard schedule window for no-target operation and the strict Solar-only no-grid guarantee are target behaviors in the [migration plan](smart-charging-migration-plan.md) and [charging-mode ADR](adr/ADR-004-charging-mode-contract.md); they must not be assumed to be active until implemented and validated.
+
+## Planner observation
+
+While a Smart session is active, Home Assistant combines the session, vehicle/site settings, normalized tariff intervals, and solar forecast, then records the planner result in `sensor.easee_smart_charging_plan`. The sensor updates on session changes, forecast updates, and every 15 minutes; its kWh state is the current interval's allocated AC energy, while attributes contain the status, inputs, source metadata, errors, and full envelope. With no active session its `plan_status` is `no_session` and its state is unknown.
+
+This entity is read-only observation, not a charging control. Its history is available in Home Assistant and Developer Tools; it is not shown on the end-user dashboard and it does not write to Easee. The existing charging controller remains the sole Easee writer.
 
 ## Charging schedule and settings
 
@@ -40,6 +46,7 @@ The Smart Charging Session form collects a vehicle, starting SoC, target SoC, an
 
 - Start rejects incomplete or invalid values, or a disconnected charger, with a persistent notification and does not arm a session.
 - A valid Start sets the session-active flag and returns the charging mode to Default. The entered values are saved with the session.
+- Start snapshots the charger session-energy counter so the planner counts only energy delivered after the manual starting SoC was entered.
 - The read-only `binary_sensor.easee_smart_session_active` reports whether a session is active.
 - Stop clears the session flag, resets start SoC to 0%, target SoC to 100%, and departure to the current local date/time, then returns the mode to Default. The departure is no longer in the future, so a new future departure must be entered before the next Start.
 - The edit-invalidation automation disarms an active session when a watched input changes. Stop and start again after changing session values, site supply, charger mode, or the selected profile.

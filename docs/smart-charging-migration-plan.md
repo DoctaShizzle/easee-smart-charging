@@ -1,7 +1,7 @@
 # Easee Smart-Charging Design and Migration Plan
 
-- **Status:** In progress — Step 1 accepted; deployment preflight passed per user confirmation; Steps 2 and 3 complete; Step 4 not started
-- **Version:** 1.1
+- **Status:** In progress — Step 1 accepted; deployment preflight passed per user confirmation; Steps 2 and 3 complete; Step 4A implementation complete pending Home Assistant validation and history review; Step 4B not started
+- **Version:** 1.3
 - **Last updated:** 2026-11-16
 - **Author:** Repository maintainers
 - **Scope:** Maintain the accepted Home Assistant controller, verify its server deployment, then add provider-independent smart charging in gated phases.
@@ -12,7 +12,7 @@ The migration has two goals: preserve the existing charging behavior in Home Ass
 
 Step 2's repository implementation follows the user-approved structure: static installation mappings/defaults, site and vehicle selectors, amperage helpers, and YAML-only PV values are centralized; per-session SoC helpers and other runtime entities live with the charging entities; vehicle profiles store explicit AC ceilings by site supply and Easee charger mode; and the tariff adapter owns its direct source IDs, schedules, and response script. Unsupported or unmeasured vehicle/supply/mode combinations are unavailable rather than inferred from phase counts. Home Assistant requires fixed numeric helper bounds and initial values, so amperage helper definitions are co-located with installation current limits. PV values have one YAML source and are exposed as read-only sensors. The planner-facing tariff contract hides provider details. The user accepted a best-effort forecast approach; the adapter requests instantaneous GTI and labels unverified model resolution instead of claiming native 15-minute data. The user also approved a 48-hour tariff source-age limit; the actual source cadence is not assumed and older values fail closed. User-provided Home Assistant results confirm the 288-sample raw forecast and 72-hour normalized horizon using `zone.home`, a successful tariff boundary response, and the complete session reset/edit-disarm behavior. Step 2 is complete; the separate phone-notification flow remains for operational validation in Step 5.
 
-The Open-Meteo instantaneous-GTI request was checked against a public API sample; user-provided Home Assistant output records 288 returned samples and a 72-hour horizon at `zone.home`. Use the returned series as best effort and do not require proof of native model resolution. Step 2 validation is complete. Step 3 now provides a tested offline YAML/Jinja energy planner; Step 4 integration remains gated.
+The Open-Meteo instantaneous-GTI request was checked against a public API sample; user-provided Home Assistant output records 288 returned samples and a 72-hour horizon at `zone.home`. Use the returned series as best effort and do not require proof of native model resolution. Step 2 validation is complete. Step 3 provides a tested YAML/Jinja energy planner. Step 4A now assembles real inputs into a read-only planner-history sensor; Home Assistant validation and several days of actual-input history review remain pending. Step 4B live integration stays gated until that review is accepted.
 
 ## Current repository and deployment status
 
@@ -60,18 +60,18 @@ If any check fails, resolve the loaded configuration first. Do not start planner
 - Node-RED as an active runtime dependency.
 - A second live controller or shadow-current path.
 
-Planner output may be evaluated offline or in simulation before live integration; this is not a shadow controller and must not write to Easee.
+Step 3 planner output was evaluated offline and with synthetic inputs. Step 4A now observes real data without writing to Easee; only a separately accepted Step 4B may consume it in the live controller.
 
 ## Requirements traceability
 
 | ID | Requirement | Chunk(s) | Implementation / validation phase(s) | Completion evidence |
 |---|---|---|---|---|
-| R1 | Preserve current charging, P1 and aggregate home-battery balancing, modes, schedule behavior, and cleanup. | C1, C5 | Step 1 baseline; Step 4 regression validation | Accepted HA baseline plus passing mode/schedule/P1/home-battery/disconnect checks after integration. |
+| R1 | Preserve current charging, P1 and aggregate home-battery balancing, modes, schedule behavior, and cleanup. | C1, C5 | Step 1 baseline; Step 4B regression validation | Accepted HA baseline plus passing mode/schedule/P1/home-battery/disconnect checks after integration. |
 | R2 | Centralize site mappings and keep the setup portable and clearly documented. | C1, C6 | Step 1; Step 5 portability validation | Stable mapping wrappers, setup documentation, and second-home setup requiring no planner/control edits. |
-| R3 | Support manual car selection, start/target SoC, departure time, and explicit session start. | C3, C5 | Step 2 implementation; Step 4 session validation | Helper/dashboard checks and traces showing only a valid explicit Start arms Smart mode. |
+| R3 | Support manual car selection, start/target SoC, departure time, and explicit session start. | C3, C5 | Step 2 implementation; Step 4B session validation | Helper/dashboard checks and traces showing only a valid explicit Start arms Smart mode. |
 | R4 | Normalize tariff and solar-forecast data into timestamped planning inputs. | C3 | Step 2 | Adapter checks confirm units, local-time intervals, source, freshness, and explicit unavailable states. |
 | R5 | Plan 15-minute charging opportunities against price, solar, vehicle limits, and deadline. | C4 | Step 3 | Offline tests cover target feasibility, price ranking, solar preference, limits, and deadline behavior. |
-| R6 | Preserve Smart, Solar-only, Boost, schedule, and missing-data guarantees. | C1, C5 | Step 1 baseline; Step 4 integration validation | Mode tests confirm scheduled fallback for Smart, no-grid Solar-only, and immediate Boost. |
+| R6 | Preserve Smart, Solar-only, Boost, schedule, and missing-data guarantees. | C1, C5 | Step 1 baseline; Step 4B integration validation | Mode tests confirm scheduled fallback for Smart, no-grid Solar-only, and immediate Boost. |
 | R7 | Avoid vehicle integrations, historical estimates, and user-facing cost/plan reports; use YAML where maintainable. | C3, C4, C6 | Steps 2, 3, and 5 | Changed-file review confirms excluded features; implementation-language rationale and setup remain documented. |
 | R8 | Reject invalid inputs explicitly, validate each phase, and allow only one active Easee writer. | C1–C6 | Preflight and every phase | Gate evidence, invalid-input checks, and single-writer confirmation are recorded at each handoff. |
 
@@ -183,7 +183,7 @@ The plan describes the current design and remaining work; accepted rationale and
 | PV system | 9 kWp DC; 8 kW AC inverter; aggregate southwest/20-degree model; no historical data | Supplied and stored as Home Assistant profile helpers. |
 | Open-Meteo | Direct API; instantaneous GTI; 288 15-minute samples requested | Use returned samples as best effort; after loading in Home Assistant, record the actual horizon for `zone.home`. No native-resolution verification flag or status is required. |
 | ENGIE source freshness | Adapter rejects prices older than 48 hours | The user approved this as the maximum source age; the integration's actual reporting cadence is not assumed. |
-| Mode selector label | Existing internal `Default` mode | Decide before Step 4 whether the UI label becomes “Smart” while retaining the internal value, or the internal option is renamed. |
+| Mode selector label | Existing internal `Default` mode | Decide before Step 4B whether the UI label becomes “Smart” while retaining the internal value, or the internal option is renamed. |
 | Solar-only forecast loss | Solar-only must never import grid energy | No open behavior decision: notify and retain no-grid control; never use a potentially grid-importing schedule fallback. |
 | Planner runtime | Home Assistant YAML preferred | Consider local Python only if YAML/Jinja cannot express and test the optimizer reliably; document any added setup. |
 
@@ -360,7 +360,7 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - Build a 15-minute horizon from now through the requested departure.
 - Estimate remaining energy using the selected car, start/target SoC, measured delivered energy, EV target-energy margin, and AC-to-battery efficiency.
 - Rank intervals by the import/injection price trade-off and forecast solar, subject to the selected vehicle AC ceiling and departure.
-- Recompute from measured delivered energy whenever the offline script is invoked; automatic replan triggers remain part of Step 4 integration.
+- Recompute from measured delivered energy whenever the planner runs; Step 4A adds read-only observation triggers and Step 4B may connect plans to live control.
 
 **Prerequisites**
 - Step 2 input contracts and critical source data are validated.
@@ -386,41 +386,61 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - Deterministic planner tests pass for every exit-criterion case.
 - The planner script contains no service/action call and no other Home Assistant package calls it.
 - The YAML/Jinja implementation choice, installation assumptions, input/output contract, and scope exclusions are documented in [ADR-015](./adr/ADR-015-offline-yaml-energy-planner.md) and [Algorithm and data flow](./algorithm.md).
-- **On failure:** Stop before Step 4, record the failing test/check and evidence, and remediate or mark Step 3 blocked.
+- **On failure:** Stop before Step 4A, record the failing test/check and evidence, and remediate or mark Step 3 blocked.
 
-**Checkpoint — Step 3 to Step 4**
+**Checkpoint — Step 3 to Step 4A**
 - **Save:** Planner/source/test paths, normalized input fixtures, expected outcomes, test command/results, interface and language decisions, constraints, open issues, phase status, and next action.
 - **Restore:** Revert only planner-phase changes to the Step 2 checkpoint; leave the accepted live controller and unrelated changes untouched.
 - **Verify:** Rerun planner tests and confirm no planner-to-Easee write path exists.
 - **Rollback:** Discard unaccepted planner output and retain the accepted Step 1 charging behavior.
 
-**State transfer to Step 4:** Carry `script.easee_plan_charging_energy`, its validated input/output contract, 90% EV AC-to-battery efficiency and 1.0 kWh EV target-energy margin installation defaults, normalized test cases, and deterministic test evidence. Keep it disconnected until Step 4 passes its live-controller pre-flight gate.
+**State transfer to Step 4A:** Carry `script.easee_plan_charging_energy`, its validated input/output contract, 90% EV AC-to-battery efficiency and 1.0 kWh EV target-energy margin installation defaults, normalized test cases, and deterministic test evidence. Keep it read-only until Step 4A validation passes and disconnected from Easee writes until Step 4B is separately accepted.
 
-### Step 4 — Integrate the planner with the live controller and modes
+### Step 4 — Staged planner integration
 
-**Status:** Not started; **Chunk:** C5
-**Phase boundary:** Start from the accepted offline planner and a valid server preflight. End with one integrated controller whose Smart, Solar-only, Boost, schedule, and safety behavior passes live integration checks; hand it to operational/portability verification.
+**Status:** Step 4A implementation and local tests complete; Home Assistant validation and several days of history review pending; Step 4B not started; **Chunk:** C5
+**Phase boundary:** Step 4A starts from the accepted planner and records its results with real session, tariff, and forecast data while making no Easee writes. It ends only after Home Assistant validation and user acceptance of several days of history. Step 4B then connects the accepted plan to the existing controller and ends with live mode/session checks.
 **Requirements:** R1, R3, R6, R8.
+**Decision record:** [ADR-016 — Observe real planner output before live control](./adr/ADR-016-observe-planner-before-live-control.md).
+
+#### Step 4A — Observe real planner inputs and output
 
 **Objectives**
-- Apply the planner's current-slot energy envelope to the existing live controller.
-- Keep P1 and aggregate home-battery balancing, battery-neutral behavior, hysteresis, dead band, and current ramp active.
-- Add target-session behavior and explicit handling for missing data, infeasible targets, invalid profiles, and disconnection.
+- Assemble the active session, vehicle/site limits, normalized tariff response, and solar forecast for each planner evaluation.
+- Record current-slot allowed AC energy, the full energy envelope, planner status, source timestamps, and input metadata in `sensor.easee_smart_charging_plan` history.
+- Capture the charger session-energy counter when Smart is armed and count only energy delivered after that point; invalid or reset counters must fail closed.
+- Keep the observer read-only; the existing live controller remains the sole Easee writer.
+
+**Triggers and output**
+- Evaluate at Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes.
+- The sensor state is the current interval's allocated AC energy in kWh (0 when the target is met); status, inputs, source metadata, errors, and the full plan are attributes.
+- Do not add a dashboard card or connect the observation result to an Easee write.
+
+**Pre-flight validation gate**
+- Confirm Step 3 planner tests pass and Home Assistant configuration validation succeeds after deployment.
+- Confirm the observer calls only the normalized tariff adapter and energy planner; no planner-to-Easee action is introduced.
+- Confirm the baseline live controller remains enabled as the only Easee writer.
+- **On failure:** Leave planner output disconnected from live control, record failed checks/evidence, and remediate or mark Step 4A blocked.
+
+**Exit criteria — pending Home Assistant evidence**
+- [ ] Home Assistant validates and loads the package; `sensor.easee_smart_charging_plan` exists.
+- [ ] With an active session, tariff and forecast source metadata and the planner's interval calculations reflect actual adapter inputs; unavailable or invalid data produces explicit planner errors.
+- [ ] History refreshes at the expected cadence and records several days of results for user review.
+- [ ] The user accepts the observed history before Step 4B begins.
+- [ ] The observer makes no Easee writes and the baseline controller remains the sole writer.
+
+**Checkpoint — Step 4A to Step 4B:** Save the deployed revision, configuration-check result, sensor history review, source freshness/errors, measured-energy baseline evidence, and explicit acceptance before changing any live-controller path.
+
+#### Step 4B — Connect the accepted planner to the controller
 
 **Prerequisites**
-- Step 3 offline planner results are accepted.
-- The Home Assistant deployment preflight still passes.
-
-**Outputs**
-- One integrated Home Assistant controller and a tested session lifecycle.
-- Smart fallback, Solar-only no-grid, and immediate Boost behavior.
-
-**Pre-flight validation gate — live-controller safety**
-- Confirm Step 3 is accepted and its offline planner tests pass.
+- Step 4A exit criteria pass and the user accepts the multi-day planner history.
 - Re-run deployment preflight and confirm exactly one controller can write to Easee.
-- Confirm Solar-only's no-grid guard does not depend on forecast availability.
-- Confirm the workspace baseline and planned Step 4-owned files are recorded.
-- **On failure:** Keep planner output disconnected, record failed checks/evidence, and remediate or mark Step 4 blocked. Do not introduce a second writer.
+
+**Objectives**
+- Apply the accepted planner's current-slot energy limit through the existing live controller.
+- Keep P1 and aggregate home-battery balancing, battery-neutral behavior, hysteresis, dead band, and current ramp active.
+- Add target-session behavior and explicit handling for missing data, infeasible targets, invalid profiles, and disconnection.
 
 **Exit criteria**
 - [ ] Smart uses grid energy only as needed and feasible; missing tariff/forecast data notifies and returns to schedule.
@@ -432,20 +452,20 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 **Post-phase validation gate**
 - Validate Home Assistant configuration and traces across Smart target/no-target, missing-input fallback, Solar-only with/without forecast, Boost, schedule, and session cleanup.
 - Confirm measured energy updates the next plan and there is exactly one active Easee writer.
-- **On failure:** Stop before Step 5, record the failing scenario and evidence, and remediate or mark Step 4 blocked.
+- **On failure:** Keep the accepted Step 4A observer read-only, record the failing scenario and evidence, and remediate or mark Step 4B blocked.
 
-**Checkpoint — Step 4 to Step 5**
+**Checkpoint — Step 4B to Step 5**
 - **Save:** Planner interface/version, integrated controller/session paths, mode/session traces, validation results, sole-writer evidence, decisions/constraints, remaining issues, phase status, and next action.
-- **Restore:** Disable planner integration and recover only Step 4-owned files from the Step 3 checkpoint; preserve unrelated work.
+- **Restore:** Disable planner integration and recover only Step 4B-owned files from the accepted Step 4A checkpoint; preserve unrelated work.
 - **Verify:** Validate configuration and confirm a single controller before re-enabling live control; rerun the affected mode/session checks.
 - **Rollback:** Disable the integrated controller before any restore; never run two Easee writers concurrently.
 
 **State transfer to Step 5:** Carry the integrated configuration, live behavior evidence, mode/session traces, sole-writer confirmation, and documented stop/rollback procedure. Record any residual operational risks for Step 5 rather than silently treating them as passed.
 
-### Step 5 — Verify operation, portability, and documentation
+### Step 5 — Verify operation, portability, documentation, and cleanup review
 
 **Status:** Not started; **Chunk:** C6
-**Phase boundary:** Start from the accepted Step 4 integration. End with a validated, documented, portable Home Assistant setup and a final resumable checkpoint.
+**Phase boundary:** Start from the accepted Step 4B integration. End with a validated, documented, portable Home Assistant setup, an explicit retention/removal decision for observation-only assets, and a final resumable checkpoint.
 **Requirements:** R2, R7, R8.
 
 **Objectives**
@@ -453,15 +473,16 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - Re-check restart, unplug, notification, and session cleanup behavior.
 - Validate a second-home setup by changing only documented site mappings and semi-static entities.
 - Keep setup, troubleshooting, and any optional Python steps documented.
+- Review Step 4A observation components and remove only those no longer needed by live operation or deliberately retained monitoring.
 
 **Prerequisites**
-- Step 4 live integration passes its acceptance tests.
+- Step 4B live integration passes its acceptance tests.
 
 **Outputs**
-- A verified Home Assistant configuration, portability checklist, and current setup documentation.
+- A verified Home Assistant configuration, portability checklist, current setup documentation, and a recorded cleanup/retention decision.
 
 **Pre-flight validation gate — operational acceptance**
-- Confirm Step 4 exit criteria pass, the Home Assistant configuration is valid, and the sole-writer/rollback procedure is known.
+- Confirm Step 4B exit criteria pass, the Home Assistant configuration is valid, and the sole-writer/rollback procedure is known.
 - Confirm the workspace baseline and Step 5-owned documentation/setup changes are recorded.
 - **On failure:** Stop before wider operation, record the missing evidence, and remediate or mark Step 5 blocked.
 
@@ -471,11 +492,18 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - [ ] A second-home configuration can be prepared without editing planner/control logic.
 - [ ] Node-RED is not required by the active setup; rollback does not enable it alongside Home Assistant.
 - [ ] Completion evidence for every requirement R1–R8 is recorded in the traceability matrix.
+- [ ] Step 4A observation components have an explicit retain/remove decision, with required baseline behavior and production tests preserved.
 
 **Post-phase validation gate**
 - Re-run Home Assistant validation and review live traces/monitoring, mode/session cleanup, portability instructions, and rollback steps.
 - Confirm no vehicle integrations, historical estimates, cost reports, or plan/solar dashboards were added.
 - **On failure:** Do not report completion. Record the failed check/evidence, remediate or mark Step 5 blocked, and retain the last accepted controller.
+
+**Final cleanup and retention review**
+- `input_text.easee_session_energy_baseline_kwh` is operational session-accounting state, not a test helper. Keep it while the planner depends on the difference between the charger counter and the manually armed session; remove it only after a validated replacement provides the same post-arm energy measurement.
+- `script.easee_evaluate_smart_session_plan` assembles real inputs and invokes the planner; it currently serves the history sensor and is not test-only. Retain or refactor it if Step 4B or ongoing monitoring uses it; otherwise remove it together with any now-unneeded observation sensor and update related tests/docs.
+- Keep deterministic planner and input-assembly tests for behavior that remains in production. Remove only demonstrably unused test scaffolding, temporary artifacts, or development-only UI.
+- Record which observation components are retained or removed and why; confirm no required behavior, documentation, tests, or single-writer guarantee is lost.
 
 **Checkpoint — final handoff**
 - **Save:** Validated configuration revision and paths, acceptance evidence, second-home setup result, rollback sequence, decisions/constraints, remaining open questions, final phase status, and recommended next action.
@@ -492,8 +520,9 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 | Step 1 → Deployment preflight | Accepted package paths/revision, centralized mapping, helper names/defaults, baseline scenarios, and known failure cases. | This plan's Step 1/preflight sections and the active session checkpoint; trace details remain in Home Assistant. | Compare loaded server packages and a fresh trace with the recorded repository baseline. | Resolve the previously observed legacy schedule-floor references on the server. |
 | Deployment preflight → Step 2 | Configuration-check result, one-controller confirmation, and fresh trace using current inside/outside minima. | This plan's preflight/Step 2 status and active session checkpoint; save the trace reference, not a copied credential-bearing dump. | Require valid configuration, exactly one controller, and the user's explicit Step 2 authorization. | Confirm car capacities/limits, ENGIE time bands, installed PV kWp, and API forecast resolution. |
 | Step 2 → Step 3 | Normalized tariff/forecast contracts, verified vehicle/PV/site limits, freshness rules, failure behavior, and adapter test evidence. | This plan's Step 2/Step 3 sections, changed-file list, and active session checkpoint; source checks/results are referenced there. | Recheck units, timestamps, and source availability before planner tests. | Record any noncritical assumptions and do not silently fill missing required values. |
-| Step 3 → Step 4 | Accepted planner interface and implementation, deterministic test cases/results, and known limitations. | This plan's Step 3/Step 4 sections and active session checkpoint; automated test results stay with the test artifacts. | Confirm offline acceptance and prove there is no planner-to-Easee write path before integration. | Carry any deferred behavior decisions into Step 4 prerequisites. |
-| Step 4 → Step 5 | Integrated controller, mode/session traces, single-writer evidence, and stop/rollback procedure. | This plan's Step 4/Step 5 sections and active session checkpoint; trace IDs/results stay in Home Assistant. | Validate current configuration and rollback steps before wider operation. | Carry unresolved operational risks as open, not as passed criteria. |
+| Step 3 → Step 4A | Accepted planner interface and implementation, deterministic test cases/results, and known limitations. | This plan's Step 3/Step 4A sections and active session checkpoint; automated test results stay with the test artifacts. | Confirm planner tests pass and prove there is no planner-to-Easee write path. | Carry any deferred behavior decisions into Step 4A validation. |
+| Step 4A → Step 4B | Deployed observation path, several days of actual-input history, source/error review, and explicit user acceptance. | This plan's Step 4A/Step 4B sections and active session checkpoint; trace and history evidence stay in Home Assistant. | Validate configuration, measured-energy baseline behavior, and observation history before connecting live control. | Do not start Step 4B until the user accepts the evidence. |
+| Step 4B → Step 5 | Integrated controller, mode/session traces, single-writer evidence, and stop/rollback procedure. | This plan's Step 4B/Step 5 sections and active session checkpoint; trace IDs/results stay in Home Assistant. | Validate current configuration and rollback steps before wider operation. | Carry unresolved operational risks as open, not as passed criteria. |
 | Step 5 → Final handoff/resume | Validated revision, changed-file list, requirement evidence, test/config results, setup and rollback documentation, and remaining risks. | This plan's final status and active session checkpoint. | Reopen the recorded artifacts and rerun checks if the workspace/config changed after handoff. | List follow-up work explicitly; do not mark unverified requirements complete. |
 
 ### Dependency map
@@ -517,8 +546,9 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 | Deployment preflight | Step 1 | Proves the server loads the accepted configuration and has one current controller. |
 | Step 2 — session/input adapters | Deployment preflight, explicit user authorization, and confirmed external inputs | Provides trusted session, tariff, and forecast data. |
 | Step 3 — offline planner | Step 2 | Provides validated input contracts for deterministic planning tests. |
-| Step 4 — live integration | Step 1 baseline, deployment preflight, and Step 3 | Adds planning while retaining the accepted controller and safe single-writer conditions. |
-| Step 5 — operational verification | Step 4 | Verifies the integrated behavior, portability, and handoff. |
+| Step 4A — planner observation | Step 1 baseline, deployment preflight, and Step 3 | Connects real inputs to planner history while leaving the accepted controller as the sole Easee writer. |
+| Step 4B — live integration | Accepted Step 4A history plus Step 1 baseline and deployment preflight | Adds planner-driven behavior after observation review while retaining the safe single-writer condition. |
+| Step 5 — operational verification | Step 4B | Verifies the integrated behavior, portability, and handoff. |
 
 The requirement-to-phase mapping is in [Requirements traceability](#requirements-traceability). Step 2 additionally depends on the confirmed vehicle capacities and AC limits, ENGIE rate boundaries, installed PV capacity, and the best-effort Open-Meteo contract listed in [Inputs and decisions to close](#inputs-and-decisions-to-close).
 
@@ -527,7 +557,8 @@ The requirement-to-phase mapping is in [Requirements traceability](#requirements
 - **Single-writer invariant:** At most one active automation/controller may write the Easee limit.
 - **Before any restore:** Inspect the current worktree and compare it with the checkpoint; restore only phase-owned paths and preserve unrelated/pre-existing changes.
 - **Configuration failure:** Stop before the next phase, record the failed check and evidence, then correct or restore the last validated Home Assistant configuration.
-- **Planner failure:** Disconnect planner output and keep the accepted Step 1 schedule/mode controller; do not add a fallback writer.
+- **Step 4A observation failure:** Leave the observer disconnected from live control and keep the accepted Step 1 schedule/mode controller.
+- **Step 4B planner failure:** Disable planner-driven control and keep only the accepted controller; do not add a fallback writer.
 - **Live-controller failure:** Disable Home Assistant writes before restoring another controller from the user's backup branch; never run both writers.
 - **Missing input:** Mark the dependent Smart input unavailable, notify as required, and use only the mode-specific safe fallback.
 - **Unrecoverable gate failure:** Mark the phase blocked, preserve the last known-good checkpoint, and report the evidence and required remediation instead of advancing.
@@ -547,6 +578,7 @@ The requirement-to-phase mapping is in [Requirements traceability](#requirements
 
 ### Planner and integration behavior
 
+- Step 4A history captures real session, tariff, and forecast inputs; energy accounting subtracts the counter baseline; invalid or reset counters fail closed; no Easee write is introduced.
 - Target already met, target feasible, target infeasible, and departure across local-time/DST boundaries.
 - Lowest-cost intervals are ranked correctly; forecast solar changes the plan without fixing current for a whole slot.
 - Smart uses grid fallback when needed; Solar-only does not.
@@ -557,7 +589,7 @@ The requirement-to-phase mapping is in [Requirements traceability](#requirements
 - Vehicle, charger, site, EV-minimum, and safety-reserve limits are enforced.
 - Notification links open the session form and invalid inputs cannot start a plan.
 
-Use Home Assistant configuration validation and inspect fresh traces before and after deployment changes. The repository currently has no dedicated automated test suite. If Python is used, add focused tests for energy, price ranking, deadlines, and invalid/stale inputs.
+Use Home Assistant configuration validation and inspect fresh traces before and after deployment changes. The repository's focused Python tests cover the planner and Step 4A input assembly; keep those tests passing, and use Home Assistant history/traces for the server-only integration evidence.
 
 ## Risks and mitigations
 

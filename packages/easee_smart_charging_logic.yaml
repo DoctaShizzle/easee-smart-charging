@@ -215,6 +215,14 @@ script:
                       ['ready_to_charge', 'awaiting_start', 'charging', 'completed']
                   }}
             sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.easee_session_energy_baseline_kwh
+                data:
+                  value: >-
+                    {{ states('sensor.easee_control_charger_session_energy')
+                       if is_number(states('sensor.easee_control_charger_session_energy'))
+                       else 'not captured' }}
               - action: input_boolean.turn_on
                 target:
                   entity_id: input_boolean.easee_smart_session_active
@@ -251,6 +259,11 @@ script:
           entity_id: input_number.easee_session_target_soc_percent
         data:
           value: 100
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.easee_session_energy_baseline_kwh
+        data:
+          value: not captured
       - action: input_datetime.set_datetime
         target:
           entity_id: input_datetime.easee_session_departure

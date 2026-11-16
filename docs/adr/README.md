@@ -17,5 +17,6 @@
 | [ADR-013](ADR-013-remove-session-confirmation-gate.md) | Remove the session-input confirmation gate | Accepted | 2026-11-16 |
 | [ADR-014](ADR-014-static-site-supply-sensor.md) | Represent site supply as a static installer value | Accepted | 2026-11-16 |
 | [ADR-015](ADR-015-offline-yaml-energy-planner.md) | Implement the offline energy planner in YAML/Jinja | Accepted | 2026-11-16 |
+| [ADR-016](ADR-016-observe-planner-before-live-control.md) | Observe real planner output before live control | Accepted | 2026-11-16 |
 
 ADRs preserve the rationale and alternatives for significant decisions. The migration plan describes the current design and remaining execution work.
