@@ -438,11 +438,13 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - Re-run deployment preflight and confirm exactly one controller can write to Easee.
 
 **Objectives**
-- Apply the accepted planner's current-slot energy limit through the existing live controller.
+- Define and validate how each slot's `allowed_energy_kwh` is converted into a feasible current limit or charging duration for the remaining slot. Account for measured delivery, remaining time, vehicle/charger/site limits, EV minimum-current and ramp behavior, and real-time P1/home-battery balancing; an energy allocation is not itself an amperage command.
+- Apply the accepted planner allocation through the existing live controller using the documented energy-to-control policy.
 - Keep P1 and aggregate home-battery balancing, battery-neutral behavior, hysteresis, dead band, and current ramp active.
 - Add target-session behavior and explicit handling for missing data, infeasible targets, invalid profiles, and disconnection.
 
 **Exit criteria**
+- [ ] The energy-to-control policy is documented and traces verify how full, partial, and zero slot allocations are handled using measured delivered energy.
 - [ ] Smart uses grid energy only as needed and feasible; missing tariff/forecast data notifies and returns to schedule.
 - [ ] Solar-only never imports from the grid, including when its forecast is missing.
 - [ ] Boost remains immediate and independent of planning.

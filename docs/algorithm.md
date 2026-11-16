@@ -82,15 +82,47 @@ The adapter normalizes irradiance intervals for the target planner; forecast val
 
 `script.easee_plan_charging_energy` accepts one `planner_input` mapping and returns a deterministic 15-minute energy envelope. It is stateless: every call recomputes from the supplied measured energy and current inputs.
 
-The request includes:
+### Input contract
 
-- `now_utc` and `departure_utc` timestamps.
-- `usable_capacity_kwh`, `start_soc_percent`, and `target_soc_percent` from the selected vehicle/session.
-- `measured_ac_energy_delivered_kwh`, actual charger-delivered AC energy since the manual Smart session was armed; the session-start counter baseline excludes energy delivered beforehand, and planned energy is never treated as delivered.
-- `maximum_ac_power_kw` for the selected vehicle, supply, and charger mode.
-- `charging_efficiency_percent` and `energy_reserve_kwh` from the static installation inputs. The efficiency models AC energy delivered to the EV versus energy stored in its traction battery, including onboard-charger and vehicle charging losses; it does not describe home-battery inverter losses. The energy reserve is an extra EV battery-side target margin, not reserve capacity in the home's batteries.
-- `pv_capacity_kwp` and `pv_inverter_limit_kw` from the site installation inputs.
-- The normalized `tariff` response and `solar` forecast, including availability, units, timestamps, freshness limits, and contiguous intervals.
+`planner_input` is a mapping with the following required fields. Invalid or missing required data fails closed with `status: unavailable` and an explanatory `errors` list.
+
+| Field | Type/unit | Meaning and validation |
+|---|---|---|
+| `now_utc` | UTC timestamp | Evaluation time; must be a valid timestamp. |
+| `departure_utc` | UTC timestamp | Session deadline; must be later than `now_utc`. |
+| `usable_capacity_kwh` | kWh | Usable EV battery capacity; must be positive. |
+| `start_soc_percent` | % | Manually recorded session starting SoC; must be 0–100%. |
+| `target_soc_percent` | % | Requested departure SoC; must be 0–100%. If already met, the planner returns `target_met`. |
+| `measured_ac_energy_delivered_kwh` | kWh AC | Charger-delivered energy since Smart was armed. The session-start counter baseline excludes pre-arm energy; planned energy is never counted as delivered. Must be non-negative. |
+| `maximum_ac_power_kw` | kW AC | Configured AC power ceiling for the selected vehicle, site supply, and Easee charger mode; must be positive. |
+| `charging_efficiency_percent` | % | Estimated share of charger-delivered AC energy stored in the EV traction battery; must be greater than 0% and at most 100%. It does not describe home-battery inverter losses. |
+| `energy_reserve_kwh` | kWh battery | Extra EV battery-side target margin; must be non-negative and is capped at the EV's remaining capacity. It is not reserve capacity in the home's batteries. |
+| `pv_capacity_kwp` | kWp | Installed PV array capacity; must be positive. |
+| `pv_inverter_limit_kw` | kW | Maximum PV inverter output; must be positive. |
+| `tariff` | Normalized mapping | Must be ready and available, use `EUR/kWh` and 15-minute intervals, and contain fresh source metadata and contiguous interval data through departure. |
+| `solar` | Normalized mapping | Must be available, use `W/m²` and 15-minute intervals, have a fresh source timestamp, and contain contiguous interval data covering the session. |
+
+The normalized `tariff` mapping has these relevant members:
+
+| Member | Required data |
+|---|---|
+| `status`, `available` | `ready` and `true`. |
+| `unit`, `interval_minutes` | `EUR/kWh` and `15`. |
+| `source_max_age_seconds` | Positive freshness limit no greater than 172,800 seconds (48 hours). |
+| `source_metadata` | Source records for peak, off-peak, and super-off-peak import and export prices. Each source timestamp and reported age must be valid and within the limit. |
+| `errors` | Empty list; any adapter error makes the planner unavailable. |
+| `intervals[]` | Non-empty, ordered, contiguous intervals covering `now_utc` through `departure_utc`. Each interval supplies `start_utc`, `end_utc`, `rate_band`, `import_price_eur_per_kwh`, and `export_price_eur_per_kwh`; durations may not exceed 15 minutes. |
+
+The normalized `solar` mapping has these relevant members:
+
+| Member | Required data |
+|---|---|
+| `available` | `true`. |
+| `interval_minutes`, `irradiance_unit` | `15` and `W/m²`. |
+| `source_max_age_seconds` | Positive freshness limit no greater than 1,800 seconds (30 minutes); `source_updated_at_utc` must be valid, not in the future, and within this limit. |
+| `intervals[]` | Non-empty, ordered, contiguous, UTC-aligned 15-minute intervals covering `now_utc` through `departure_utc`. Each interval supplies `start_utc`, `end_utc`, and a numeric, non-negative `global_tilted_irradiance_instant_w_m2`. |
+
+The initial installer-tunable assumptions are 90% EV AC-to-battery efficiency and a 1.0 kWh EV target-energy margin. At 90% efficiency, 1 kWh of measured AC delivery contributes an estimated 0.9 kWh to the car battery, so the planner divides the remaining battery-energy goal by 0.90 when calculating required AC energy. The 1.0 kWh margin is added to the battery energy needed to reach the requested SoC, allowing the plan to charge beyond that target by up to 1.0 kWh stored energy; it is capped at the EV battery's remaining capacity, so the plan never exceeds 100% SoC. If the target is already met at session start, the planner returns `target_met` without adding the margin. The margin must fit before departure; no separate time buffer is currently applied.
 
 The initial installer-tunable assumptions are 90% EV AC-to-battery efficiency and a 1.0 kWh EV target-energy margin. At 90% efficiency, 1 kWh of measured AC delivery contributes an estimated 0.9 kWh to the car battery, so the planner divides the remaining battery-energy goal by 0.90 when calculating required AC energy. The 1.0 kWh margin is added to the battery energy needed to reach the requested SoC, allowing the plan to charge beyond that target by up to 1.0 kWh stored energy; it is capped at the EV battery's remaining capacity, so the plan never exceeds 100% SoC. If the target is already met at session start, the planner returns `target_met` without adding the margin. The margin must fit before departure; no separate time buffer is currently applied.
 
@@ -105,13 +137,47 @@ This makes solar's opportunity cost depend on the normalized injection price ins
 
 An armed target session may use intervals outside the weekly charging schedule, as defined by the migration policy; the planner therefore ranks all covered intervals through departure. No-target weekly schedule behavior remains separate from this planner.
 
-Results use `ready`, `target_met`, `infeasible`, or `unavailable` status. A ready result gives each interval's maximum and allocated AC energy, priority rank, import/injection rates, estimated solar fraction, and effective price. An infeasible result has no usable envelope and reports the unmet battery energy; stale, malformed, missing, or non-contiguous inputs return `unavailable` with explicit errors.
+### Planner output contract
+
+The `script.easee_plan_charging_energy` response contains all of the following fields:
+
+| Field | Type/unit | Meaning |
+|---|---|---|
+| `status` | Enum | `ready` means the target fits and an allocation is returned; `target_met` means no further energy is needed; `infeasible` means the target does not fit before departure at the configured power ceiling; `unavailable` means required input validation failed. |
+| `available` | Boolean | `true` for `ready` and `target_met`; `false` for `infeasible` and `unavailable`. |
+| `energy_unit` | String | `kWh AC`; the envelope and AC-energy totals use charger-delivered energy. Fields explicitly named `*_battery_energy_kwh` are battery-side. |
+| `target_battery_energy_kwh` | kWh battery | Battery-side energy goal, including the configured margin and capped at the EV's physical capacity. |
+| `remaining_battery_energy_kwh` | kWh battery | Battery-side energy still needed after accounting for measured AC delivery and charging efficiency. |
+| `required_ac_energy_kwh` | kWh AC | AC energy still required to supply the remaining battery-side goal at the configured efficiency. |
+| `max_plannable_ac_energy_kwh` | kWh AC | Sum of the maximum AC energy available across the tariff intervals before departure, including partial intervals. |
+| `unmet_battery_energy_kwh` | kWh battery | Battery-side target energy that cannot fit in the available horizon; zero when the target is met or feasible. |
+| `energy_envelope` | Array | Chronologically ordered interval allocations for `ready`; empty when there is no allocation (`target_met`, `infeasible`, or `unavailable`). |
+| `errors` | Array of strings | Empty when the inputs are valid; contains explicit validation/source errors when the planner is `unavailable`. |
+
+Each `energy_envelope` entry contains:
+
+| Field | Type/unit | Meaning |
+|---|---|---|
+| `start_utc`, `end_utc` | UTC timestamps | Start and end of the tariff interval overlapping the session horizon; the first or last interval may be partial. |
+| `rate_band` | Enum | `peak`, `off_peak`, or `super_off_peak`. |
+| `maximum_energy_kwh` | kWh AC | Slot capacity at `maximum_ac_power_kw` for the slot's duration. |
+| `allowed_energy_kwh` | kWh AC | Energy allocated to this slot. It may be less than the maximum or zero; it is an energy budget, not an amperage command. |
+| `priority_rank` | Positive integer | Position when intervals are ranked from lowest to highest effective price; rank order can differ from the chronological envelope order. |
+| `import_price_eur_per_kwh` | EUR/kWh | Normalized import price for the slot. |
+| `export_price_eur_per_kwh` | EUR/kWh | Normalized export/injection price used as solar's opportunity cost. |
+| `estimated_pv_power_kw` | kW | Forecast-derived PV power estimate, capped by the inverter limit. |
+| `estimated_solar_fraction` | Fraction, 0–1 | Estimated share of the vehicle's maximum AC charging power that PV could cover. |
+| `effective_price_eur_per_kwh` | EUR/kWh | Weighted import/export price used to rank the slot. |
+
+The planner does not return an amperage setpoint or a charging-duration schedule. Converting a slot's `allowed_energy_kwh` into a feasible current limit or charging duration is outside Step 4A and must be designed and validated as part of Step 4B.
 
 ## Planner observation
 
 `script.easee_evaluate_smart_session_plan` assembles an active session from the manual session helpers and selected vehicle profile, reads the installed site limits, invokes the normalized tariff adapter, and passes the normalized solar-forecast sensor attributes into the planner. At Smart-session Start, the mapped charger session-energy counter is saved in `input_text.easee_session_energy_baseline_kwh`; the planner receives the current counter minus that baseline. An unavailable or decreasing counter is invalid, so pre-arm energy is never silently counted against the manual starting SoC.
 
 The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes. Its state is the first/current interval's allocated AC energy in kWh (0 when the target is met); its attributes preserve the planner status, source timestamps and metadata, input snapshot, errors, and complete energy envelope. The sensor is for Home Assistant history and Developer Tools, is not added to Lovelace, and does not issue or trigger an Easee write. The existing controller remains the only Easee writer until a separately accepted live-integration phase consumes planner output.
+
+The current controller derives amperage from real-time P1 and home-battery power feedback; it does not consume the planner's energy envelope. Step 4B must define how allocated energy is converted to a realizable control target while preserving that feedback loop and its current limits.
 
 ## Session validation boundary
 
