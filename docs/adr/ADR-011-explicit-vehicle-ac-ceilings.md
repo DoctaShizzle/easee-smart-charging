@@ -1,7 +1,7 @@
 # ADR-011: Store Explicit Vehicle AC Ceilings by Supply and Charger Mode
 
 ## Status
-Accepted
+Superseded in part by ADR-014 for the static site-supply representation; the explicit vehicle AC ceilings and charger-mode selector remain accepted.
 
 ## Context
 

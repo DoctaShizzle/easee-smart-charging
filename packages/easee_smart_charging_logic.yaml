@@ -7,7 +7,11 @@ rest:
     sensor:
       - name: Easee Open-Meteo Raw Solar Forecast
         unique_id: easee_open_meteo_raw_solar_forecast
-        value_template: "{{ value_json.get('minutely_15', {}).get('time', []) | count }}"
+        value_template: >-
+          {% set forecast = value_json.get('minutely_15', {}) %}
+          {% set times = forecast.get('time', []) if forecast is mapping else [] %}
+          {{ times | count if times is sequence and times is not string else 0 }}
+        unit_of_measurement: samples
         json_attributes:
           - minutely_15
           - minutely_15_units
@@ -32,12 +36,13 @@ template:
 
       # Reads the selected vehicle's explicit AC ceiling for the configured site supply.
       - name: Easee Selected Vehicle Maximum AC Power
+        default_entity_id: sensor.easee_selected_vehicle_maximum_ac_power
         unique_id: easee_selected_vehicle_max_ac_power
         unit_of_measurement: kW
         availability: >
           {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
           {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
-          {% set supply = states('input_select.easee_site_electrical_system') %}
+          {% set supply = states('sensor.easee_site_electrical_system') %}
           {% set charger_mode = states('input_select.easee_site_charger_mode') %}
           {% set capacity = profile.get('usable_capacity_kwh') if profile is mapping else none %}
           {% set limits_by_supply = profile.get('max_ac_power_kw_by_supply_and_charger_mode') if profile is mapping else none %}
@@ -50,7 +55,7 @@ template:
         state: >
           {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
           {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
-          {% set supply = states('input_select.easee_site_electrical_system') %}
+          {% set supply = states('sensor.easee_site_electrical_system') %}
           {% set charger_mode = states('input_select.easee_site_charger_mode') %}
           {% set limits_by_supply = profile.get('max_ac_power_kw_by_supply_and_charger_mode') if profile is mapping else none %}
           {% set limits_by_mode = limits_by_supply.get(supply) if limits_by_supply is mapping else none %}
@@ -58,7 +63,7 @@ template:
           {{ max_power | float | round(2) if is_number(max_power) and (max_power | float) > 0 else none }}
         attributes:
           vehicle: "{{ states('input_select.easee_session_vehicle') }}"
-          supply_system: "{{ states('input_select.easee_site_electrical_system') }}"
+          supply_system: "{{ states('sensor.easee_site_electrical_system') }}"
           charger_mode: "{{ states('input_select.easee_site_charger_mode') }}"
           usable_capacity_kwh: >
             {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
@@ -71,7 +76,7 @@ template:
           configured_max_ac_power_kw: >
             {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
             {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
-            {% set supply = states('input_select.easee_site_electrical_system') %}
+            {% set supply = states('sensor.easee_site_electrical_system') %}
             {% set charger_mode = states('input_select.easee_site_charger_mode') %}
             {% set limits_by_supply = profile.get('max_ac_power_kw_by_supply_and_charger_mode') if profile is mapping else none %}
             {% set limits_by_mode = limits_by_supply.get(supply) if limits_by_supply is mapping else none %}
@@ -80,91 +85,44 @@ template:
           calculation: >-
             The ceiling is read directly from the selected vehicle profile for the configured site supply and Easee charger mode.
 
-      # Exposes the status and forecast horizon before any planner can use solar data.
-      - name: Easee Open-Meteo Forecast Status
-        unique_id: easee_open_meteo_forecast_status
-        state: >-
-          {% set entity = 'sensor.easee_open_meteo_raw_solar_forecast' %}
-          {% if states(entity) in ['unknown', 'unavailable'] %}
-            provider_unavailable
-          {% else %}
-            {% set forecast = state_attr(entity, 'minutely_15') %}
-            {% if forecast is not mapping %}
-              invalid_payload
-            {% else %}
-              {% set times = forecast.get('time', []) %}
-              {% set values = forecast.get('global_tilted_irradiance_instant', []) %}
-              {% set units = state_attr(entity, 'minutely_15_units') %}
-              {% set ns = namespace(valid=(times | length > 1 and times | length == values | length)) %}
-              {% for index in range(0, (times | length) - 1) %}
-                {% if not is_number(times[index]) or
-                      not is_number(times[index + 1]) or
-                      ((times[index + 1] | int) - (times[index] | int)) != 900 %}
-                  {% set ns.valid = false %}
-                {% endif %}
-              {% endfor %}
-              {% for value in values %}
-                {% if not is_number(value) %}
-                  {% set ns.valid = false %}
-                {% endif %}
-              {% endfor %}
-              {% set updated_at = as_timestamp(states[entity].last_updated, 0) %}
-              {% if units is not mapping or units.get('global_tilted_irradiance_instant') != 'W/m²' %}
-                invalid_units
-              {% elif not ns.valid %}
-                invalid_or_non_15_minute_payload
-              {% elif updated_at <= 0 or as_timestamp(now()) - updated_at > 1800 %}
-                stale
-              {% elif not is_state('input_boolean.easee_open_meteo_native_15m_verified', 'on') %}
-                best_effort_ready
-              {% else %}
-                ready
-              {% endif %}
-            {% endif %}
-          {% endif %}
-        attributes:
-          source: Open-Meteo minutely_15.global_tilted_irradiance_instant
-          unit: W/m²
-          interval_minutes: 15
-          native_resolution_verified: "{{ is_state('input_boolean.easee_open_meteo_native_15m_verified', 'on') }}"
-          source_updated_at_utc: >
-            {% set entity = 'sensor.easee_open_meteo_raw_solar_forecast' %}
-            {% if states(entity) not in ['unknown', 'unavailable'] %}
-              {{ as_timestamp(states[entity].last_updated, 0) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
-            {% else %}
-              {{ none }}
-            {% endif %}
-          forecast_start_utc: >
-            {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
-            {% if forecast is mapping and forecast.get('time', []) | length > 0 %}
-              {{ (forecast.get('time', [])[0] | int) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
-            {% else %}
-              {{ none }}
-            {% endif %}
-          forecast_end_utc: >
-            {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
-            {% if forecast is mapping and forecast.get('time', []) | length > 0 %}
-              {{ ((forecast.get('time', [])[-1] | int) + 900) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
-            {% else %}
-              {{ none }}
-            {% endif %}
-          forecast_horizon_hours: >
-            {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
-            {% set times = forecast.get('time', []) if forecast is mapping else [] %}
-            {% if times | length > 1 %}
-              {{ (((times[-1] | int) - (times[0] | int) + 900) / 3600) | round(1) }}
-            {% else %}
-              {{ none }}
-            {% endif %}
-
-      # Publishes validated instantaneous solar intervals and reports whether resolution is best effort.
+      # Publishes valid Open-Meteo intervals as a best-effort forecast without a manual resolution gate.
       - name: Easee Normalized Solar Forecast
         unique_id: easee_normalized_solar_forecast
-        availability: "{{ states('sensor.easee_open_meteo_forecast_status') in ['ready', 'best_effort_ready'] }}"
+        availability: >-
+          {% set entity = 'sensor.easee_open_meteo_raw_solar_forecast' %}
+          {% set forecast = state_attr(entity, 'minutely_15') %}
+          {% set times = forecast.get('time', []) if forecast is mapping else [] %}
+          {% set values = forecast.get('global_tilted_irradiance_instant', []) if forecast is mapping else [] %}
+          {% set times = times if times is sequence and times is not string else [] %}
+          {% set values = values if values is sequence and values is not string else [] %}
+          {% set units = state_attr(entity, 'minutely_15_units') %}
+          {% set ns = namespace(valid=(states(entity) not in ['unknown', 'unavailable'] and
+                                       forecast is mapping and
+                                       times | length > 1 and
+                                       times | length == values | length)) %}
+          {% for index in range(0, (times | length) - 1) %}
+            {% if not is_number(times[index]) or
+                  not is_number(times[index + 1]) or
+                  ((times[index + 1] | int) - (times[index] | int)) != 900 %}
+              {% set ns.valid = false %}
+            {% endif %}
+          {% endfor %}
+          {% for value in values %}
+            {% if not is_number(value) %}
+              {% set ns.valid = false %}
+            {% endif %}
+          {% endfor %}
+          {% set updated_at = as_timestamp(states[entity].last_updated, 0) if states(entity) not in ['unknown', 'unavailable'] else 0 %}
+          {{ ns.valid and
+             units is mapping and
+             units.get('global_tilted_irradiance_instant') == 'W/m²' and
+             updated_at > 0 and
+             as_timestamp(now()) - updated_at <= 1800 }}
         state: >
           {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
           {% set times = forecast.get('time', []) if forecast is mapping else [] %}
-          {% if times | length > 1 %}
+          {% set times = times if times is sequence and times is not string else [] %}
+          {% if times | length > 1 and is_number(times[0]) and is_number(times[-1]) %}
             {{ (((times[-1] | int) - (times[0] | int) + 900) / 3600) | round(1) }}
           {% else %}
             {{ none }}
@@ -175,32 +133,61 @@ template:
           irradiance_unit: W/m²
           source: Open-Meteo minutely_15.global_tilted_irradiance_instant
           timezone: Europe/Brussels
-          native_resolution_verified: "{{ is_state('input_boolean.easee_open_meteo_native_15m_verified', 'on') }}"
-          source_updated_at_utc: "{{ state_attr('sensor.easee_open_meteo_forecast_status', 'source_updated_at_utc') }}"
-          forecast_start_utc: "{{ state_attr('sensor.easee_open_meteo_forecast_status', 'forecast_start_utc') }}"
-          forecast_end_utc: "{{ state_attr('sensor.easee_open_meteo_forecast_status', 'forecast_end_utc') }}"
+          source_updated_at_utc: >
+            {% set entity = 'sensor.easee_open_meteo_raw_solar_forecast' %}
+            {% if states(entity) not in ['unknown', 'unavailable'] %}
+              {{ as_timestamp(states[entity].last_updated, 0) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          forecast_start_utc: >
+            {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
+            {% set times = forecast.get('time', []) if forecast is mapping else [] %}
+            {% set times = times if times is sequence and times is not string else [] %}
+            {% if times | length > 0 and is_number(times[0]) %}
+              {{ (times[0] | int) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          forecast_end_utc: >
+            {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
+            {% set times = forecast.get('time', []) if forecast is mapping else [] %}
+            {% set times = times if times is sequence and times is not string else [] %}
+            {% if times | length > 0 and is_number(times[-1]) %}
+              {{ ((times[-1] | int) + 900) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
           intervals: >
             {% set forecast = state_attr('sensor.easee_open_meteo_raw_solar_forecast', 'minutely_15') %}
             {% set times = forecast.get('time', []) if forecast is mapping else [] %}
             {% set values = forecast.get('global_tilted_irradiance_instant', []) if forecast is mapping else [] %}
+            {% set times = times if times is sequence and times is not string else [] %}
+            {% set values = values if values is sequence and values is not string else [] %}
             {% set ns = namespace(items=[]) %}
-            {% for index in range(0, times | length) %}
-              {% set end_ts = times[index + 1] | int if index + 1 < times | length else (times[index] | int) + 900 %}
-              {% set ns.items = ns.items + [{
-                'start_utc': (times[index] | int) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
-                'end_utc': end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
-                'global_tilted_irradiance_instant_w_m2': values[index] | float
-              }] %}
-            {% endfor %}
+            {% if times | length > 1 and times | length == values | length %}
+              {% for index in range(0, times | length) %}
+                {% if is_number(times[index]) and
+                      is_number(values[index]) and
+                      (index + 1 == times | length or is_number(times[index + 1])) %}
+                  {% set end_ts = times[index + 1] | int if index + 1 < times | length else (times[index] | int) + 900 %}
+                  {% set ns.items = ns.items + [{
+                    'start_utc': (times[index] | int) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                    'end_utc': end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                    'global_tilted_irradiance_instant_w_m2': values[index] | float
+                  }] %}
+                {% endif %}
+              {% endfor %}
+            {% endif %}
             {{ ns.items }}
 
 script:
-  # Validates explicit session inputs before arming a target while retaining the accepted Default fallback.
+  # Validates session inputs before recording the session and returning to Default mode.
   easee_start_smart_session:
     alias: Easee Start Smart Session
     description: >-
-      Validates the selected car, SoC values, departure, and explicit confirmation
-      before arming a session; Step 2 leaves the accepted live controller unchanged.
+      Validates the selected car, SoC values, departure, and charger state before
+      recording a session; Step 2 leaves the accepted live controller unchanged.
     mode: single
     sequence:
       - variables:
@@ -213,14 +200,13 @@ script:
               - condition: template
                 value_template: >-
                   {{
-                    is_state('input_boolean.easee_session_inputs_confirmed', 'on') and
                     not is_state('input_boolean.easee_smart_session_active', 'on') and
                     vehicle in ['VW ID.3', 'Peugeot e-Expert'] and
                     is_number(states('sensor.easee_site_pv_capacity')) and
                     (states('sensor.easee_site_pv_capacity') | float) > 0 and
                     is_number(states('sensor.easee_site_pv_inverter_limit')) and
                     (states('sensor.easee_site_pv_inverter_limit') | float) > 0 and
-                    is_number(states('sensor.easee_selected_vehicle_max_ac_power')) and
+                    is_number(states('sensor.easee_selected_vehicle_maximum_ac_power')) and
                     start_soc >= 0 and start_soc < 100 and
                     target_soc > start_soc and target_soc <= 100 and
                     departure_ts > as_timestamp(now()) and
@@ -231,9 +217,6 @@ script:
               - action: input_boolean.turn_on
                 target:
                   entity_id: input_boolean.easee_smart_session_active
-              - action: input_boolean.turn_off
-                target:
-                  entity_id: input_boolean.easee_session_inputs_confirmed
               - action: script.easee_mode_default
               - action: persistent_notification.dismiss
                 data:
@@ -246,8 +229,8 @@ script:
               title: Easee smart session was not started
               message: >-
                 Select a supported vehicle, enter a valid start and target SoC,
-                choose a future departure, confirm the visible inputs, and make
-                sure the vehicle is connected and static PV inputs are valid.
+                choose a future departure, and make sure the vehicle is connected
+                and static PV inputs are valid.
                 No session was armed.
 
   # Ends the manual session and returns mode selection to the accepted Default behavior.
@@ -257,18 +240,15 @@ script:
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.easee_smart_session_active
-      - action: input_boolean.turn_off
-        target:
-          entity_id: input_boolean.easee_session_inputs_confirmed
       - action: script.easee_mode_default
 
 automation:
-  # Disarms the session and requires reconfirmation after session, site, or selected-profile changes.
-  - id: easee_invalidate_session_confirmation_on_edit
-    alias: "Easee: reset session after input changes"
+  # Disarms an active session when session, site, or selected-profile inputs change.
+  - id: easee_disarm_session_on_input_change
+    alias: "Easee: disarm session after input changes"
     description: >-
-      Disarms the current session and clears its confirmation when a selected
-      session value, site setting, or selected vehicle profile changes.
+      Disarms the current session when a selected session value, site setting,
+      or selected vehicle profile changes.
     mode: single
     triggers:
       - trigger: state
@@ -277,26 +257,19 @@ automation:
           - input_number.easee_session_start_soc_percent
           - input_number.easee_session_target_soc_percent
           - input_datetime.easee_session_departure
-          - input_select.easee_site_electrical_system
+          - sensor.easee_site_electrical_system
           - input_select.easee_site_charger_mode
           - sensor.easee_selected_vehicle_profile
           - sensor.easee_site_pv_capacity
           - sensor.easee_site_pv_inverter_limit
     conditions:
-      - condition: or
-        conditions:
-          - condition: state
-            entity_id: input_boolean.easee_session_inputs_confirmed
-            state: "on"
-          - condition: state
-            entity_id: input_boolean.easee_smart_session_active
-            state: "on"
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "on"
     actions:
       - action: input_boolean.turn_off
         target:
-          entity_id:
-            - input_boolean.easee_session_inputs_confirmed
-            - input_boolean.easee_smart_session_active
+          entity_id: input_boolean.easee_smart_session_active
 
   # Clears session state after a stable disconnect without issuing another charger command.
   - id: easee_clear_smart_session_on_disconnect
@@ -318,6 +291,3 @@ automation:
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.easee_smart_session_active
-      - action: input_boolean.turn_off
-        target:
-          entity_id: input_boolean.easee_session_inputs_confirmed

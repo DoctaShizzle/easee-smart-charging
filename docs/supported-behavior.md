@@ -37,12 +37,12 @@ The three YAML-defined tariff schedules are separate from the weekly charging sc
 
 ## Manual session form
 
-The Smart Charging Session form collects a vehicle, starting SoC, target SoC, departure time, and explicit confirmation.
+The Smart Charging Session form collects a vehicle, starting SoC, target SoC, and departure time.
 
 - Start rejects incomplete or invalid values, or a disconnected charger, with a persistent notification and does not arm a session.
-- A valid Start sets the session-active flag, clears the confirmation flag, and returns the charging mode to Default. The inputs are recorded only; they do not yet drive a target-based plan.
-- Stop clears the session and confirmation flags and returns the mode to Default.
-- The edit-invalidation automation clears confirmation and disarms the session when a watched input changes while either confirmation is on or a session is active. Stop and reconfirm after changing session values, site supply, charger mode, or the selected profile.
+- A valid Start sets the session-active flag and returns the charging mode to Default. The inputs are recorded only; they do not yet drive a target-based plan.
+- Stop clears the session flag and returns the mode to Default.
+- The edit-invalidation automation disarms an active session when a watched input changes. Stop and start again after changing session values, site supply, charger mode, or the selected profile.
 - A stable disconnect also clears the session flags.
 
 The supported vehicle profiles are the VW ID.3 and Peugeot e-Expert. The selected AC ceiling is read from the profile entry for the chosen site supply and Easee charger mode; see [Algorithm and data flow](algorithm.md). The UI selector records the mode configured on the charger but does not change that hardware setting.

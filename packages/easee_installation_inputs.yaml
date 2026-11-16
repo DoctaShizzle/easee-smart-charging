@@ -108,14 +108,6 @@ input_text:
     initial: switch.shellypro2_ec62609eaa2c_output_1
 
 input_select:
-  # Captures the site's installed supply type, which changes the usable vehicle AC power.
-  easee_site_electrical_system:
-    name: Easee Site Electrical System
-    options:
-      - "3x220 V"
-      - "3x400 V + N"
-    initial: "3x220 V"
-    icon: mdi:transmission-tower
   # Tracks the Easee charging mode used for the vehicle ceiling lookup; it does not change the charger setting.
   easee_site_charger_mode:
     name: Easee Site Charger Mode
@@ -137,6 +129,11 @@ input_select:
 
 template:
   - sensor:
+      # Defines the installed supply type as a static, installer-editable YAML value. "3x220 V"/"3x400 V + N" are typical options.  
+      - name: Easee Site Electrical System
+        unique_id: easee_site_electrical_system
+        state: "3x220 V"
+
       # Defines the install-time charger current limit used by control logic and helper defaults.
       - name: Easee Site Maximum Charger Current
         unique_id: easee_site_maximum_charger_current

@@ -109,6 +109,32 @@ cards:
             name: Mode
           - entity: sensor.easee_dynamic_current_readonly
             name: Dynamic Current
+  - type: vertical-stack
+    cards:
+      - type: entities
+        title: Smart Charging Session
+        show_header_toggle: false
+        entities:
+          - entity: input_select.easee_session_vehicle
+          - entity: sensor.easee_selected_vehicle_maximum_ac_power
+            name: Configured vehicle AC ceiling
+          - entity: input_number.easee_session_start_soc_percent
+          - entity: input_number.easee_session_target_soc_percent
+          - entity: input_datetime.easee_session_departure
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: Arm Smart Session
+            icon: mdi:car-clock
+            tap_action:
+              action: call-service
+              service: script.easee_start_smart_session
+          - type: button
+            name: Stop Smart Session
+            icon: mdi:stop-circle-outline
+            tap_action:
+              action: call-service
+              service: script.easee_stop_smart_session
       - type: history-graph
         title: Easee – power & mode
         hours_to_show: 6
@@ -138,82 +164,10 @@ cards:
             name: Solar-only Minimum
           - entity: input_number.easee_solar_only_max_a
             name: Solar-only Maximum
-  - type: vertical-stack
-    cards:
-      - type: markdown
-        content: >-
-          ## Smart Charging Session
-
-          Enter the vehicle, starting and target SoC, and departure time, then
-          confirm the inputs before arming the session. Any change to these
-          values, site supply, or Easee charger-mode selection disarms the
-          session and clears its confirmation. Until the planner is integrated,
-          this records the session and returns to Default; it does not schedule
-          target charging.
       - type: entities
-        title: Session Inputs
+        title: Site Configuration
         show_header_toggle: false
         entities:
-          - entity: input_select.easee_session_vehicle
-          - entity: sensor.easee_selected_vehicle_max_ac_power
-            name: Configured vehicle AC ceiling
-          - entity: input_number.easee_session_start_soc_percent
-          - entity: input_number.easee_session_target_soc_percent
-          - entity: input_datetime.easee_session_departure
-          - entity: input_boolean.easee_session_inputs_confirmed
-          - entity: input_boolean.easee_smart_session_active
-      - type: horizontal-stack
-        cards:
-          - type: button
-            name: Arm Smart Session
-            icon: mdi:car-clock
-            tap_action:
-              action: call-service
-              service: script.easee_start_smart_session
-          - type: button
-            name: Stop Smart Session
-            icon: mdi:stop-circle-outline
-            tap_action:
-              action: call-service
-              service: script.easee_stop_smart_session
-      - type: entities
-        title: Site Inputs
-        show_header_toggle: false
-        entities:
-          - entity: input_select.easee_site_electrical_system
           - entity: input_select.easee_site_charger_mode
           - entity: sensor.easee_site_pv_capacity
           - entity: sensor.easee_site_pv_inverter_limit
-      - type: markdown
-        content: >-
-          Set the charger-mode selector to match the mode currently configured
-          on the Easee charger. This selector chooses the vehicle AC ceiling;
-          it does not change the charger's mode.
-      - type: entities
-        title: Tariff Adapter and Solar Forecast
-        show_header_toggle: false
-        entities:
-          - entity: schedule.easee_tariff_peak
-          - entity: schedule.easee_tariff_off_peak
-          - entity: schedule.easee_tariff_super_off_peak
-          - entity: sensor.easee_open_meteo_forecast_status
-          - entity: sensor.easee_normalized_solar_forecast
-          - entity: sensor.easee_open_meteo_raw_solar_forecast
-      - type: markdown
-        content: >-
-          The six ENGIE price source entities are configured directly in
-          `packages/easee_tariff_adapter.yaml`.
-          Smart logic requests normalized 15-minute prices through
-          `script.easee_get_normalized_tariff_intervals`; it does not read the
-          individual source entities.
-      - type: markdown
-        content: >-
-          The adapter requests instantaneous GTI. Until native resolution is
-          confirmed for `zone.home`, the forecast is marked best effort; 15-minute
-          timestamps alone do not prove the source data are native-resolution.
-          Enable the verification helper only after checking the source model.
-      - type: entities
-        title: Open-Meteo Verification
-        show_header_toggle: false
-        entities:
-          - entity: input_boolean.easee_open_meteo_native_15m_verified

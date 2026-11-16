@@ -1,7 +1,7 @@
 # ADR-006: Use Open-Meteo with a Simple Aggregate PV Model
 
 ## Status
-Accepted
+Superseded in part by [ADR-012](ADR-012-best-effort-open-meteo-forecast.md)
 
 ## Context
 The planner uses 15-minute intervals, while the Home Assistant Open-Meteo integration exposes hourly forecasts. The home's multiple PV arrays can be approximated as one aggregate array, but the inverter rating alone does not specify the panel array's DC capacity.

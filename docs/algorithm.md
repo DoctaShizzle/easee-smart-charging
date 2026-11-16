@@ -46,7 +46,7 @@ Selecting Default through its mode script sets the local setpoint helper to 6 A 
 
 ## Vehicle AC-ceiling lookup
 
-The vehicle profile in `packages/easee_installation_inputs.yaml` stores usable capacity and explicit AC ceilings for each supported combination of site supply and Easee charger mode. The controller does not derive these ceilings from phase counts. `input_select.easee_site_electrical_system` and `input_select.easee_site_charger_mode` select the profile entry exposed as `sensor.easee_selected_vehicle_max_ac_power`.
+The vehicle profile in `packages/easee_installation_inputs.yaml` stores usable capacity and explicit AC ceilings for each supported combination of site supply and Easee charger mode. The controller does not derive these ceilings from phase counts. The read-only `sensor.easee_site_electrical_system` supplies the installation's static electrical system, while `input_select.easee_site_charger_mode` selects the profile entry exposed as `sensor.easee_selected_vehicle_maximum_ac_power`.
 
 | Vehicle | Usable capacity | 3x220 V, 1-phase | 3x220 V, Automatic | 3x220 V, 3-phase | 3x400 V + N, 1-phase | 3x400 V + N, Automatic | 3x400 V + N, 3-phase |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -74,16 +74,17 @@ The weekly charging schedule is not one of these tariff bands. The tariff adapte
 
 `packages/easee_smart_charging_logic.yaml` requests `minutely_15.global_tilted_irradiance_instant` from Open-Meteo using the coordinates of `zone.home`, a 20-degree tilt, a 45-degree azimuth, the `Europe/Brussels` timezone, and 288 requested 15-minute samples (about 72 hours). This uses instantaneous tilted irradiance rather than the hourly value averaged over the preceding hour.
 
-The REST sensor refreshes every 15 minutes with a 20-second request timeout. The status sensor checks that the payload contains matching time/value arrays, numeric values, 900-second timestamp spacing, `W/m²` units, and a response no older than 30 minutes. It reports `best_effort_ready` until `input_boolean.easee_open_meteo_native_15m_verified` is on; the adapter cannot infer native model resolution from the timestamps alone. The returned forecast horizon is exposed as an attribute and must be checked at the actual `zone.home` location before native resolution is marked verified.
+The REST sensor refreshes every 15 minutes with a 20-second request timeout. Its state is the number of returned samples (the current request asks for 288, shown as `samples`). The normalized sensor state is the returned coverage horizon in hours (for example, 72 hours); its `intervals` attribute contains timestamped irradiance values in `W/m²`. The adapter uses valid returned data as best effort without a manual native-resolution verification flag or a separate status sensor. The normalized sensor is unavailable when the payload is missing, malformed, stale, has unsupported units, or lacks 15-minute timestamp spacing; evenly spaced timestamps are not treated as proof of native model resolution.
 
 The adapter currently normalizes irradiance intervals; it does not yet produce a planned charging schedule or connect forecast values to the live current controller.
 
 ## Session validation boundary
 
-The Start script validates the selected supported vehicle, confirmation state, PV capacity and inverter values, configured vehicle AC ceiling for the selected supply and charger mode, SoC range/order, future departure, and connected charger status. On success it records an active session and returns the mode to Default. It does not compute required energy by departure or alter the live controller's current target.
+The Start script validates the selected supported vehicle, PV capacity and inverter values, configured vehicle AC ceiling for the selected supply and charger mode, SoC range/order, future departure, and connected charger status. On success it records an active session and returns the mode to Default. It does not compute required energy by departure or alter the live controller's current target.
 
 ## Related documentation
 
 - [Supported behavior](supported-behavior.md)
 - [Installation guide](installation.md)
 - [Smart-charging migration plan](smart-charging-migration-plan.md)
+- [ADR-012: Use Open-Meteo as a best-effort forecast](adr/ADR-012-best-effort-open-meteo-forecast.md)

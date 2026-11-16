@@ -12,7 +12,7 @@ The migration has two goals: preserve the existing charging behavior in Home Ass
 
 Step 2's repository implementation follows the user-approved structure: static installation mappings/defaults, site and vehicle selectors, amperage helpers, and YAML-only PV values are centralized; per-session SoC helpers and other runtime entities live with the charging entities; vehicle profiles store explicit AC ceilings by site supply and Easee charger mode; and the tariff adapter owns its direct source IDs, schedules, and response script. Unsupported or unmeasured vehicle/supply/mode combinations are unavailable rather than inferred from phase counts. Home Assistant requires fixed numeric helper bounds and initial values, so amperage helper definitions are co-located with installation current limits. PV values have one YAML source and are exposed as read-only sensors. The planner-facing tariff contract hides provider details. The user accepted a best-effort forecast approach; the adapter requests instantaneous GTI and labels unverified model resolution instead of claiming native 15-minute data. The user also approved a 48-hour tariff source-age limit; the actual source cadence is not assumed and older values fail closed. Step 2 is not marked complete because the actual forecast horizon at `zone.home` and target Home Assistant configuration/runtime validation remain outstanding.
 
-The Open-Meteo instantaneous-GTI request was checked against a public API sample, but that does not verify the home's model coverage or horizon. Best-effort data are explicitly distinguished from verified native-resolution data. Do not mark Step 2 complete or start Step 3 until the remaining Home Assistant validation gates pass.
+The Open-Meteo instantaneous-GTI request was checked against a public API sample. The returned series is used as best effort; confirm the actual horizon at `zone.home`, but do not require proof of native model resolution. Do not mark Step 2 complete or start Step 3 until the remaining Home Assistant validation gates pass.
 
 ## Current repository and deployment status
 
@@ -181,7 +181,7 @@ The plan describes the current design and remaining work; accepted rationale and
 | Peugeot e-Expert | 68 kWh usable; 11 kW maximum | Configured ceilings: 7.0 kW on 3x220 V 1-phase; Automatic is not applicable and 3-phase remains unconfigured on 3x220 V. On 3x400 V + N, ceilings are 7.4 kW in 1-phase and 11 kW in Automatic/3-phase. |
 | ENGIE tariff periods | Existing import/injection price sources and supplied weekday/weekend boundaries | Encoded as three YAML Schedule entities; verify the mapped sensor units and update cadence. |
 | PV system | 9 kWp DC; 8 kW AC inverter; aggregate southwest/20-degree model; no historical data | Supplied and stored as Home Assistant profile helpers. |
-| Open-Meteo | Direct API; instantaneous GTI; 288 15-minute samples requested | Best effort is accepted and labeled; after loading in Home Assistant, record the actual horizon for `zone.home`. Keep the native-resolution flag off unless model coverage is verified. |
+| Open-Meteo | Direct API; instantaneous GTI; 288 15-minute samples requested | Use returned samples as best effort; after loading in Home Assistant, record the actual horizon for `zone.home`. No native-resolution verification flag or status is required. |
 | ENGIE source freshness | Adapter rejects prices older than 48 hours | The user approved this as the maximum source age; the integration's actual reporting cadence is not assumed. |
 | Mode selector label | Existing internal `Default` mode | Decide before Step 4 whether the UI label becomes “Smart” while retaining the internal value, or the internal option is renamed. |
 | Solar-only forecast loss | Solar-only must never import grid energy | No open behavior decision: notify and retain no-grid control; never use a potentially grid-importing schedule fallback. |
@@ -293,7 +293,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - **Verify:** Re-run configuration validation and confirm exactly one controller and a fresh trace using current helper names.
 - **Rollback:** If consistency cannot be proven, leave Step 2 blocked and keep the last validated server configuration.
 
-**State transfer to Step 2:** Carry the user-confirmed package/configuration validation, single-controller confirmation, and fresh trace from 2026-11-15. Vehicle/PV values and ENGIE rate boundaries have since been supplied; actual Open-Meteo resolution and horizon at `zone.home` remain open.
+**State transfer to Step 2:** Carry the user-confirmed package/configuration validation, single-controller confirmation, and fresh trace from 2026-11-15. On 2026-11-16, the user reported no configuration errors or unusual logs, permanent Node-RED decommissioning, and PV sensors showing 9 kWp/8 kW. Vehicle/PV values and ENGIE rate boundaries are supplied; the forecast sensors, selected-vehicle AC ceiling entity, and actual returned horizon at `zone.home` still need verification after reload.
 
 ### Step 2 — Add session helpers and normalize provider inputs
 
@@ -312,31 +312,31 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - Vehicle capacities and supported supply/mode AC ceilings, tariff bands, and PV values have been supplied.
 
 **Outputs**
-- Centralized installation inputs plus session helpers and a Lovelace form with validation, confirmation, and automatic reconfirmation after edits.
+- Centralized installation inputs plus session helpers and a Lovelace form with validation and automatic disarming after edits.
 - Three YAML-defined tariff schedules and one response script with normalized intervals, source/unit/age metadata, and explicit failures.
-- A direct Open-Meteo REST adapter and normalized instantaneous-irradiance intervals, labeled best effort until location-specific native resolution is verified.
+- A direct Open-Meteo REST adapter and normalized instantaneous-irradiance intervals used as best effort without a manual native-resolution verification step.
 
 **Pre-flight validation gate — authorization and input readiness**
 - Deployment preflight and explicit authorization are user-confirmed; vehicle, tariff-band, and PV inputs are supplied and encoded.
-- Keep any adapter inactive when its required source is missing or stale. Best-effort Open-Meteo data may be exposed with an explicit unverified-resolution status, as accepted by the user; keep the native-verification helper off until model coverage is proven.
+- Keep any adapter inactive when its required source is missing or stale. Use valid returned Open-Meteo data as best effort; malformed, stale, incorrectly unitized, or non-15-minute payloads remain unavailable, without a separate native-resolution verification step.
 - **On failure:** Do not start Step 2, or keep the affected adapter inactive. Record the missing input/evidence; do not invent values or silently use a placeholder.
 
 **Exit criteria**
 - [x] Usable capacities and explicit AC ceilings are recorded for the supported vehicle/supply/mode combinations; unmeasured combinations fail unavailable rather than being estimated.
 - [x] Supplied ENGIE weekday/weekend boundaries and 9 kWp PV capacity are encoded; the 8 kW inverter cap is recorded.
-- [x] Open-Meteo requests instantaneous GTI; unverified model resolution is exposed as best effort, as accepted by the user.
-- [ ] Load the adapter in Home Assistant and record the actual forecast horizon at `zone.home`; do not mark model-native resolution as verified without evidence.
+- [x] Open-Meteo requests instantaneous GTI and uses valid returned data as best effort without claiming native source resolution or requiring a verification flag.
+- [ ] Load the adapter in Home Assistant, confirm the raw and normalized forecast sensors update, and record the actual horizon at `zone.home`.
 - [x] Planner inputs expose units, sources, timestamps/availability, and explicit failure states; the tariff adapter's 48-hour source-age limit is surfaced.
 - [x] No unverified forecast or missing price is silently replaced with a usable value.
 - [x] The user approved the explicit 48-hour maximum source age; older or invalid price sources fail unavailable.
 - [ ] Load the package in Home Assistant and pass configuration validation; verify the new entities, schedules, and scripts are created.
 
-**Repository-level checks completed:** all seven Home Assistant packages and the Lovelace card parse as YAML without duplicate keys; 145 Jinja templates compile with Home Assistant-specific filters stubbed; all 672 weekly quarter-hour starts map to exactly one tariff band; a synthetic tariff request returns correctly banded and unit-normalized intervals, while a source older than 48 hours fails closed; explicit profile lookups return 7.0 kW for either vehicle in 3x220 V 1-phase, 7.9 kW for the ID.3 in 3x220 V Automatic, and the configured values for 3x400 V + N, while unsupported combinations are unavailable; YAML PV values of 9 kWp and 8 kW are exposed through read-only sensors and required by session validation; and watched session, site, charger-mode, or profile edits disarm and clear confirmation. A synthetic 288-sample instantaneous-GTI payload was previously verified to normalize into contiguous 900-second intervals spanning 72 hours, and a public API sample returned 288 instant-GTI values in W/m² at 900-second spacing. These checks do not replace Home Assistant configuration/runtime validation or the location-specific forecast-horizon check.
+**Repository-level checks completed:** all seven Home Assistant packages and the Lovelace card parse as YAML without duplicate keys; 145 Jinja templates compile with Home Assistant-specific filters stubbed; all 672 weekly quarter-hour starts map to exactly one tariff band; a synthetic tariff request returns correctly banded and unit-normalized intervals, while a source older than 48 hours fails closed; explicit profile lookups return 7.0 kW for either vehicle in 3x220 V 1-phase, 7.9 kW for the ID.3 in 3x220 V Automatic, and the configured values for 3x400 V + N, while unsupported combinations are unavailable; YAML PV values of 9 kWp and 8 kW are exposed through read-only sensors and required by session validation; and watched session, site, charger-mode, or profile edits disarm an active session. A synthetic 288-sample instantaneous-GTI payload was previously verified to normalize into contiguous 900-second intervals spanning 72 hours, and a public API sample returned 288 instant-GTI values in W/m² at 900-second spacing. These checks do not replace Home Assistant configuration/runtime validation or the location-specific forecast-horizon check.
 
 **Post-phase validation gate**
-- Validate helper/profile definitions, session disarming and confirmation invalidation after edits, tariff interval boundaries/source checks, and solar unit/interval/freshness checks on Home Assistant.
+- Validate helper/profile definitions, session disarming after edits, tariff interval boundaries/source checks, and solar unit/interval/freshness checks on Home Assistant.
 - Confirm each R3/R4/R7 output is covered by recorded checks and the baseline controller remains independent of the new inputs.
-- Confirm Home Assistant reports the actual horizon at `zone.home`, and that forecast status distinguishes `best_effort_ready` from verified `ready`; a public sample request is not location-specific evidence.
+- Confirm the raw forecast sensor reports its sample count, the normalized sensor reports its horizon and valid intervals, and the actual horizon at `zone.home` is recorded; no manual native-resolution proof is required.
 - **On failure:** Stop before Step 3, record the failed check and evidence, and remediate or mark Step 2 blocked.
 
 **Checkpoint — Step 2 to Step 3**
@@ -345,7 +345,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - **Verify:** Re-run configuration validation and confirm the baseline controller behaves independently of the new inputs; rerun adapter checks after restoring.
 - **Rollback:** Do not enable a planner that consumes missing or unverified inputs.
 
-**State transfer to Step 3:** Carry normalized intervals, verified vehicle/PV/site limits, input freshness/failure rules, and Home Assistant adapter evidence. Do not start Step 3 until all Step 2 exit criteria pass; the location-specific forecast gate and target Home Assistant configuration/runtime validation are still open.
+**State transfer to Step 3:** Carry normalized intervals, verified vehicle/PV/site limits, input freshness/failure rules, and Home Assistant adapter evidence. Do not start Step 3 until all Step 2 exit criteria pass; forecast availability/horizon and target Home Assistant configuration/runtime validation are still open.
 
 ### Step 3 — Validate the rolling planner offline
 
@@ -515,7 +515,7 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 | Step 4 — live integration | Step 1 baseline, deployment preflight, and Step 3 | Adds planning while retaining the accepted controller and safe single-writer conditions. |
 | Step 5 — operational verification | Step 4 | Verifies the integrated behavior, portability, and handoff. |
 
-The requirement-to-phase mapping is in [Requirements traceability](#requirements-traceability). Step 2 additionally depends on the confirmed vehicle capacities and AC limits, ENGIE rate boundaries, installed PV capacity, and verified Open-Meteo resolution listed in [Inputs and decisions to close](#inputs-and-decisions-to-close).
+The requirement-to-phase mapping is in [Requirements traceability](#requirements-traceability). Step 2 additionally depends on the confirmed vehicle capacities and AC limits, ENGIE rate boundaries, installed PV capacity, and the best-effort Open-Meteo contract listed in [Inputs and decisions to close](#inputs-and-decisions-to-close).
 
 ### Rollback strategy
 
@@ -547,7 +547,7 @@ The requirement-to-phase mapping is in [Requirements traceability](#requirements
 - Smart uses grid fallback when needed; Solar-only does not.
 - Battery-neutral P1/home-battery control remains intact.
 - ENGIE time bands map correctly; missing/stale provider data triggers notification and scheduled fallback in Smart mode.
-- Open-Meteo provides verified 15-minute radiation data; unavailable, stale, or lower-resolution data triggers notification and scheduled fallback in Smart mode.
+- Use valid best-effort Open-Meteo irradiance intervals for planning; missing, stale, malformed, or non-15-minute data trigger the defined unavailable-data fallback. Do not require manual proof of native source resolution.
 - Solar-only remains no-grid if forecast data is unavailable; notify and retain the live no-grid controller.
 - Vehicle, charger, site, EV-minimum, and safety-reserve limits are enforced.
 - Notification links open the session form and invalid inputs cannot start a plan.

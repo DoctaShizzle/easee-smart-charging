@@ -23,22 +23,11 @@ input_boolean:
   easee_charging_settings_initialized:
     name: Easee Charging Settings Initialized
     icon: mdi:check-circle-outline
-  # Requires the user to confirm the visible session values before pressing Start.
-  easee_session_inputs_confirmed:
-    name: Easee Session Inputs Confirmed
-    initial: false
-    icon: mdi:check-circle-outline
   # Tracks the explicitly started session without connecting it to the live controller.
   easee_smart_session_active:
     name: Easee Smart Session Active
     initial: false
     icon: mdi:car-clock
-  # Records whether native 15-minute coverage is verified; otherwise forecast data are marked best effort.
-  easee_open_meteo_native_15m_verified:
-    name: Easee Open-Meteo Native 15-minute Data Verified
-    initial: false
-    icon: mdi:check-circle-outline
-
 input_select:
   # Keep these option strings in sync with mode comparisons in the automation packages and Lovelace card.
   easee_charging_mode:
