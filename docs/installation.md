@@ -94,6 +94,7 @@ The three static tariff schedule entities are:
 | `schedule.easee_tariff_super_off_peak` | 01:00-07:00 | 01:00-07:00, 11:00-17:00 |
 
 These tariff bands are fixed YAML policy and are separate from the editable weekly charging schedule.
+The read-only `sensor.easee_current_tariff` reports the active band and is unavailable unless exactly one tariff schedule is active.
 
 ## 4. Configure ENGIE and Open-Meteo sources
 

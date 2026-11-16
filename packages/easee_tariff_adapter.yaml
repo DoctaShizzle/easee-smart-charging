@@ -114,6 +114,30 @@ schedule:
       - from: "11:00:00"
         to: "17:00:00"
 
+template:
+  - sensor:
+      # Reports the unique active rate band from the YAML tariff schedules.
+      - name: Easee Current Tariff
+        unique_id: easee_current_tariff
+        availability: >-
+          {% set peak = states('schedule.easee_tariff_peak') %}
+          {% set off_peak = states('schedule.easee_tariff_off_peak') %}
+          {% set super_off_peak = states('schedule.easee_tariff_super_off_peak') %}
+          {{ peak in ['on', 'off'] and
+             off_peak in ['on', 'off'] and
+             super_off_peak in ['on', 'off'] and
+             ([peak, off_peak, super_off_peak] | select('equalto', 'on') | list | count) == 1 }}
+        state: >-
+          {% if is_state('schedule.easee_tariff_peak', 'on') %}
+            Peak
+          {% elif is_state('schedule.easee_tariff_off_peak', 'on') %}
+            Off-peak
+          {% elif is_state('schedule.easee_tariff_super_off_peak', 'on') %}
+            Super off-peak
+          {% else %}
+            {{ none }}
+          {% endif %}
+
 script:
   # Returns provider-neutral tariff intervals using the YAML schedules and directly configured price sources.
   easee_get_normalized_tariff_intervals:
@@ -145,7 +169,7 @@ script:
             - schedule.easee_tariff_super_off_peak
         response_variable: tariff_schedule_data
       - variables:
-          tariff_source_json: >-
+          tariff_source_data: >-
             {% set definitions = [
               {
                 'band': 'peak',
@@ -204,11 +228,9 @@ script:
               {% endfor %}
               {% set ns.prices = ns.prices | combine({definition['band']: band_prices.values}) %}
             {% endfor %}
-            {{ {'prices': ns.prices, 'errors': ns.errors} | to_json }}
+            {{ {'prices': ns.prices, 'errors': ns.errors} }}
       - variables:
-          tariff_source_data: "{{ tariff_source_json | from_json }}"
-      - variables:
-          normalized_tariff_json: >-
+          normalized_tariff_result: >-
             {% set ns = namespace(intervals=[], errors=tariff_source_data.get('errors', []), schedule_error='') %}
             {% set start_ts = requested_start_ts | int %}
             {% set end_ts = requested_end_ts | int %}
@@ -277,8 +299,6 @@ script:
               'source_metadata': tariff_source_data.get('prices', {}),
               'intervals': ns.intervals if ns.errors | length == 0 else [],
               'errors': ns.errors
-            } | to_json }}
-      - variables:
-          normalized_tariff_result: "{{ normalized_tariff_json | from_json }}"
+            } }}
       - stop: Return normalized provider-neutral tariff intervals
         response_variable: normalized_tariff_result

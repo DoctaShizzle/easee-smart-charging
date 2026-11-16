@@ -41,7 +41,8 @@ The Smart Charging Session form collects a vehicle, starting SoC, target SoC, an
 
 - Start rejects incomplete or invalid values, or a disconnected charger, with a persistent notification and does not arm a session.
 - A valid Start sets the session-active flag and returns the charging mode to Default. The inputs are recorded only; they do not yet drive a target-based plan.
-- Stop clears the session flag and returns the mode to Default.
+- The read-only `binary_sensor.easee_smart_session_active` reports whether a session is active.
+- Stop clears the session flag, resets start SoC to 0%, target SoC to 100%, and departure to the current local date/time, then returns the mode to Default. The departure is no longer in the future, so a new future departure must be entered before the next Start.
 - The edit-invalidation automation disarms an active session when a watched input changes. Stop and start again after changing session values, site supply, charger mode, or the selected profile.
 - A stable disconnect also clears the session flags.
 

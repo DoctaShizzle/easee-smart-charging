@@ -115,6 +115,8 @@ cards:
         title: Smart Charging Session
         show_header_toggle: false
         entities:
+          - entity: binary_sensor.easee_smart_session_active
+            name: Smart session active
           - entity: input_select.easee_session_vehicle
           - entity: sensor.easee_selected_vehicle_maximum_ac_power
             name: Configured vehicle AC ceiling
@@ -152,6 +154,8 @@ cards:
         entities:
           - entity: schedule.easee_charging_schedule
             name: Charging Schedule
+          - entity: sensor.easee_current_tariff
+            name: Current Tariff
           - entity: input_number.easee_inside_schedule_min_a
             name: Inside Schedule Minimum
           - entity: input_number.easee_outside_schedule_min_a

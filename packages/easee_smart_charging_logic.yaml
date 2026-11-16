@@ -233,13 +233,28 @@ script:
                 and static PV inputs are valid.
                 No session was armed.
 
-  # Ends the manual session and returns mode selection to the accepted Default behavior.
+  # Ends the session, resets its inputs, and returns mode selection to Default.
   easee_stop_smart_session:
     alias: Easee Stop Smart Session
     sequence:
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.easee_smart_session_active
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.easee_session_start_soc_percent
+        data:
+          value: 0
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.easee_session_target_soc_percent
+        data:
+          value: 100
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.easee_session_departure
+        data:
+          datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
       - action: script.easee_mode_default
 
 automation:

@@ -14,6 +14,7 @@ input_number:
     name: Easee Session Target SoC
     min: 0
     max: 100
+    initial: 100
     step: 1
     unit_of_measurement: "%"
     mode: box
@@ -46,6 +47,15 @@ input_datetime:
     has_time: true
 
 template:
+  - binary_sensor:
+      # Exposes the internal session flag as a read-only status entity.
+      - name: Easee Smart Session Active
+        unique_id: easee_smart_session_active_status
+        availability: >
+          {{ states('input_boolean.easee_smart_session_active') in ['on', 'off'] }}
+        state: "{{ is_state('input_boolean.easee_smart_session_active', 'on') }}"
+        icon: mdi:car-clock
+
   - sensor:
       # Mirrors the mapped charger status through a stable internal entity.
       - name: Easee Control Charger Status
