@@ -1,6 +1,6 @@
 # Easee Smart-Charging Design and Migration Plan
 
-- **Status:** In progress — Step 1 accepted; deployment preflight passed per user confirmation; Step 2 implementation complete, validation pending
+- **Status:** In progress — Step 1 accepted; deployment preflight passed per user confirmation; Steps 2 and 3 complete; Step 4 not started
 - **Version:** 1.1
 - **Last updated:** 2026-11-16
 - **Author:** Repository maintainers
@@ -10,9 +10,9 @@
 
 The migration has two goals: preserve the existing charging behavior in Home Assistant, then add tariff- and forecast-aware scheduling without weakening the P1 and aggregate home-battery live-control loop. The Home Assistant implementation of Step 1 was accepted, and the repository is organized into feature-specific packages. The user confirmed that deployment preflight passed and authorized Step 2 on 2026-11-15; the Home Assistant trace and configuration-check evidence remain on the server.
 
-Step 2's repository implementation follows the user-approved structure: static installation mappings/defaults, site and vehicle selectors, amperage helpers, and YAML-only PV values are centralized; per-session SoC helpers and other runtime entities live with the charging entities; vehicle profiles store explicit AC ceilings by site supply and Easee charger mode; and the tariff adapter owns its direct source IDs, schedules, and response script. Unsupported or unmeasured vehicle/supply/mode combinations are unavailable rather than inferred from phase counts. Home Assistant requires fixed numeric helper bounds and initial values, so amperage helper definitions are co-located with installation current limits. PV values have one YAML source and are exposed as read-only sensors. The planner-facing tariff contract hides provider details. The user accepted a best-effort forecast approach; the adapter requests instantaneous GTI and labels unverified model resolution instead of claiming native 15-minute data. The user also approved a 48-hour tariff source-age limit; the actual source cadence is not assumed and older values fail closed. Step 2 is not marked complete because the actual forecast horizon at `zone.home` and target Home Assistant configuration/runtime validation remain outstanding.
+Step 2's repository implementation follows the user-approved structure: static installation mappings/defaults, site and vehicle selectors, amperage helpers, and YAML-only PV values are centralized; per-session SoC helpers and other runtime entities live with the charging entities; vehicle profiles store explicit AC ceilings by site supply and Easee charger mode; and the tariff adapter owns its direct source IDs, schedules, and response script. Unsupported or unmeasured vehicle/supply/mode combinations are unavailable rather than inferred from phase counts. Home Assistant requires fixed numeric helper bounds and initial values, so amperage helper definitions are co-located with installation current limits. PV values have one YAML source and are exposed as read-only sensors. The planner-facing tariff contract hides provider details. The user accepted a best-effort forecast approach; the adapter requests instantaneous GTI and labels unverified model resolution instead of claiming native 15-minute data. The user also approved a 48-hour tariff source-age limit; the actual source cadence is not assumed and older values fail closed. User-provided Home Assistant results confirm the 288-sample raw forecast and 72-hour normalized horizon using `zone.home`, a successful tariff boundary response, and the complete session reset/edit-disarm behavior. Step 2 is complete; the separate phone-notification flow remains for operational validation in Step 5.
 
-The Open-Meteo instantaneous-GTI request was checked against a public API sample. The returned series is used as best effort; confirm the actual horizon at `zone.home`, but do not require proof of native model resolution. Do not mark Step 2 complete or start Step 3 until the remaining Home Assistant validation gates pass.
+The Open-Meteo instantaneous-GTI request was checked against a public API sample; user-provided Home Assistant output records 288 returned samples and a 72-hour horizon at `zone.home`. Use the returned series as best effort and do not require proof of native model resolution. Step 2 validation is complete. Step 3 now provides a tested offline YAML/Jinja energy planner; Step 4 integration remains gated.
 
 ## Current repository and deployment status
 
@@ -293,11 +293,11 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - **Verify:** Re-run configuration validation and confirm exactly one controller and a fresh trace using current helper names.
 - **Rollback:** If consistency cannot be proven, leave Step 2 blocked and keep the last validated server configuration.
 
-**State transfer to Step 2:** Carry the user-confirmed package/configuration validation, single-controller confirmation, and fresh trace from 2026-11-15. On 2026-11-16, the user reported no configuration errors or unusual logs, permanent Node-RED decommissioning, and PV sensors showing 9 kWp/8 kW. Vehicle/PV values and ENGIE rate boundaries are supplied; the forecast sensors, selected-vehicle AC ceiling entity, and actual returned horizon at `zone.home` still need verification after reload.
+**State transfer to Step 2:** Carry the user-confirmed package/configuration validation, single-controller confirmation, and fresh trace from 2026-11-15. On 2026-11-16, the user reported no configuration errors or unusual logs, permanent Node-RED decommissioning, and PV sensors showing 9 kWp/8 kW. Vehicle/PV values and ENGIE rate boundaries are supplied; subsequent Home Assistant output confirms the selected-vehicle ceiling entity, forecast sensors and 72-hour horizon, and tariff response script.
 
 ### Step 2 — Add session helpers and normalize provider inputs
 
-**Status:** Implementation complete; completion gate blocked on external and Home Assistant validation; **Chunk:** C3
+**Status:** Complete; Home Assistant forecast, tariff, and session lifecycle checks passed; **Chunk:** C3
 **Phase boundary:** Start from the user-confirmed passing deployment preflight, explicit Step 2 authorization, and supplied profile/tariff inputs. End only when the session helpers and normalized adapters are validated; no planner may consume unverified data.
 **Requirements:** R3, R4, R7, R8.
 
@@ -325,20 +325,21 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 - [x] Usable capacities and explicit AC ceilings are recorded for the supported vehicle/supply/mode combinations; unmeasured combinations fail unavailable rather than being estimated.
 - [x] Supplied ENGIE weekday/weekend boundaries and 9 kWp PV capacity are encoded; the 8 kW inverter cap is recorded.
 - [x] Open-Meteo requests instantaneous GTI and uses valid returned data as best effort without claiming native source resolution or requiring a verification flag.
-- [ ] Load the adapter in Home Assistant, confirm the raw and normalized forecast sensors update, and record the actual horizon at `zone.home`.
+- [x] Load the adapter in Home Assistant, confirm the raw and normalized forecast sensors update, and record the actual horizon at `zone.home` (288 samples; 72 hours).
 - [x] Planner inputs expose units, sources, timestamps/availability, and explicit failure states; the tariff adapter's 48-hour source-age limit is surfaced.
 - [x] No unverified forecast or missing price is silently replaced with a usable value.
 - [x] The user approved the explicit 48-hour maximum source age; older or invalid price sources fail unavailable.
-- [ ] Load the package in Home Assistant and pass configuration validation; verify the new entities, schedules, and scripts are created.
+- [x] Load the package in Home Assistant and pass configuration validation; verify the new entities, schedules, and scripts are created.
 
 **Repository-level checks completed:** all seven Home Assistant packages and the Lovelace card parse as YAML without duplicate keys; 145 Jinja templates compile with Home Assistant-specific filters stubbed; all 672 weekly quarter-hour starts map to exactly one tariff band; a synthetic tariff request returns correctly banded and unit-normalized intervals, while a source older than 48 hours fails closed; explicit profile lookups return 7.0 kW for either vehicle in 3x220 V 1-phase, 7.9 kW for the ID.3 in 3x220 V Automatic, and the configured values for 3x400 V + N, while unsupported combinations are unavailable; YAML PV values of 9 kWp and 8 kW are exposed through read-only sensors and required by session validation; and watched session, site, charger-mode, or profile edits disarm an active session. A synthetic 288-sample instantaneous-GTI payload was previously verified to normalize into contiguous 900-second intervals spanning 72 hours, and a public API sample returned 288 instant-GTI values in W/m² at 900-second spacing. These checks do not replace Home Assistant configuration/runtime validation or the location-specific forecast-horizon check.
 
-A focused local Jinja/native-result simulation of the user's 06:45–07:15 tariff request returns `ready` with `super_off_peak` followed by `peak` across 07:00. This does not replace rerunning the script in Home Assistant after reloading the package.
+User-provided Home Assistant runtime evidence: the raw forecast reports 288 samples; the normalized forecast reports 72.0 hours from 2026-11-16T09:45:00Z to 2026-11-19T09:45:00Z with 15-minute W/m² intervals; and the tariff script returned `ready`, `available: true`, `errors: []`, fresh 29-second sources, and `super_off_peak` followed by `peak` across 07:00. The user confirms the active boolean follows Arm/Stop, Stop resets start SoC to 0%, target SoC to 100%, and departure to the current time, and changing start SoC while active disarms the session. A focused local Jinja/native-result simulation matches the tariff boundary response. No phone push was reported during these session tests; the session-state actions do not send phone notifications, and the separate on-connect notification remains for Step 5 operational validation.
 
 **Post-phase validation gate**
-- Validate helper/profile definitions, session disarming after edits, tariff interval boundaries/source checks, and solar unit/interval/freshness checks on Home Assistant.
-- Confirm each R3/R4/R7 output is covered by recorded checks and the baseline controller remains independent of the new inputs.
-- Confirm the raw forecast sensor reports its sample count, the normalized sensor reports its horizon and valid intervals, and the actual horizon at `zone.home` is recorded; no manual native-resolution proof is required.
+- **Passed per user-provided Home Assistant results:** tariff interval boundaries/source freshness, forecast intervals/units/horizon, Arm/Stop active-state behavior, Stop resets, and edit-to-disarm behavior.
+- **Passed per repository/runtime checks:** R3/R4/R7 outputs are covered, and the baseline controller remains independent of the new inputs.
+- **Passed:** the raw forecast sample count, normalized interval horizon/validity, and actual horizon at `zone.home` are recorded; no manual native-resolution proof is required.
+- The phone notification flow was not part of these session checks; the separate on-connect notification remains in Step 5 operational validation.
 - **On failure:** Stop before Step 3, record the failed check and evidence, and remediate or mark Step 2 blocked.
 
 **Checkpoint — Step 2 to Step 3**
@@ -347,19 +348,19 @@ A focused local Jinja/native-result simulation of the user's 06:45–07:15 tarif
 - **Verify:** Re-run configuration validation and confirm the baseline controller behaves independently of the new inputs; rerun adapter checks after restoring.
 - **Rollback:** Do not enable a planner that consumes missing or unverified inputs.
 
-**State transfer to Step 3:** Carry normalized intervals, verified vehicle/PV/site limits, input freshness/failure rules, and Home Assistant adapter evidence. Do not start Step 3 until all Step 2 exit criteria pass; forecast availability/horizon and target Home Assistant configuration/runtime validation are still open.
+**State transfer to Step 3:** Carry normalized intervals, verified vehicle/PV/site limits, input freshness/failure rules, and Home Assistant adapter/session evidence. Step 2 is complete; the offline planner and its tests are recorded below.
 
 ### Step 3 — Validate the rolling planner offline
 
-**Status:** Not started; **Chunk:** C4
+**Status:** Complete; deterministic offline tests passed; **Chunk:** C4
 **Phase boundary:** Start from validated Step 2 contracts and source data. End when the planner passes deterministic offline tests and its interface is accepted, without any planner-to-Easee write path.
 **Requirements:** R5, R7, R8.
 
 **Objectives**
 - Build a 15-minute horizon from now through the requested departure.
-- Estimate remaining energy using the selected car, start/target SoC, delivered energy, and reserve/efficiency margin.
-- Rank feasible intervals by ENGIE price and forecast solar while respecting schedule and charging limits.
-- Re-plan when a slot completes or session, tariff, forecast, or delivered-energy inputs materially change.
+- Estimate remaining energy using the selected car, start/target SoC, measured delivered energy, EV target-energy margin, and AC-to-battery efficiency.
+- Rank intervals by the import/injection price trade-off and forecast solar, subject to the selected vehicle AC ceiling and departure.
+- Recompute from measured delivered energy whenever the offline script is invoked; automatic replan triggers remain part of Step 4 integration.
 
 **Prerequisites**
 - Step 2 input contracts and critical source data are validated.
@@ -374,15 +375,17 @@ A focused local Jinja/native-result simulation of the user's 06:45–07:15 tarif
 - **On failure:** Stop before implementing or running the planner, record the missing prerequisite/evidence, and remediate or mark Step 3 blocked.
 
 **Exit criteria**
-- [ ] Tests cover targets already met, feasible and infeasible targets, deadline reserve, local-time/DST boundaries, price ranking, solar preference, and stale/invalid inputs.
-- [ ] Simulations use measured delivered energy rather than assuming planned current was achieved.
-- [ ] No user-facing plan, cost, or solar-use report is added.
-- [ ] Planner output has not been connected to any Easee write.
+- [x] Tests cover targets already met, feasible and infeasible targets, EV target-energy margin feasibility by departure, local-time/DST boundaries, price ranking, solar preference from injection rates, and stale/invalid inputs.
+- [x] Simulations use measured delivered AC energy rather than assuming planned energy was achieved.
+- [x] No user-facing plan, cost, or solar-use report is added.
+- [x] Planner output has not been connected to any Easee write.
 
-**Post-phase validation gate**
-- Run and record deterministic planner tests for all exit-criterion cases.
-- Inspect the call path/configuration to confirm planner output cannot write to Easee during this phase.
-- Confirm the implementation-language decision and scope exclusions are documented.
+**Repository-level checks completed:** `python -m unittest discover -s tests -v` passes 10 deterministic cases. The tests exercise target-met, measured-energy replanning, feasible/infeasible envelopes, reserve feasibility by departure, the Brussels DST fallback, import-price ranking, the injection-price opportunity-cost formula, stale/invalid input rejection, and the absence of an Easee write/call path. PyYAML parsing also passes for all eight Home Assistant package YAML files. The planner remains YAML/Jinja; Python is used only for its local tests.
+
+**Post-phase validation gate — passed**
+- Deterministic planner tests pass for every exit-criterion case.
+- The planner script contains no service/action call and no other Home Assistant package calls it.
+- The YAML/Jinja implementation choice, installation assumptions, input/output contract, and scope exclusions are documented in [ADR-015](./adr/ADR-015-offline-yaml-energy-planner.md) and [Algorithm and data flow](./algorithm.md).
 - **On failure:** Stop before Step 4, record the failing test/check and evidence, and remediate or mark Step 3 blocked.
 
 **Checkpoint — Step 3 to Step 4**
@@ -391,7 +394,7 @@ A focused local Jinja/native-result simulation of the user's 06:45–07:15 tarif
 - **Verify:** Rerun planner tests and confirm no planner-to-Easee write path exists.
 - **Rollback:** Discard unaccepted planner output and retain the accepted Step 1 charging behavior.
 
-**State transfer to Step 4:** Carry the accepted planner interface, implementation, normalized test cases, deterministic test evidence, and remaining limitations. Keep the planner disconnected until Step 4 passes its live-controller pre-flight gate.
+**State transfer to Step 4:** Carry `script.easee_plan_charging_energy`, its validated input/output contract, 90% EV AC-to-battery efficiency and 1.0 kWh EV target-energy margin installation defaults, normalized test cases, and deterministic test evidence. Keep it disconnected until Step 4 passes its live-controller pre-flight gate.
 
 ### Step 4 — Integrate the planner with the live controller and modes
 

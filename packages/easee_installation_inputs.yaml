@@ -159,6 +159,10 @@ template:
           solar_only_max_a: "{{ states('sensor.easee_site_maximum_charger_current') }}"
           site_pv_capacity_kwp: "{{ 9 }}"
           site_pv_inverter_limit_kw: "{{ 8 }}"
+          # Estimates the share of charger-delivered AC energy stored in the EV battery (90% means 1 kWh delivered adds about 0.9 kWh to the car), not home-battery DC/AC efficiency.
+          planner_ev_ac_to_battery_efficiency_percent: "{{ 90 }}"
+          # Adds this many stored kWh above the requested EV target (unless already met), capped at 100% SoC; this is not a home-battery reserve.
+          planner_ev_target_energy_margin_kwh: "{{ 1 }}"
           vehicle_profiles: >-
             {{ {
               'VW ID.3': {
@@ -210,3 +214,23 @@ template:
           {% set value = state_attr('sensor.easee_installation_defaults', 'site_pv_inverter_limit_kw') %}
           {{ is_number(value) and (value | float) > 0 }}
         state: "{{ state_attr('sensor.easee_installation_defaults', 'site_pv_inverter_limit_kw') | float(0) }}"
+
+      # Exposes the estimated share of charger-delivered AC energy stored in the EV traction battery, excluding home-battery conversion losses.
+      - name: Easee Planner EV AC-to-Battery Efficiency
+        default_entity_id: sensor.easee_planner_charging_efficiency
+        unique_id: easee_planner_charging_efficiency
+        unit_of_measurement: "%"
+        availability: >
+          {% set value = state_attr('sensor.easee_installation_defaults', 'planner_ev_ac_to_battery_efficiency_percent') %}
+          {{ is_number(value) and (value | float) > 0 and (value | float) <= 100 }}
+        state: "{{ state_attr('sensor.easee_installation_defaults', 'planner_ev_ac_to_battery_efficiency_percent') | float(0) }}"
+
+      # Exposes extra target energy stored in the EV battery, not energy reserved in the home's batteries.
+      - name: Easee Planner EV Target Energy Margin
+        default_entity_id: sensor.easee_planner_energy_reserve
+        unique_id: easee_planner_energy_reserve
+        unit_of_measurement: kWh
+        availability: >
+          {% set value = state_attr('sensor.easee_installation_defaults', 'planner_ev_target_energy_margin_kwh') %}
+          {{ is_number(value) and (value | float) >= 0 }}
+        state: "{{ state_attr('sensor.easee_installation_defaults', 'planner_ev_target_energy_margin_kwh') | float(0) }}"

@@ -131,6 +131,7 @@ template:
         attributes:
           interval_minutes: 15
           irradiance_unit: W/m²
+          source_max_age_seconds: 1800
           source: Open-Meteo minutely_15.global_tilted_irradiance_instant
           timezone: Europe/Brussels
           source_updated_at_utc: >

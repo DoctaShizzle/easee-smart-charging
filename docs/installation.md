@@ -48,12 +48,18 @@ The listed helpers and entity mappings are already defined by the packages; do n
 
 The installation package currently defines a 32 A maximum charger current, a 6 A minimum EV start current, and the site's electrical system as static template-sensor values. Change these values in YAML if the installation differs.
 
-PV capacity and inverter limit are YAML-only values in the attributes of `sensor.easee_installation_defaults`:
+PV capacity, inverter limit, and planner assumptions are YAML-only values in the attributes of `sensor.easee_installation_defaults`:
 
 | Attribute | Current value | Exposed read-only sensor |
 |---|---:|---|
 | `site_pv_capacity_kwp` | 9 kWp | `sensor.easee_site_pv_capacity` |
 | `site_pv_inverter_limit_kw` | 8 kW | `sensor.easee_site_pv_inverter_limit` |
+| `planner_ev_ac_to_battery_efficiency_percent` | 90% initial estimate | `sensor.easee_planner_charging_efficiency` |
+| `planner_ev_target_energy_margin_kwh` | 1 kWh initial estimate | `sensor.easee_planner_energy_reserve` |
+
+The efficiency estimates how much of the AC energy delivered to the car is stored in the EV traction battery after onboard-charger and vehicle charging losses; it is not home-battery DC/AC conversion efficiency. At 90%, each 1 kWh measured at the charger contributes an estimated 0.9 kWh to the car battery.
+
+The 1 kWh margin is extra energy stored in the EV battery above the requested target SoC, not a reserve for the home's batteries. It makes the planner aim up to 1 kWh beyond the requested battery-energy increase, but the goal is capped at 100% SoC. Both settings are installer-tunable estimates.
 
 The same defaults sensor contains the vehicle profile table. Each profile stores `usable_capacity_kwh` and `max_ac_power_kw_by_supply_and_charger_mode`; no phase-based ceiling is calculated. The current supported ceilings are:
 
@@ -147,5 +153,6 @@ If a required live-control input is invalid, the controller reports it and skips
 | `packages/easee_mode_controls_automations.yaml` | Shelly controls, mode LEDs, and Companion App mode-choice notifications. |
 | `packages/easee_tariff_adapter.yaml` | YAML tariff schedules, direct ENGIE source IDs, and normalized tariff response script. |
 | `packages/easee_smart_charging_logic.yaml` | Vehicle AC ceiling, session lifecycle, PV validation, and Open-Meteo forecast logic. |
+| `packages/easee_charging_planner.yaml` | 15-minute target-session energy planner. |
 | `automations.yaml` | Standard list include for unrelated or standalone automations; keep the existing server include. |
 | `ui.yaml` | Manual Lovelace card. |

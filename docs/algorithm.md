@@ -1,6 +1,6 @@
 # Algorithm and Data Flow
 
-This document describes the current live feedback controller and the input adapters. The target-based 15-minute planner is not implemented or connected to the controller; session targets, tariffs, and forecasts do not currently determine charger limits.
+This document describes the live feedback controller, input adapters, and target planner.
 
 For user-visible behavior, see [Supported behavior](supported-behavior.md). For setup, see the [installation guide](installation.md).
 
@@ -76,11 +76,40 @@ The weekly charging schedule is not one of these tariff bands. The tariff adapte
 
 The REST sensor refreshes every 15 minutes with a 20-second request timeout. Its state is the number of returned samples (the current request asks for 288, shown as `samples`). The normalized sensor state is the returned coverage horizon in hours (for example, 72 hours); its `intervals` attribute contains timestamped irradiance values in `W/m²`. The adapter uses valid returned data as best effort without a manual native-resolution verification flag or a separate status sensor. The normalized sensor is unavailable when the payload is missing, malformed, stale, has unsupported units, or lacks 15-minute timestamp spacing; evenly spaced timestamps are not treated as proof of native model resolution.
 
-The adapter currently normalizes irradiance intervals; it does not yet produce a planned charging schedule or connect forecast values to the live current controller.
+The adapter normalizes irradiance intervals for the target planner; it does not connect forecast values to the live current controller.
+
+## Target planner
+
+`script.easee_plan_charging_energy` accepts one `planner_input` mapping and returns a deterministic 15-minute energy envelope. It is stateless: every call recomputes from the supplied measured energy and current inputs.
+
+The request includes:
+
+- `now_utc` and `departure_utc` timestamps.
+- `usable_capacity_kwh`, `start_soc_percent`, and `target_soc_percent` from the selected vehicle/session.
+- `measured_ac_energy_delivered_kwh`, the actual charger-delivered AC energy since the session began; planned energy is never treated as delivered.
+- `maximum_ac_power_kw` for the selected vehicle, supply, and charger mode.
+- `charging_efficiency_percent` and `energy_reserve_kwh` from the static installation inputs. The efficiency models AC energy delivered to the EV versus energy stored in its traction battery, including onboard-charger and vehicle charging losses; it does not describe home-battery inverter losses. The energy reserve is an extra EV battery-side target margin, not reserve capacity in the home's batteries.
+- `pv_capacity_kwp` and `pv_inverter_limit_kw` from the site installation inputs.
+- The normalized `tariff` response and `solar` forecast, including availability, units, timestamps, freshness limits, and contiguous intervals.
+
+The initial installer-tunable assumptions are 90% EV AC-to-battery efficiency and a 1.0 kWh EV target-energy margin. At 90% efficiency, 1 kWh of measured AC delivery contributes an estimated 0.9 kWh to the car battery, so the planner divides the remaining battery-energy goal by 0.90 when calculating required AC energy. The 1.0 kWh margin is added to the battery energy needed to reach the requested SoC, allowing the plan to charge beyond that target by up to 1.0 kWh stored energy; it is capped at the EV battery's remaining capacity, so the plan never exceeds 100% SoC. If the target is already met at session start, the planner returns `target_met` without adding the margin. The margin must fit before departure; no separate time buffer is currently applied.
+
+For each overlapping tariff/solar interval, the planner estimates gross PV power as `min(pv_capacity_kwp × irradiance_w_m2 / 1000, pv_inverter_limit_kw)`, then caps its estimated contribution at the vehicle's AC ceiling. It ranks the interval using the resulting weighted price:
+
+```text
+solar_fraction = min(estimated_pv_kw / maximum_ac_power_kw, 1)
+effective_price = import_price × (1 - solar_fraction) + injection_price × solar_fraction
+```
+
+This makes solar's opportunity cost depend on the normalized injection price instead of a manually selected weight. The forecast represents gross generation, not household surplus; household-load history is unavailable, so the score is only a best-effort opportunity estimate. The live P1 and aggregate home-battery controller remain authoritative for real-time power balance.
+
+An armed target session may use intervals outside the weekly charging schedule, as defined by the migration policy; the planner therefore ranks all covered intervals through departure. No-target weekly schedule behavior remains separate from this planner.
+
+Results use `ready`, `target_met`, `infeasible`, or `unavailable` status. A ready result gives each interval's maximum and allocated AC energy, priority rank, import/injection rates, estimated solar fraction, and effective price. An infeasible result has no usable envelope and reports the unmet battery energy; stale, malformed, missing, or non-contiguous inputs return `unavailable` with explicit errors. The response is an internal script result only; no dashboard plan, cost, or solar-use report is added.
 
 ## Session validation boundary
 
-The Start script validates the selected supported vehicle, PV capacity and inverter values, configured vehicle AC ceiling for the selected supply and charger mode, SoC range/order, future departure, and connected charger status. On success it records an active session and returns the mode to Default. It does not compute required energy by departure or alter the live controller's current target.
+The Start script validates the selected supported vehicle, PV capacity and inverter values, configured vehicle AC ceiling for the selected supply and charger mode, SoC range/order, future departure, and connected charger status. On success it records an active session and returns the mode to Default.
 
 ## Related documentation
 

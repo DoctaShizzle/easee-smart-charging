@@ -7,9 +7,10 @@ Home Assistant YAML configuration for controlling an Easee EV charger with live 
 - A live Home Assistant controller with **Default**, **Boost**, and **Solar only** modes.
 - Optional Shelly button/LED controls and Home Assistant Companion App mode notifications.
 - Manual vehicle and charging-session inputs, plus normalized ENGIE tariff and Open-Meteo forecast adapters.
+- A 15-minute planner for target-session charging energy.
 - Home Assistant packages and a Lovelace card for the setup.
 
-The session form currently validates and records session inputs; it does not schedule charging toward a target. Tariff and forecast data are normalized for future planning but are not connected to the live charging controller.
+The repository includes a target-session form and a planner that evaluates normalized tariff and solar intervals against vehicle and site limits.
 
 ## Documentation
 
@@ -18,6 +19,15 @@ The session form currently validates and records session inputs; it does not sch
 - [Algorithm and data flow](docs/algorithm.md) — live current-control logic, vehicle power limits, and tariff/forecast adapter contracts.
 - [Smart-charging migration plan](docs/smart-charging-migration-plan.md) — phased implementation and validation gates.
 - [Architecture Decision Records](docs/adr/README.md) — rationale for accepted design decisions.
+
+## Local planner tests
+
+The planner runs as Home Assistant YAML/Jinja and has no Python runtime dependency. To run its deterministic local tests with Python 3.10 or later:
+
+```powershell
+python -m pip install -r requirements-test.txt
+python -m unittest discover -s tests -v
+```
 
 ## Safety
 

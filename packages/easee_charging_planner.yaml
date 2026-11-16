@@ -1,0 +1,338 @@
+# Keep the energy planner isolated from all live charger-control paths.
+script:
+  # Allocates a target-session energy envelope without issuing any charger commands.
+  easee_plan_charging_energy:
+    alias: Easee Plan Charging Energy
+    description: >-
+      Ranks normalized 15-minute tariff and solar intervals for an active target
+      session and returns an energy envelope. This script never writes to Easee.
+    mode: single
+    fields:
+      planner_input:
+        name: Planner input
+        description: >-
+          Mapping containing UTC session times, vehicle and site limits, measured
+          delivered AC energy, installer efficiency/reserve values, and normalized
+          tariff and solar responses.
+        required: true
+    sequence:
+      - variables:
+          planner_result: >-
+            {% set result = namespace(
+              errors=[],
+              status='unavailable',
+              available=false,
+              target_battery_energy_kwh=none,
+              remaining_battery_energy_kwh=none,
+              required_ac_energy_kwh=none,
+              max_plannable_ac_energy_kwh=none,
+              unmet_battery_energy_kwh=none,
+              energy_envelope=[]
+            ) %}
+            {% if planner_input is not defined or planner_input is not mapping %}
+              {% set result.errors = ['planner_input must be a mapping'] %}
+            {% else %}
+              {% set request = planner_input %}
+              {% set now_ts = as_timestamp(request.get('now_utc'), 0) | float(0) %}
+              {% set departure_ts = as_timestamp(request.get('departure_utc'), 0) | float(0) %}
+              {% set scalar_fields = [
+                'usable_capacity_kwh',
+                'start_soc_percent',
+                'target_soc_percent',
+                'measured_ac_energy_delivered_kwh',
+                'maximum_ac_power_kw',
+                'charging_efficiency_percent',
+                'energy_reserve_kwh',
+                'pv_capacity_kwp',
+                'pv_inverter_limit_kw'
+              ] %}
+              {% for field in scalar_fields %}
+                {% if field not in request or not is_number(request.get(field)) %}
+                  {% set result.errors = result.errors + [field ~ ' must be numeric'] %}
+                {% endif %}
+              {% endfor %}
+              {% if now_ts <= 0 %}
+                {% set result.errors = result.errors + ['now_utc must be a valid timestamp'] %}
+              {% endif %}
+              {% if departure_ts <= now_ts %}
+                {% set result.errors = result.errors + ['departure_utc must be after now_utc'] %}
+              {% endif %}
+              {% if is_number(request.get('usable_capacity_kwh')) and (request.get('usable_capacity_kwh') | float) <= 0 %}
+                {% set result.errors = result.errors + ['usable_capacity_kwh must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('start_soc_percent')) and
+                    (request.get('start_soc_percent') | float) < 0 or
+                    is_number(request.get('start_soc_percent')) and
+                    (request.get('start_soc_percent') | float) > 100 %}
+                {% set result.errors = result.errors + ['start_soc_percent must be between 0 and 100'] %}
+              {% endif %}
+              {% if is_number(request.get('target_soc_percent')) and
+                    (request.get('target_soc_percent') | float) < 0 or
+                    is_number(request.get('target_soc_percent')) and
+                    (request.get('target_soc_percent') | float) > 100 %}
+                {% set result.errors = result.errors + ['target_soc_percent must be between 0 and 100'] %}
+              {% endif %}
+              {% if is_number(request.get('measured_ac_energy_delivered_kwh')) and (request.get('measured_ac_energy_delivered_kwh') | float) < 0 %}
+                {% set result.errors = result.errors + ['measured_ac_energy_delivered_kwh cannot be negative'] %}
+              {% endif %}
+              {% if is_number(request.get('maximum_ac_power_kw')) and (request.get('maximum_ac_power_kw') | float) <= 0 %}
+                {% set result.errors = result.errors + ['maximum_ac_power_kw must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('charging_efficiency_percent')) and
+                    (request.get('charging_efficiency_percent') | float) <= 0 or
+                    is_number(request.get('charging_efficiency_percent')) and
+                    (request.get('charging_efficiency_percent') | float) > 100 %}
+                {% set result.errors = result.errors + ['charging_efficiency_percent must be greater than zero and at most 100'] %}
+              {% endif %}
+              {% if is_number(request.get('energy_reserve_kwh')) and (request.get('energy_reserve_kwh') | float) < 0 %}
+                {% set result.errors = result.errors + ['energy_reserve_kwh cannot be negative'] %}
+              {% endif %}
+              {% if is_number(request.get('pv_capacity_kwp')) and (request.get('pv_capacity_kwp') | float) <= 0 %}
+                {% set result.errors = result.errors + ['pv_capacity_kwp must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('pv_inverter_limit_kw')) and (request.get('pv_inverter_limit_kw') | float) <= 0 %}
+                {% set result.errors = result.errors + ['pv_inverter_limit_kw must be greater than zero'] %}
+              {% endif %}
+
+              {% set tariff = request.get('tariff') %}
+              {% if tariff is not mapping %}
+                {% set result.errors = result.errors + ['tariff must be a normalized tariff mapping'] %}
+              {% else %}
+                {% if tariff.get('status') != 'ready' or tariff.get('available') is not sameas true %}
+                  {% set result.errors = result.errors + ['tariff response is unavailable'] %}
+                {% endif %}
+                {% if tariff.get('unit') != 'EUR/kWh' or tariff.get('interval_minutes') != 15 %}
+                  {% set result.errors = result.errors + ['tariff response must use EUR/kWh 15-minute intervals'] %}
+                {% endif %}
+                {% set tariff_errors = tariff.get('errors') %}
+                {% if tariff_errors is not sequence or tariff_errors is string %}
+                  {% set result.errors = result.errors + ['tariff errors must be a list'] %}
+                {% else %}
+                  {% for error in tariff_errors %}
+                    {% set result.errors = result.errors + ['tariff: ' ~ error|string] %}
+                  {% endfor %}
+                {% endif %}
+                {% set tariff_max_age = tariff.get('source_max_age_seconds') %}
+                {% set tariff_max_age_valid = is_number(tariff_max_age) and
+                  (tariff_max_age | float) > 0 and (tariff_max_age | float) <= 172800 %}
+                {% if not tariff_max_age_valid %}
+                  {% set result.errors = result.errors + ['tariff source_max_age_seconds must be within the approved 48-hour limit'] %}
+                {% endif %}
+                {% set source_metadata = tariff.get('source_metadata') %}
+                {% if source_metadata is not mapping %}
+                  {% set result.errors = result.errors + ['tariff source_metadata must contain all price sources'] %}
+                {% elif tariff_max_age_valid %}
+                  {% for band in ['peak', 'off_peak', 'super_off_peak'] %}
+                    {% set band_data = source_metadata.get(band) %}
+                    {% if band_data is not mapping %}
+                      {% set result.errors = result.errors + ['tariff source metadata is missing ' ~ band] %}
+                    {% else %}
+                      {% for side in ['import', 'export'] %}
+                        {% set source = band_data.get(side) %}
+                        {% if source is not mapping %}
+                          {% set result.errors = result.errors + ['tariff source metadata is missing ' ~ band ~ ' ' ~ side] %}
+                        {% else %}
+                          {% set source_updated_ts = as_timestamp(source.get('source_updated_at_utc'), 0) | float(0) %}
+                          {% set reported_source_age = source.get('source_age_seconds') %}
+                          {% if not is_number(reported_source_age) or
+                                (reported_source_age | float) < 0 or
+                                (reported_source_age | float) > (tariff_max_age | float) or
+                                source_updated_ts <= 0 or
+                                source_updated_ts > now_ts or
+                                now_ts - source_updated_ts > (tariff_max_age | float) %}
+                            {% set result.errors = result.errors + ['tariff ' ~ band ~ ' ' ~ side ~ ' source is stale or has an invalid timestamp'] %}
+                          {% endif %}
+                        {% endif %}
+                      {% endfor %}
+                    {% endif %}
+                  {% endfor %}
+                {% endif %}
+                {% set tariff_intervals = tariff.get('intervals') %}
+                {% if tariff_intervals is not sequence or tariff_intervals is string or tariff_intervals | length == 0 %}
+                  {% set result.errors = result.errors + ['tariff intervals must be a non-empty list'] %}
+                {% else %}
+                  {% set tariff_timeline = namespace(first=none, previous_end=none) %}
+                  {% for interval in tariff_intervals %}
+                    {% if interval is not mapping %}
+                      {% set result.errors = result.errors + ['each tariff interval must be a mapping'] %}
+                    {% else %}
+                      {% set interval_start_ts = as_timestamp(interval.get('start_utc'), 0) | float(0) %}
+                      {% set interval_end_ts = as_timestamp(interval.get('end_utc'), 0) | float(0) %}
+                      {% if interval_start_ts <= 0 or interval_end_ts <= interval_start_ts or interval_end_ts - interval_start_ts > 900 %}
+                        {% set result.errors = result.errors + ['tariff intervals must have valid durations no longer than 15 minutes'] %}
+                      {% else %}
+                        {% if tariff_timeline.first is none %}
+                          {% set tariff_timeline.first = interval_start_ts %}
+                          {% if interval_start_ts > now_ts or interval_end_ts <= now_ts %}
+                            {% set result.errors = result.errors + ['tariff intervals do not cover now_utc'] %}
+                          {% endif %}
+                        {% elif interval_start_ts != tariff_timeline.previous_end %}
+                          {% set result.errors = result.errors + ['tariff intervals must be contiguous and ordered'] %}
+                        {% endif %}
+                        {% set tariff_timeline.previous_end = interval_end_ts %}
+                      {% endif %}
+                      {% if interval.get('rate_band') not in ['peak', 'off_peak', 'super_off_peak'] %}
+                        {% set result.errors = result.errors + ['tariff interval has an unsupported rate_band'] %}
+                      {% endif %}
+                      {% if not is_number(interval.get('import_price_eur_per_kwh')) or
+                            not is_number(interval.get('export_price_eur_per_kwh')) %}
+                        {% set result.errors = result.errors + ['tariff interval prices must be numeric'] %}
+                      {% endif %}
+                    {% endif %}
+                  {% endfor %}
+                  {% if tariff_timeline.previous_end is none or tariff_timeline.previous_end < departure_ts %}
+                    {% set result.errors = result.errors + ['tariff intervals do not cover departure_utc'] %}
+                  {% endif %}
+                {% endif %}
+              {% endif %}
+
+              {% set solar = request.get('solar') %}
+              {% if solar is not mapping %}
+                {% set result.errors = result.errors + ['solar must be a normalized solar mapping'] %}
+              {% else %}
+                {% if solar.get('available') is not sameas true %}
+                  {% set result.errors = result.errors + ['solar forecast is unavailable'] %}
+                {% endif %}
+                {% if solar.get('irradiance_unit') != 'W/m²' or solar.get('interval_minutes') != 15 %}
+                  {% set result.errors = result.errors + ['solar forecast must use W/m² 15-minute intervals'] %}
+                {% endif %}
+                {% set solar_max_age = solar.get('source_max_age_seconds') %}
+                {% set solar_max_age_valid = is_number(solar_max_age) and
+                  (solar_max_age | float) > 0 and (solar_max_age | float) <= 1800 %}
+                {% if not solar_max_age_valid %}
+                  {% set result.errors = result.errors + ['solar source_max_age_seconds must be within the 30-minute freshness limit'] %}
+                {% else %}
+                  {% set solar_updated_ts = as_timestamp(solar.get('source_updated_at_utc'), 0) | float(0) %}
+                  {% if solar_updated_ts <= 0 or solar_updated_ts > now_ts or now_ts - solar_updated_ts > (solar_max_age | float) %}
+                    {% set result.errors = result.errors + ['solar forecast is stale or has an invalid timestamp'] %}
+                  {% endif %}
+                {% endif %}
+                {% set solar_intervals = solar.get('intervals') %}
+                {% if solar_intervals is not sequence or solar_intervals is string or solar_intervals | length == 0 %}
+                  {% set result.errors = result.errors + ['solar intervals must be a non-empty list'] %}
+                {% else %}
+                  {% set solar_timeline = namespace(first=none, previous_end=none) %}
+                  {% for interval in solar_intervals %}
+                    {% if interval is not mapping %}
+                      {% set result.errors = result.errors + ['each solar interval must be a mapping'] %}
+                    {% else %}
+                      {% set interval_start_ts = as_timestamp(interval.get('start_utc'), 0) | float(0) %}
+                      {% set interval_end_ts = as_timestamp(interval.get('end_utc'), 0) | float(0) %}
+                      {% if interval_start_ts <= 0 or interval_end_ts - interval_start_ts != 900 or interval_start_ts % 900 != 0 %}
+                        {% set result.errors = result.errors + ['solar intervals must be aligned 15-minute UTC intervals'] %}
+                      {% else %}
+                        {% if solar_timeline.first is none %}
+                          {% set solar_timeline.first = interval_start_ts %}
+                        {% elif interval_start_ts != solar_timeline.previous_end %}
+                          {% set result.errors = result.errors + ['solar intervals must be contiguous and ordered'] %}
+                        {% endif %}
+                        {% set solar_timeline.previous_end = interval_end_ts %}
+                      {% endif %}
+                      {% if not is_number(interval.get('global_tilted_irradiance_instant_w_m2')) or
+                            (interval.get('global_tilted_irradiance_instant_w_m2') | float(0)) < 0 %}
+                        {% set result.errors = result.errors + ['solar irradiance values must be numeric and non-negative'] %}
+                      {% endif %}
+                    {% endif %}
+                  {% endfor %}
+                  {% if solar_timeline.first is none or
+                        solar_timeline.first > now_ts or
+                        solar_timeline.previous_end is none or
+                        solar_timeline.previous_end < departure_ts %}
+                    {% set result.errors = result.errors + ['solar intervals do not cover the requested session horizon'] %}
+                  {% endif %}
+                {% endif %}
+              {% endif %}
+
+              {% if result.errors | length == 0 %}
+                {% set capacity_kwh = request.get('usable_capacity_kwh') | float %}
+                {% set start_soc = request.get('start_soc_percent') | float %}
+                {% set target_soc = request.get('target_soc_percent') | float %}
+                {% set delivered_ac_kwh = request.get('measured_ac_energy_delivered_kwh') | float %}
+                {% set maximum_ac_kw = request.get('maximum_ac_power_kw') | float %}
+                {% set efficiency = request.get('charging_efficiency_percent') | float / 100 %}
+                {% set reserve_kwh = request.get('energy_reserve_kwh') | float %}
+                {% set target_already_met = target_soc <= start_soc %}
+                {% set target_delta_kwh = [0, (target_soc - start_soc) * capacity_kwh / 100] | max %}
+                {% set physical_delta_kwh = [0, (100 - start_soc) * capacity_kwh / 100] | max %}
+                {% set goal_battery_kwh = 0 if target_already_met else [target_delta_kwh + reserve_kwh, physical_delta_kwh] | min %}
+                {% set remaining_battery_kwh = [0, goal_battery_kwh - delivered_ac_kwh * efficiency] | max %}
+                {% set required_ac_kwh = remaining_battery_kwh / efficiency %}
+                {% set tariff_intervals = tariff.get('intervals') %}
+                {% set solar_intervals = solar.get('intervals') %}
+                {% set solar_first_start_ts = as_timestamp(solar_intervals[0].get('start_utc'), 0) | int %}
+                {% set candidates = namespace(items=[]) %}
+                {% for interval in tariff_intervals %}
+                  {% set interval_start_ts = as_timestamp(interval.get('start_utc'), 0) | float(0) %}
+                  {% set interval_end_ts = as_timestamp(interval.get('end_utc'), 0) | float(0) %}
+                  {% set candidate_start_ts = [now_ts, interval_start_ts] | max %}
+                  {% set candidate_end_ts = [departure_ts, interval_end_ts] | min %}
+                  {% if candidate_end_ts > candidate_start_ts %}
+                    {% set solar_slot_start_ts = ((candidate_start_ts | int) // 900) * 900 %}
+                    {% set solar_index = ((solar_slot_start_ts - solar_first_start_ts) // 900) | int %}
+                    {% set solar_interval = solar_intervals[solar_index] %}
+                    {% set irradiance = solar_interval.get('global_tilted_irradiance_instant_w_m2') | float %}
+                    {% set estimated_pv_kw = [request.get('pv_capacity_kwp') | float * irradiance / 1000, request.get('pv_inverter_limit_kw') | float] | min %}
+                    {% set solar_fraction = [estimated_pv_kw / maximum_ac_kw, 1] | min %}
+                    {% set import_price = interval.get('import_price_eur_per_kwh') | float %}
+                    {% set export_price = interval.get('export_price_eur_per_kwh') | float %}
+                    {% set effective_price = import_price * (1 - solar_fraction) + export_price * solar_fraction %}
+                    {% set maximum_energy_kwh = maximum_ac_kw * (candidate_end_ts - candidate_start_ts) / 3600 %}
+                    {% set candidates.items = candidates.items + [{
+                      'start_utc': candidate_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                      'end_utc': candidate_end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                      'rate_band': interval.get('rate_band'),
+                      'maximum_energy_kwh': maximum_energy_kwh | round(6),
+                      'allowed_energy_kwh': 0,
+                      'priority_rank': 0,
+                      'import_price_eur_per_kwh': import_price | round(6),
+                      'export_price_eur_per_kwh': export_price | round(6),
+                      'estimated_pv_power_kw': estimated_pv_kw | round(3),
+                      'estimated_solar_fraction': solar_fraction | round(6),
+                      'effective_price_eur_per_kwh': effective_price | round(6)
+                    }] %}
+                  {% endif %}
+                {% endfor %}
+                {% set max_plannable_ac_kwh = candidates.items | sum(attribute='maximum_energy_kwh') %}
+                {% set result.target_battery_energy_kwh = goal_battery_kwh | round(6) %}
+                {% set result.remaining_battery_energy_kwh = remaining_battery_kwh | round(6) %}
+                {% set result.required_ac_energy_kwh = required_ac_kwh | round(6) %}
+                {% set result.max_plannable_ac_energy_kwh = max_plannable_ac_kwh | round(6) %}
+
+                {% if target_already_met or remaining_battery_kwh <= 0.000001 %}
+                  {% set result.status = 'target_met' %}
+                  {% set result.available = true %}
+                  {% set result.unmet_battery_energy_kwh = 0 %}
+                {% elif required_ac_kwh > max_plannable_ac_kwh + 0.000001 %}
+                  {% set result.status = 'infeasible' %}
+                  {% set result.unmet_battery_energy_kwh = [0, remaining_battery_kwh - max_plannable_ac_kwh * efficiency] | max | round(6) %}
+                {% else %}
+                  {% set allocator = namespace(remaining=required_ac_kwh, items=[]) %}
+                  {% for candidate in candidates.items | sort(attribute='effective_price_eur_per_kwh') %}
+                    {% set allocated_kwh = [candidate.get('maximum_energy_kwh'), allocator.remaining] | min %}
+                    {% set allocator.remaining = [0, allocator.remaining - allocated_kwh] | max %}
+                    {% set allocator.items = allocator.items + [candidate | combine({
+                      'allowed_energy_kwh': allocated_kwh | round(6),
+                      'priority_rank': loop.index
+                    })] %}
+                  {% endfor %}
+                  {% set result.status = 'ready' %}
+                  {% set result.available = true %}
+                  {% set result.unmet_battery_energy_kwh = 0 %}
+                  {% set result.energy_envelope = allocator.items | sort(attribute='start_utc') %}
+                {% endif %}
+              {% endif %}
+            {% endif %}
+            {{ {
+              'status': result.status,
+              'available': result.available,
+              'energy_unit': 'kWh AC',
+              'target_battery_energy_kwh': result.target_battery_energy_kwh,
+              'remaining_battery_energy_kwh': result.remaining_battery_energy_kwh,
+              'required_ac_energy_kwh': result.required_ac_energy_kwh,
+              'max_plannable_ac_energy_kwh': result.max_plannable_ac_energy_kwh,
+              'unmet_battery_energy_kwh': result.unmet_battery_energy_kwh,
+              'energy_envelope': result.energy_envelope,
+              'errors': result.errors
+            } }}
+      - stop: Return the energy envelope
+        response_variable: planner_result
