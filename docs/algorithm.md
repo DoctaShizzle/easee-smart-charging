@@ -55,6 +55,8 @@ The vehicle profile in `packages/easee_installation_inputs.yaml` stores usable c
 
 On 3x220 V, `Automatic` uses the reported observed ceiling for the ID.3 and is unavailable for the e-Expert; 3-phase remains unconfigured for both. On 3x400 V + N, both profiles use 7.4 kW in 1-phase and 11 kW in Automatic or 3-phase. Other unsupported combinations are stored as null, so the selected-vehicle sensor becomes unavailable rather than showing an inferred value. The charger-mode selector records the mode currently configured on the Easee; changing the Home Assistant selector does not change the charger's physical setting.
 
+The selected-vehicle profile sensor keeps the vehicle name in its state and exposes the full JSON profile in its `profile` attribute, avoiding Home Assistant's 255-character state limit. The AC-ceiling lookup and planner read that attribute.
+
 ## Tariff adapter
 
 `script.easee_get_normalized_tariff_intervals` combines the three YAML-defined tariff schedules with six directly configured ENGIE price sources (import and export for each band). It returns provider-neutral 15-minute intervals and can be called with a `response_variable`.

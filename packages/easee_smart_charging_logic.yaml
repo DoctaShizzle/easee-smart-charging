@@ -21,7 +21,7 @@ rest:
 
 template:
   - sensor:
-      # Selects the static profile record for the currently selected vehicle.
+      # Keeps the short vehicle name in state and the larger profile JSON in an attribute to respect Home Assistant's state-length limit.
       - name: Easee Selected Vehicle Profile
         unique_id: easee_selected_vehicle_profile
         availability: >
@@ -29,10 +29,13 @@ template:
           {% set profiles = profiles_raw | from_json if profiles_raw not in [none, '', 'unknown', 'unavailable'] else {} %}
           {{ profiles is mapping and states('input_select.easee_session_vehicle') in profiles }}
         state: >
-          {% set profiles_raw = state_attr('sensor.easee_installation_defaults', 'vehicle_profiles') %}
-          {% set profiles = profiles_raw | from_json if profiles_raw not in [none, '', 'unknown', 'unavailable'] else {} %}
-          {% set vehicle = states('input_select.easee_session_vehicle') %}
-          {{ profiles.get(vehicle, {}) | to_json if profiles is mapping else '{}' }}
+          {{ states('input_select.easee_session_vehicle') }}
+        attributes:
+          profile: >
+            {% set profiles_raw = state_attr('sensor.easee_installation_defaults', 'vehicle_profiles') %}
+            {% set profiles = profiles_raw | from_json if profiles_raw not in [none, '', 'unknown', 'unavailable'] else {} %}
+            {% set vehicle = states('input_select.easee_session_vehicle') %}
+            {{ profiles.get(vehicle, {}) | to_json if profiles is mapping else '{}' }}
 
       # Reads the selected vehicle's explicit AC ceiling for the configured site supply.
       - name: Easee Selected Vehicle Maximum AC Power
@@ -40,8 +43,8 @@ template:
         unique_id: easee_selected_vehicle_max_ac_power
         unit_of_measurement: kW
         availability: >
-          {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
-          {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+          {% set profile_state = state_attr('sensor.easee_selected_vehicle_profile', 'profile') %}
+          {% set profile = profile_state | from_json if profile_state not in [none, '', 'unknown', 'unavailable'] else {} %}
           {% set supply = states('sensor.easee_site_electrical_system') %}
           {% set charger_mode = states('input_select.easee_site_charger_mode') %}
           {% set capacity = profile.get('usable_capacity_kwh') if profile is mapping else none %}
@@ -53,8 +56,8 @@ template:
              is_number(capacity) and (capacity | float) > 0 and
              is_number(max_power) and (max_power | float) > 0 }}
         state: >
-          {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
-          {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+          {% set profile_state = state_attr('sensor.easee_selected_vehicle_profile', 'profile') %}
+          {% set profile = profile_state | from_json if profile_state not in [none, '', 'unknown', 'unavailable'] else {} %}
           {% set supply = states('sensor.easee_site_electrical_system') %}
           {% set charger_mode = states('input_select.easee_site_charger_mode') %}
           {% set limits_by_supply = profile.get('max_ac_power_kw_by_supply_and_charger_mode') if profile is mapping else none %}
@@ -66,16 +69,16 @@ template:
           supply_system: "{{ states('sensor.easee_site_electrical_system') }}"
           charger_mode: "{{ states('input_select.easee_site_charger_mode') }}"
           usable_capacity_kwh: >
-            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
-            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+            {% set profile_state = state_attr('sensor.easee_selected_vehicle_profile', 'profile') %}
+            {% set profile = profile_state | from_json if profile_state not in [none, '', 'unknown', 'unavailable'] else {} %}
             {% if profile is mapping and is_number(profile.get('usable_capacity_kwh')) %}
               {{ profile.get('usable_capacity_kwh') }}
             {% else %}
               {{ none }}
             {% endif %}
           configured_max_ac_power_kw: >
-            {% set profile_state = states('sensor.easee_selected_vehicle_profile') %}
-            {% set profile = profile_state | from_json if profile_state not in ['', 'unknown', 'unavailable'] else {} %}
+            {% set profile_state = state_attr('sensor.easee_selected_vehicle_profile', 'profile') %}
+            {% set profile = profile_state | from_json if profile_state not in [none, '', 'unknown', 'unavailable'] else {} %}
             {% set supply = states('sensor.easee_site_electrical_system') %}
             {% set charger_mode = states('input_select.easee_site_charger_mode') %}
             {% set limits_by_supply = profile.get('max_ac_power_kw_by_supply_and_charger_mode') if profile is mapping else none %}

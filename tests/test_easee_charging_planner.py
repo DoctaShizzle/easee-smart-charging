@@ -173,6 +173,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             combine=_combine,
             timestamp_custom=_timestamp_custom,
             to_json=json.dumps,
+            from_json=json.loads,
         )
         cls.template = environment.from_string(template_source)
         observation_sequence = package["script"]["easee_evaluate_smart_session_plan"][
@@ -182,6 +183,9 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         observation_variables = observation_sequence[2]["variables"]
         cls.measured_energy_template = environment.from_string(
             observation_variables["measured_ac_energy_delivered_kwh"]
+        )
+        cls.selected_vehicle_profile_template = environment.from_string(
+            observation_sequence[0]["variables"]["selected_vehicle_profile"]
         )
         cls.phase_count_template = environment.from_string(
             observation_variables["selected_charging_phase_count"]
@@ -230,6 +234,37 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         cls.vehicle_profiles_template = environment.from_string(
             installation_sensor["attributes"]["vehicle_profiles"]
         )
+        logic_package = yaml.safe_load(
+            (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        logic_sensors = logic_package["template"][0]["sensor"]
+        selected_profile_sensor = next(
+            sensor
+            for sensor in logic_sensors
+            if sensor["name"] == "Easee Selected Vehicle Profile"
+        )
+        selected_max_power_sensor = next(
+            sensor
+            for sensor in logic_sensors
+            if sensor["name"] == "Easee Selected Vehicle Maximum AC Power"
+        )
+        cls.selected_profile_state_template = environment.from_string(
+            selected_profile_sensor["state"]
+        )
+        cls.selected_profile_attribute_template = environment.from_string(
+            selected_profile_sensor["attributes"]["profile"]
+        )
+        cls.selected_profile_availability_template = environment.from_string(
+            selected_profile_sensor["availability"]
+        )
+        cls.selected_max_power_state_template = environment.from_string(
+            selected_max_power_sensor["state"]
+        )
+        cls.selected_max_power_availability_template = environment.from_string(
+            selected_max_power_sensor["availability"]
+        )
 
     def _plan(self, request: dict[str, Any]) -> dict[str, Any]:
         rendered = self.template.render(planner_input=request)
@@ -273,6 +308,82 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             ]["Automatic"],
             3,
         )
+
+    def test_selected_vehicle_profile_keeps_state_short_and_ceiling_available(self) -> None:
+        profiles_json = self.vehicle_profiles_template.render()
+
+        for vehicle, supply, charger_mode, expected_power, expected_phases in (
+            ("VW ID.3", "3x220 V", "Automatic", 7.9, 2),
+            ("Peugeot e-Expert", "3x220 V", "Automatic", None, None),
+        ):
+            with self.subTest(vehicle=vehicle, charger_mode=charger_mode):
+                state_values = {
+                    "input_select.easee_session_vehicle": vehicle,
+                    "sensor.easee_site_electrical_system": supply,
+                    "input_select.easee_site_charger_mode": charger_mode,
+                }
+
+                def states(entity: str) -> str:
+                    return state_values.get(entity, "unknown")
+
+                def state_attr(entity: str, attribute: str) -> Any:
+                    if entity == "sensor.easee_installation_defaults" and attribute == "vehicle_profiles":
+                        return profiles_json
+                    if entity == "sensor.easee_selected_vehicle_profile" and attribute == "profile":
+                        profile_json = self.selected_profile_attribute_template.render(
+                            states=states,
+                            state_attr=lambda source, name: profiles_json
+                            if source == "sensor.easee_installation_defaults"
+                            and name == "vehicle_profiles"
+                            else None,
+                        ).strip()
+                        return profile_json
+                    return None
+
+                profile_state = self.selected_profile_state_template.render(
+                    states=states
+                ).strip()
+                profile_json = state_attr(
+                    "sensor.easee_selected_vehicle_profile",
+                    "profile",
+                )
+                profile = json.loads(profile_json)
+                profile_available = self.selected_profile_availability_template.render(
+                    states=states,
+                    state_attr=state_attr,
+                ).strip().lower()
+                max_power_available = self.selected_max_power_availability_template.render(
+                    states=states,
+                    state_attr=state_attr,
+                ).strip().lower()
+                max_power_state = self.selected_max_power_state_template.render(
+                    states=states,
+                    state_attr=state_attr,
+                ).strip()
+
+                self.assertEqual(profile_state, vehicle)
+                self.assertLess(len(profile_state), 255)
+                self.assertTrue(len(profile_json) > 255)
+                self.assertEqual(profile["usable_capacity_kwh"], 58 if vehicle == "VW ID.3" else 68)
+                self.assertEqual(
+                    profile["max_ac_power_kw_by_supply_and_charger_mode"][supply][
+                        charger_mode
+                    ],
+                    expected_power,
+                )
+                self.assertEqual(
+                    profile["phase_count_by_supply_and_charger_mode"][supply].get(
+                        charger_mode
+                    ),
+                    expected_phases,
+                )
+                self.assertEqual(profile_available, "true")
+                if expected_power is None:
+                    self.assertEqual(max_power_available, "false")
+                else:
+                    self.assertEqual(max_power_available, "true")
+                    self.assertAlmostEqual(float(max_power_state), expected_power)
+                    self.assertTrue(_is_number(max_power_state))
 
     def test_target_current_uses_phase_count_and_rounds_up(self) -> None:
         for phase_count, expected_current in ((1, 18), (2, 9), (3, 6)):
@@ -602,10 +713,24 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         def states(entity: str) -> str:
             return state_values.get(entity, "unknown")
 
+        selected_profile_json = json.dumps(selected_vehicle_profile)
+
+        def state_attr(entity: str, attribute: str) -> Any:
+            if entity == "sensor.easee_selected_vehicle_profile" and attribute == "profile":
+                return selected_profile_json
+            if entity == "sensor.easee_normalized_solar_forecast":
+                return solar_attributes.get(attribute)
+            return None
+
+        selected_vehicle_profile = ast.literal_eval(
+            self.selected_vehicle_profile_template.render(
+                state_attr=state_attr,
+            ).strip()
+        )
         solar = ast.literal_eval(
             self.solar_template.render(
                 has_value=lambda entity: entity == "sensor.easee_normalized_solar_forecast",
-                state_attr=lambda entity, attribute: solar_attributes.get(attribute),
+                state_attr=state_attr,
             ).strip()
         )
         measured_energy = float(
@@ -628,14 +753,12 @@ class EaseeChargingPlannerTests(unittest.TestCase):
                     tariff_response=request["tariff"],
                     solar_forecast=solar,
                     states=states,
+                    state_attr=state_attr,
                 ).strip()
             )
 
         assembled = assemble_input(measured_energy)
         planner_result = self._plan(assembled)
-
-        def state_attr(entity: str, attribute: str) -> Any:
-            return solar_attributes.get(attribute) if entity == "sensor.easee_normalized_solar_forecast" else None
 
         observation = ast.literal_eval(
             self.result_template.render(
