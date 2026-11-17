@@ -130,16 +130,18 @@ The normalized `solar` mapping has these relevant members:
 
 The initial installer-tunable assumptions are 90% EV AC-to-battery efficiency and a 1.0 kWh EV target-energy margin. At 90% efficiency, 1 kWh of measured AC delivery contributes an estimated 0.9 kWh to the car battery, so the planner divides the remaining battery-energy goal by 0.90 when calculating required AC energy. The 1.0 kWh margin is added to the battery energy needed to reach the requested SoC, allowing the plan to charge beyond that target by up to 1.0 kWh stored energy; it is capped at the EV battery's remaining capacity, so the plan never exceeds 100% SoC. If the target is already met at session start, the planner returns `target_met` without adding the margin. The margin must fit before departure; no separate time buffer is currently applied.
 
-The initial installer-tunable assumptions are 90% EV AC-to-battery efficiency and a 1.0 kWh EV target-energy margin. At 90% efficiency, 1 kWh of measured AC delivery contributes an estimated 0.9 kWh to the car battery, so the planner divides the remaining battery-energy goal by 0.90 when calculating required AC energy. The 1.0 kWh margin is added to the battery energy needed to reach the requested SoC, allowing the plan to charge beyond that target by up to 1.0 kWh stored energy; it is capped at the EV battery's remaining capacity, so the plan never exceeds 100% SoC. If the target is already met at session start, the planner returns `target_met` without adding the margin. The margin must fit before departure; no separate time buffer is currently applied.
+For each overlapping tariff/solar interval, the planner estimates gross PV power as `min(pv_capacity_kwp × irradiance_w_m2 / 1000, pv_inverter_limit_kw)`, capped by the effective vehicle/site AC ceiling. When the injection price does not exceed the import price, it assigns the forecast PV energy within the slot to the injection price and the remaining slot capacity to the import price. Cheaper energy is allocated first.
 
-For each overlapping tariff/solar interval, the planner estimates gross PV power as `min(pv_capacity_kwp × irradiance_w_m2 / 1000, pv_inverter_limit_kw)`, then caps its estimated contribution at the vehicle's AC ceiling. It ranks the interval using the resulting weighted price:
+When several energy portions have the same price, the planner spreads the remaining energy over their available durations to reduce charging current. It keeps cheaper allocations intact, then uses adjacent whole-amp levels where possible and assigns additional energy to lower-PV slots first to reduce unnecessary short sunny charging windows. If the average is below the EV minimum, the plan uses that minimum for shorter windows. Partial first and last intervals use their actual available duration.
+
+If an injection price exceeds the import price, solar must still be consumed before grid energy in the same interval. The planner treats that interval as one portion at its full-power weighted price instead of incorrectly allocating its grid portion first; this is an approximation, not a guarantee of the cheapest possible schedule for inverted prices. For reference, the full-power score is:
 
 ```text
-solar_fraction = min(estimated_pv_kw / maximum_ac_power_kw, 1)
+solar_fraction = min(estimated_pv_kw / effective_max_ac_kw, 1)
 effective_price = import_price × (1 - solar_fraction) + injection_price × solar_fraction
 ```
 
-This makes solar's opportunity cost depend on the normalized injection price instead of a manually selected weight. The forecast represents gross generation, not household surplus; household-load history is unavailable, so the score is only a best-effort opportunity estimate. The live P1 and aggregate home-battery controller remain authoritative for real-time power balance.
+The forecast represents gross generation, not household surplus, and the pricing portions assume the available slot duration rather than exact whole-amp active windows. Household load, home-battery behavior, and actual solar generation can therefore change the cost. The plan does not calculate the Belgian capacity tariff or guarantee a particular grid peak; the live P1 and aggregate home-battery controller remain authoritative for real-time power balance.
 
 For slot capacity and current calculations, the effective AC power ceiling is the lower of the configured vehicle ceiling and `floor(maximum_charging_current_a) × charging_phase_count × phase_voltage_v / 1000`. This keeps the energy envelope within the installed charger's settable whole-amp limit. For each allocated slot, the plan derives an integer current target and the active time needed at that setpoint:
 
@@ -151,14 +153,14 @@ target_current_a = min(floor(maximum_charging_current_a),
                        max(ceil(minimum_charging_current_a), ceil(required_current_a)))
 target_power_kw = min(target_current_a × charging_phase_count × phase_voltage_v / 1000,
                       effective_max_ac_kw)
-planned_active_duration_seconds = allowed_energy_kwh × 3,600 / target_power_kw
+planned_active_duration_seconds = round(allowed_energy_kwh × 3,600 / target_power_kw, 3)
 planned_charge_start_utc = start_utc
-planned_charge_end_utc = start_utc + planned_active_duration_seconds
+planned_charge_end_utc = min(end_utc, start_utc + planned_active_duration_seconds)
 ```
 
 `required_current_a` is retained to three decimal places for diagnosis. `target_current_a` is the whole-amp current limit the plan calls for during that slot; it is zero when no energy is allocated. For positive allocations it is rounded up and raised to the EV start-current threshold, then capped at the installed current limit. The duration is shortened as needed so a 6 A (or other minimum) target does not run for the whole interval when its allocation is smaller than the energy that current could deliver. The start/end window also uses the actual overlap duration for a partial current interval. The end timestamp is displayed to whole-second precision; the duration attribute retains milliseconds. These durations are planning estimates, so a future controller must stop or replan from measured delivery if actual charging power differs or live solar feedback raises current.
 
-An armed target session may use intervals outside the weekly charging schedule, as defined by the migration policy; the planner therefore ranks all covered intervals through departure. No-target weekly schedule behavior remains separate from this planner.
+An armed target session may use intervals outside the weekly charging schedule, as defined by the migration policy; the planner therefore considers all covered intervals through departure. No-target weekly schedule behavior remains separate from this planner.
 
 ### Planner output contract
 
@@ -187,23 +189,25 @@ Each `energy_envelope` entry contains:
 | `rate_band` | Enum | `peak`, `off_peak`, or `super_off_peak`. |
 | `maximum_energy_kwh` | kWh AC | Slot capacity at the effective vehicle/site AC power ceiling for the slot's duration. |
 | `allowed_energy_kwh` | kWh AC | Energy allocated to this slot. It may be less than the maximum or zero; it is an energy budget, not an Easee command. |
-| `priority_rank` | Positive integer | Position when intervals are ranked from lowest to highest effective price; rank order can differ from the chronological envelope order. |
+| `priority_rank` | Positive integer | Diagnostic rank by the full-power weighted price; it is not the allocation order because solar and grid portions can have different marginal prices. |
 | `required_current_a` | A | Calculated average current corresponding to `allowed_energy_kwh` over this slot, before whole-amp and minimum-start-current adjustments; rounded to 0.001 A. |
 | `target_current_a` | A | Whole-amp current limit the plan calls for in this slot; zero for no allocation, otherwise the rounded-up required current with the EV start-current minimum applied and capped at the site maximum. |
 | `target_power_kw` | kW | Estimated AC power at `target_current_a`, capped by the vehicle and site power limits. |
-| `planned_active_duration_seconds` | Seconds | Estimated time at `target_current_a` / `target_power_kw` needed to deliver `allowed_energy_kwh`; shorter than `slot_duration_seconds` for partial allocations below the EV minimum-current rate. |
+| `planned_active_duration_seconds` | Seconds | Estimated time at `target_current_a` / `target_power_kw` needed to deliver `allowed_energy_kwh`; rounding to a whole amp or the EV minimum can make it shorter than the slot. |
 | `planned_charge_start_utc`, `planned_charge_end_utc` | UTC timestamps or null | Planned active window within this slot. Both are null when `allowed_energy_kwh` is zero. The end timestamp is formatted to whole seconds. |
 | `import_price_eur_per_kwh` | EUR/kWh | Normalized import price for the slot. |
 | `export_price_eur_per_kwh` | EUR/kWh | Normalized export/injection price used as solar's opportunity cost. |
 | `estimated_pv_power_kw` | kW | Forecast-derived PV power estimate, capped by the inverter limit. |
 | `estimated_solar_fraction` | Fraction, 0–1 | Estimated share of the vehicle's maximum AC charging power that PV could cover. |
-| `effective_price_eur_per_kwh` | EUR/kWh | Weighted import/export price used to rank the slot. |
+| `effective_price_eur_per_kwh` | EUR/kWh | Full-power weighted import/export price used for diagnostic ranking and as the interval price when injection exceeds import; it is not the actual cost of the selected target. |
 
 The Step 4A sensor state is the first/current slot's `target_current_a` in A (0 when the target is met). Its attributes retain the target current, allocated AC energy, estimated power, and planned active window for every slot. The target is the whole-amp limit that a future Smart controller should set for the planned slot; it is the baseline target that live surplus feedback may raise. Step 4A only records it and makes no Easee writes. The planner already handles partial interval time, partial energy allocations, and the EV minimum-current threshold by shortening the planned active window.
 
 ## Planner observation
 
 `script.easee_evaluate_smart_session_plan` assembles an active session from the manual session helpers and selected vehicle profile, reads the installed site limits, invokes the normalized tariff adapter, and passes the normalized solar-forecast sensor attributes into the planner. At Smart-session Start, the mapped charger session-energy counter is saved in `input_text.easee_session_energy_baseline_kwh`; the planner receives the current counter minus that baseline. An unavailable or decreasing counter is invalid, so pre-arm energy is never silently counted against the manual starting SoC.
+
+The session departure helper is normalized to the selected local minute, with seconds `00`, after edits and restoration. Start validation, planner observation, and the tariff adapter's default departure also use that minute; an explicitly supplied tariff-adapter end time retains its seconds. Stop resets the helper to the current local minute.
 
 The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes. Its state is the first/current interval's planned whole-amp target (0 when the target is met); its attributes preserve the planner status, source timestamps and metadata, input snapshot, errors, and complete energy/current/window envelope. The sensor is for Home Assistant history and Developer Tools, is not added to Lovelace, and does not issue or trigger an Easee write. The existing controller remains the only Easee writer until a separately accepted live-integration phase consumes planner output.
 
@@ -223,3 +227,4 @@ The Start script validates the selected supported vehicle, PV capacity and inver
 - [ADR-016: Observe real planner output before live control](adr/ADR-016-observe-planner-before-live-control.md)
 - [ADR-017: Include phase-aware minimum-current floors in Step 4A](adr/ADR-017-phase-aware-minimum-current-floor.md)
 - [ADR-018: Plan settable current targets and active durations in Step 4A](adr/ADR-018-plan-current-targets-and-durations-in-step-4a.md)
+- [ADR-019: Spread equal-price charging over available time](adr/ADR-019-spread-equal-price-charging.md)

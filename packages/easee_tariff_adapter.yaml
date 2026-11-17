@@ -160,7 +160,12 @@ script:
           requested_start_ts: >-
             {{ as_timestamp(start_at | default(now(), true), 0) | int }}
           requested_end_ts: >-
-            {{ as_timestamp(end_at | default(states('input_datetime.easee_session_departure'), true), 0) | int }}
+            {% if end_at is defined and end_at %}
+              {{ as_timestamp(end_at, 0) | int }}
+            {% else %}
+              {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) | int %}
+              {{ (departure_ts // 60) * 60 }}
+            {% endif %}
       - action: schedule.get_schedule
         target:
           entity_id:

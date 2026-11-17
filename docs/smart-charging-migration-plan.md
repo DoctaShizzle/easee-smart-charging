@@ -359,7 +359,7 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 **Objectives**
 - Build a 15-minute horizon from now through the requested departure.
 - Estimate remaining energy using the selected car, start/target SoC, measured delivered energy, EV target-energy margin, and AC-to-battery efficiency.
-- Rank intervals by the import/injection price trade-off and forecast solar, subject to the selected vehicle AC ceiling and departure.
+- Allocate forecast solar and grid energy by price and spread equally priced energy, subject to the selected vehicle AC ceiling and departure.
 - Recompute from measured delivered energy whenever the planner runs; Step 4A adds read-only observation triggers and Step 4B may connect plans to live control.
 
 **Prerequisites**
@@ -380,7 +380,7 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - [x] No user-facing plan, cost, or solar-use report is added.
 - [x] Planner output has not been connected to any Easee write.
 
-**Repository-level checks completed:** `python -m unittest discover -s tests -v` passes 10 deterministic cases. The tests exercise target-met, measured-energy replanning, feasible/infeasible envelopes, reserve feasibility by departure, the Brussels DST fallback, import-price ranking, the injection-price opportunity-cost formula, stale/invalid input rejection, and the absence of an Easee write/call path. PyYAML parsing also passes for all eight Home Assistant package YAML files. The planner remains YAML/Jinja; Python is used only for its local tests.
+**Repository-level checks completed:** `python -m unittest discover -s tests -v` passes 31 deterministic cases. The tests cover target feasibility, measured-energy replanning, price and solar priority, equal-price current spreading, partial intervals, minute-precision departure, stale/invalid inputs, and the absence of a planner-to-Easee write path. PyYAML parsing also passes for all eight Home Assistant package YAML files. The planner remains YAML/Jinja; Python is used only for its local tests.
 
 **Post-phase validation gate — passed**
 - Deterministic planner tests pass for every exit-criterion case.
@@ -408,6 +408,7 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 **Objectives**
 - Assemble the active session, vehicle/site limits, normalized tariff response, and solar forecast for each planner evaluation.
 - Calculate a phase-aware, whole-amp target current and planned active duration for each allocated slot while retaining its AC-energy allocation, exact required current, and target power in the envelope.
+- Allocate cheaper forecast solar and grid energy first, then spread equally priced energy over available time to reduce the planned charging current.
 - Handle partial current intervals using only their available time; for allocations below the EV minimum-current rate, use the minimum settable current for a shorter planned active window.
 - Record the current slot's target current in `sensor.easee_smart_charging_plan` history, alongside the planned active window, full energy envelope, planner status, source timestamps, and input metadata.
 - Capture the charger session-energy counter when Smart is armed and count only energy delivered after that point; invalid or reset counters must fail closed.
@@ -429,6 +430,7 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 **Exit criteria — pending Home Assistant evidence**
 - [ ] Home Assistant validates and loads the package; `sensor.easee_smart_charging_plan` exists.
 - [ ] Tests and Home Assistant inspection verify the integer target current, estimated power, planned duration, and start/end window for full/partial allocations, partial current intervals, zero allocations, and allocations below the EV minimum-current threshold.
+- [ ] Home Assistant inspection confirms departure seconds are `00` and equally priced energy is spread across the available partial and full slots.
 - [ ] With an active session, tariff and forecast source metadata and per-slot target schedules reflect actual inputs; unavailable or invalid data produces explicit planner errors.
 - [ ] History refreshes at the expected cadence and records several days of results for user review.
 - [ ] The user accepts the observed history before Step 4B begins.
@@ -591,7 +593,7 @@ The requirement-to-phase mapping is in [Requirements traceability](#requirements
 
 - Step 4A history captures real session, tariff, and forecast inputs; energy accounting subtracts the counter baseline; invalid or reset counters fail closed; no Easee write is introduced.
 - Target already met, target feasible, target infeasible, and departure across local-time/DST boundaries.
-- Lowest-cost intervals are ranked correctly; forecast solar changes the plan without fixing current for a whole slot.
+- Cheaper forecast solar and grid portions are prioritized, and equally priced energy is spread across available time.
 - Smart uses grid fallback when needed; Solar-only does not.
 - Battery-neutral P1/home-battery control remains intact.
 - ENGIE time bands map correctly; missing/stale provider data triggers notification and scheduled fallback in Smart mode.

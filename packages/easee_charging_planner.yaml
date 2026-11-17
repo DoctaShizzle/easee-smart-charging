@@ -300,6 +300,7 @@ script:
                 {% set solar_intervals = solar.get('intervals') %}
                 {% set solar_first_start_ts = as_timestamp(solar_intervals[0].get('start_utc'), 0) | int %}
                 {% set candidates = namespace(items=[]) %}
+                {% set price_segments = namespace(items=[]) %}
                 {% for interval in tariff_intervals %}
                   {% set interval_start_ts = as_timestamp(interval.get('start_utc'), 0) | float(0) %}
                   {% set interval_end_ts = as_timestamp(interval.get('end_utc'), 0) | float(0) %}
@@ -315,14 +316,17 @@ script:
                     {% set import_price = interval.get('import_price_eur_per_kwh') | float %}
                     {% set export_price = interval.get('export_price_eur_per_kwh') | float %}
                     {% set effective_price = import_price * (1 - solar_fraction) + export_price * solar_fraction %}
-                    {% set maximum_energy_kwh = maximum_ac_kw * (candidate_end_ts - candidate_start_ts) / 3600 %}
                     {% set slot_duration_seconds = candidate_end_ts - candidate_start_ts %}
-                    {% set candidates.items = candidates.items + [{
+                    {% set maximum_energy_kwh = (maximum_ac_kw * slot_duration_seconds / 3600) | round(6, 'floor') %}
+                    {% set estimated_solar_energy_kwh = [
+                      maximum_energy_kwh, estimated_pv_kw * slot_duration_seconds / 3600
+                    ] | min %}
+                    {% set details = {
                       'start_utc': candidate_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
                       'end_utc': candidate_end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
                       'rate_band': interval.get('rate_band'),
                       'slot_duration_seconds': slot_duration_seconds,
-                      'maximum_energy_kwh': maximum_energy_kwh | round(6, 'floor'),
+                      'maximum_energy_kwh': maximum_energy_kwh,
                       'allowed_energy_kwh': 0,
                       'priority_rank': 0,
                       'required_current_a': 0,
@@ -336,10 +340,34 @@ script:
                       'estimated_pv_power_kw': estimated_pv_kw | round(3),
                       'estimated_solar_fraction': solar_fraction | round(6),
                       'effective_price_eur_per_kwh': effective_price | round(6)
-                    }] %}
+                    } %}
+                    {# Price forecast solar and the remaining grid energy separately when their marginal costs are ordered. #}
+                    {% set parts = [] %}
+                    {% if export_price <= import_price %}
+                      {% if estimated_solar_energy_kwh > 0 %}
+                        {% set parts = parts + [{
+                          'price': export_price | round(6),
+                          'energy_kwh': estimated_solar_energy_kwh
+                        }] %}
+                      {% endif %}
+                      {% if maximum_energy_kwh > estimated_solar_energy_kwh %}
+                        {% set parts = parts + [{
+                          'price': import_price | round(6),
+                          'energy_kwh': maximum_energy_kwh - estimated_solar_energy_kwh
+                        }] %}
+                      {% endif %}
+                    {% elif maximum_energy_kwh > 0 %}
+                      {# Inverted tariffs retain the full-power weighted score without treating grid energy as available before solar. #}
+                      {% set parts = [{
+                        'price': effective_price | round(6),
+                        'energy_kwh': maximum_energy_kwh
+                      }] %}
+                    {% endif %}
+                    {% set candidates.items = candidates.items + [{'details': details, 'parts': parts}] %}
+                    {% set price_segments.items = price_segments.items + parts %}
                   {% endif %}
                 {% endfor %}
-                {% set max_plannable_ac_kwh = candidates.items | sum(attribute='maximum_energy_kwh') %}
+                {% set max_plannable_ac_kwh = candidates.items | sum(attribute='details.maximum_energy_kwh') %}
                 {% set result.target_battery_energy_kwh = goal_battery_kwh | round(6) %}
                 {% set result.remaining_battery_energy_kwh = remaining_battery_kwh | round(6) %}
                 {% set result.required_ac_energy_kwh = required_ac_kwh | round(6) %}
@@ -353,32 +381,129 @@ script:
                   {% set result.status = 'infeasible' %}
                   {% set result.unmet_battery_energy_kwh = [0, remaining_battery_kwh - max_plannable_ac_kwh * efficiency] | max | round(6) %}
                 {% else %}
-                  {% set allocator = namespace(remaining=required_ac_kwh, items=[]) %}
-                  {% for candidate in candidates.items | sort(attribute='effective_price_eur_per_kwh') %}
-                    {% set allocated_kwh = [candidate.get('maximum_energy_kwh'), allocator.remaining] | min %}
+                  {# Find the marginal price at which the remaining AC energy is satisfied. #}
+                  {% set energy_to_allocate = [required_ac_kwh, max_plannable_ac_kwh] | min %}
+                  {% set cutoff = namespace(price=none, energy=0) %}
+                  {% for part in price_segments.items | sort(attribute='price') %}
+                    {% if cutoff.price is none %}
+                      {% set cutoff.energy = cutoff.energy + part.get('energy_kwh') %}
+                      {% if cutoff.energy + 0.000000001 >= energy_to_allocate %}
+                        {% set cutoff.price = part.get('price') %}
+                      {% endif %}
+                    {% endif %}
+                  {% endfor %}
+                  {% set allocations = namespace(items=[], base_energy=0) %}
+                  {% for candidate in candidates.items %}
+                    {% set level = namespace(base=0, available=0) %}
+                    {% for part in candidate.get('parts') %}
+                      {% if part.get('price') < cutoff.price %}
+                        {% set level.base = level.base + part.get('energy_kwh') %}
+                      {% elif part.get('price') == cutoff.price %}
+                        {% set level.available = level.available + part.get('energy_kwh') %}
+                      {% endif %}
+                    {% endfor %}
+                    {% set allocations.base_energy = allocations.base_energy + level.base %}
+                    {% set allocations.items = allocations.items + [{
+                      'details': candidate.get('details'),
+                      'base_kwh': level.base,
+                      'available_kwh': level.available
+                    }] %}
+                  {% endfor %}
+                  {% set tier_energy = [0, energy_to_allocate - allocations.base_energy] | max %}
+
+                  {# Share equally priced energy by available slot time while keeping cheaper allocations intact. #}
+                  {% set waterline = namespace(low=0, high=maximum_ac_kw) %}
+                  {% for iteration in range(36) %}
+                    {% set midpoint = (waterline.low + waterline.high) / 2 %}
+                    {% set trial = namespace(energy=0) %}
+                    {% for allocation in allocations.items %}
+                      {% set slot_hours = allocation.get('details').get('slot_duration_seconds') / 3600 %}
+                      {% set contribution = [
+                        allocation.get('available_kwh'),
+                        [0, midpoint * slot_hours - allocation.get('base_kwh')] | max
+                      ] | min %}
+                      {% set trial.energy = trial.energy + contribution %}
+                    {% endfor %}
+                    {% if trial.energy < tier_energy %}
+                      {% set waterline.low = midpoint %}
+                    {% else %}
+                      {% set waterline.high = midpoint %}
+                    {% endif %}
+                  {% endfor %}
+
+                  {# Keep equal-price allocations near adjacent whole-amp levels to avoid unnecessary short charging windows. #}
+                  {% set kw_per_amp = charging_phase_count * phase_voltage_v / 1000 %}
+                  {% set balanced_current_a = (waterline.high / kw_per_amp) | round(9) %}
+                  {% if balanced_current_a < minimum_charging_current_a %}
+                    {% set lower_level_kw = waterline.high %}
+                    {% set upper_level_kw = waterline.high %}
+                  {% else %}
+                    {% set lower_level_kw = [
+                      maximum_ac_kw, (balanced_current_a | round(0, 'floor')) * kw_per_amp
+                    ] | min %}
+                    {% set upper_level_kw = [
+                      maximum_ac_kw, (balanced_current_a | round(0, 'ceil')) * kw_per_amp
+                    ] | min %}
+                  {% endif %}
+                  {% set balancing = namespace(items=[], energy=0) %}
+                  {% for allocation in allocations.items %}
+                    {% set slot_hours = allocation.get('details').get('slot_duration_seconds') / 3600 %}
+                    {% set lower_tier = [
+                      allocation.get('available_kwh'),
+                      [0, lower_level_kw * slot_hours - allocation.get('base_kwh')] | max
+                    ] | min %}
+                    {% set upper_tier = [
+                      allocation.get('available_kwh'),
+                      [0, upper_level_kw * slot_hours - allocation.get('base_kwh')] | max
+                    ] | min %}
+                    {% set baseline_kwh = allocation.get('base_kwh') + lower_tier %}
+                    {% set balancing.energy = balancing.energy + baseline_kwh %}
+                    {% set balancing.items = balancing.items + [{
+                      'details': allocation.get('details'),
+                      'baseline_kwh': baseline_kwh,
+                      'extra_kwh': [0, upper_tier - lower_tier] | max
+                    }] %}
+                  {% endfor %}
+                  {% set upgrades = namespace(remaining=[0, energy_to_allocate - balancing.energy] | max, items=[]) %}
+                  {% for allocation in balancing.items | sort(attribute='details.estimated_pv_power_kw') %}
+                    {% set extra_kwh = [allocation.get('extra_kwh'), upgrades.remaining] | min %}
+                    {% set upgrades.remaining = [0, upgrades.remaining - extra_kwh] | max %}
+                    {% set upgrades.items = upgrades.items + [{
+                      'details': allocation.get('details'),
+                      'allocated_kwh': allocation.get('baseline_kwh') + extra_kwh
+                    }] %}
+                  {% endfor %}
+
+                  {# Convert the balanced energy into the existing whole-amp target and active-window contract. #}
+                  {% set allocator = namespace(items=[]) %}
+                  {% for allocation in upgrades.items | sort(attribute='details.effective_price_eur_per_kwh') %}
+                    {% set candidate = allocation.get('details') %}
                     {% set slot_duration_seconds = candidate.get('slot_duration_seconds') | float %}
-                    {% set allowed_energy_kwh = allocated_kwh | round(6, 'floor') %}
-                    {% set allocator.remaining = [0, allocator.remaining - allowed_energy_kwh] | max %}
+                    {# Preserve enough energy precision to avoid raising a full-slot whole-amp target through rounding. #}
+                    {% set allowed_energy_kwh = allocation.get('allocated_kwh') | round(9, 'floor') %}
                     {% set required_current_a = allowed_energy_kwh * 3600000 / (slot_duration_seconds * charging_phase_count * phase_voltage_v)
                       if allowed_energy_kwh > 0 else 0 %}
                     {% set target_current_a = [
                       maximum_charging_current_a,
-                      [minimum_charging_current_a, required_current_a | round(0, 'ceil') | int] | max
+                      [minimum_charging_current_a, required_current_a | round(9) | round(0, 'ceil') | int] | max
                     ] | min if allowed_energy_kwh > 0 else 0 %}
                     {% set target_power_kw = [
                       target_current_a * charging_phase_count * phase_voltage_v / 1000,
                       maximum_ac_kw
                     ] | min if target_current_a > 0 else 0 %}
-                    {% set planned_active_duration_seconds = allowed_energy_kwh * 3600 / target_power_kw
+                    {% set planned_active_duration_seconds = (allowed_energy_kwh * 3600 / target_power_kw) | round(3)
                       if allowed_energy_kwh > 0 and target_power_kw > 0 else 0 %}
-                    {% set planned_charge_end_ts = as_timestamp(candidate.get('start_utc'), 0) + planned_active_duration_seconds %}
+                    {% set planned_charge_end_ts = [
+                      as_timestamp(candidate.get('end_utc'), 0),
+                      as_timestamp(candidate.get('start_utc'), 0) + planned_active_duration_seconds
+                    ] | min %}
                     {% set allocator.items = allocator.items + [candidate | combine({
                       'allowed_energy_kwh': allowed_energy_kwh,
                       'priority_rank': loop.index,
                       'required_current_a': required_current_a | round(3),
                       'target_current_a': target_current_a | int,
                       'target_power_kw': target_power_kw | round(3),
-                      'planned_active_duration_seconds': planned_active_duration_seconds | round(3),
+                      'planned_active_duration_seconds': planned_active_duration_seconds,
                       'planned_charge_start_utc': candidate.get('start_utc') if allowed_energy_kwh > 0 else none,
                       'planned_charge_end_utc': planned_charge_end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false)
                         if allowed_energy_kwh > 0 else none
@@ -457,7 +582,9 @@ script:
               - variables:
                   tariff_request_start_utc: >-
                     {{ as_timestamp(now()) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
-                  session_departure: "{{ states('input_datetime.easee_session_departure') }}"
+                  session_departure: >-
+                    {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) | int %}
+                    {{ ((departure_ts // 60) * 60) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
                   selected_vehicle_profile: >-
                     {% set profile_state = state_attr('sensor.easee_selected_vehicle_profile', 'profile') %}
                     {% if profile_state not in [none, '', 'unknown', 'unavailable'] %}

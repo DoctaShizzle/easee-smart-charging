@@ -198,7 +198,8 @@ script:
           vehicle: "{{ states('input_select.easee_session_vehicle') }}"
           start_soc: "{{ states('input_number.easee_session_start_soc_percent') | float(-1) }}"
           target_soc: "{{ states('input_number.easee_session_target_soc_percent') | float(-1) }}"
-          departure_ts: "{{ as_timestamp(states('input_datetime.easee_session_departure'), 0) }}"
+          departure_ts: >-
+            {{ ((as_timestamp(states('input_datetime.easee_session_departure'), 0) | int) // 60) * 60 }}
       - choose:
           - conditions:
               - condition: template
@@ -271,10 +272,31 @@ script:
         target:
           entity_id: input_datetime.easee_session_departure
         data:
-          datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+          datetime: "{{ now().strftime('%Y-%m-%d %H:%M:00') }}"
       - action: script.easee_mode_default
 
 automation:
+  # Keeps the departure helper at minute precision after edits and state restoration.
+  - id: easee_normalize_session_departure
+    alias: "Easee: normalize session departure"
+    mode: restart
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: input_datetime.easee_session_departure
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set departure = states('input_datetime.easee_session_departure') %}
+          {{ as_timestamp(departure, 0) > 0 and departure[-2:] != '00' }}
+    actions:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.easee_session_departure
+        data:
+          datetime: "{{ states('input_datetime.easee_session_departure')[:16] ~ ':00' }}"
+
   # Disarms an active session when session, site, or selected-profile inputs change.
   - id: easee_disarm_session_on_input_change
     alias: "Easee: disarm session after input changes"
@@ -298,6 +320,11 @@ automation:
       - condition: state
         entity_id: input_boolean.easee_smart_session_active
         state: "on"
+      - condition: template
+        value_template: >-
+          {{ trigger.entity_id != 'input_datetime.easee_session_departure' or
+             trigger.from_state is none or trigger.to_state is none or
+             trigger.from_state.state[:16] != trigger.to_state.state[:16] }}
     actions:
       - action: input_boolean.turn_off
         target:

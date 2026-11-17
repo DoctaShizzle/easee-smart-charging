@@ -4,9 +4,10 @@ import ast
 import json
 import math
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import yaml
 from jinja2 import Environment, StrictUndefined
@@ -187,6 +188,9 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         cls.selected_vehicle_profile_template = environment.from_string(
             observation_sequence[0]["variables"]["selected_vehicle_profile"]
         )
+        cls.session_departure_template = environment.from_string(
+            observation_sequence[0]["variables"]["session_departure"]
+        )
         cls.phase_count_template = environment.from_string(
             observation_variables["selected_charging_phase_count"]
         )
@@ -265,6 +269,49 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         cls.selected_max_power_availability_template = environment.from_string(
             selected_max_power_sensor["availability"]
         )
+        normalize_departure = next(
+            automation
+            for automation in logic_package["automation"]
+            if automation["id"] == "easee_normalize_session_departure"
+        )
+        disarm_session = next(
+            automation
+            for automation in logic_package["automation"]
+            if automation["id"] == "easee_disarm_session_on_input_change"
+        )
+        cls.normalize_departure_condition_template = environment.from_string(
+            normalize_departure["conditions"][0]["value_template"]
+        )
+        cls.normalize_departure_action_template = environment.from_string(
+            normalize_departure["actions"][0]["data"]["datetime"]
+        )
+        cls.normalize_departure_triggers = normalize_departure["triggers"]
+        cls.disarm_condition_template = environment.from_string(
+            disarm_session["conditions"][1]["value_template"]
+        )
+        cls.start_departure_template = environment.from_string(
+            logic_package["script"]["easee_start_smart_session"]["sequence"][0][
+                "variables"
+            ]["departure_ts"]
+        )
+        stop_sequence = logic_package["script"]["easee_stop_smart_session"]["sequence"]
+        stop_departure = next(
+            step for step in stop_sequence if step.get("action") == "input_datetime.set_datetime"
+        )
+        cls.stop_departure_template = environment.from_string(
+            stop_departure["data"]["datetime"]
+        )
+        tariff_package = yaml.safe_load(
+            (ROOT / "packages" / "easee_tariff_adapter.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        cls.tariff_package = tariff_package
+        cls.tariff_end_template = environment.from_string(
+            tariff_package["script"]["easee_get_normalized_tariff_intervals"]["sequence"][0][
+                "variables"
+            ]["requested_end_ts"]
+        )
 
     def _plan(self, request: dict[str, Any]) -> dict[str, Any]:
         rendered = self.template.render(planner_input=request)
@@ -308,6 +355,200 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             ]["Automatic"],
             3,
         )
+
+    def test_session_departure_is_normalized_to_the_selected_minute(self) -> None:
+        departure = "2026-11-17 17:00:47"
+
+        def states(entity: str) -> str:
+            return departure if entity == "input_datetime.easee_session_departure" else "unknown"
+
+        def local_timestamp(value: Any, default: float = 0) -> float:
+            if isinstance(value, str) and value.startswith("2026-11-17 "):
+                value += "+01:00"
+            return _as_timestamp(value, default)
+
+        self.assertIn(
+            {"trigger": "homeassistant", "event": "start"},
+            self.normalize_departure_triggers,
+        )
+        self.assertIn(
+            {"trigger": "state", "entity_id": "input_datetime.easee_session_departure"},
+            self.normalize_departure_triggers,
+        )
+        expected_timestamp = _as_timestamp("2026-11-17T16:00:00Z")
+        self.assertEqual(
+            self.normalize_departure_condition_template.render(
+                states=states, as_timestamp=local_timestamp
+            ).strip(),
+            "True",
+        )
+        self.assertEqual(
+            self.normalize_departure_action_template.render(states=states).strip(),
+            "2026-11-17 17:00:00",
+        )
+        self.assertEqual(
+            float(
+                self.start_departure_template.render(
+                    states=states, as_timestamp=local_timestamp
+                ).strip()
+            ),
+            expected_timestamp,
+        )
+        self.assertEqual(
+            self.session_departure_template.render(
+                states=states, as_timestamp=local_timestamp
+            ).strip(),
+            "2026-11-17T16:00:00Z",
+        )
+        self.assertEqual(
+            float(
+                self.tariff_end_template.render(
+                    states=states, as_timestamp=local_timestamp
+                ).strip()
+            ),
+            expected_timestamp,
+        )
+        self.assertEqual(
+            float(
+                self.tariff_end_template.render(
+                    states=states,
+                    as_timestamp=local_timestamp,
+                    end_at="2026-11-17T16:00:47Z",
+                ).strip()
+            ),
+            expected_timestamp + 47,
+        )
+        self.assertEqual(
+            self.stop_departure_template.render(
+                now=lambda: datetime(2026, 11, 17, 17, 0, 47)
+            ).strip(),
+            "2026-11-17 17:00:00",
+        )
+        departure = "2026-11-17 17:00:00"
+        self.assertEqual(
+            self.normalize_departure_condition_template.render(
+                states=states, as_timestamp=local_timestamp
+            ).strip(),
+            "False",
+        )
+        departure = "unknown"
+        self.assertEqual(
+            self.normalize_departure_condition_template.render(
+                states=states, as_timestamp=local_timestamp
+            ).strip(),
+            "False",
+        )
+
+    def test_departure_seconds_normalization_does_not_disarm_session(self) -> None:
+        def disarms(entity: str, previous: str, current: str) -> bool:
+            trigger = {
+                "entity_id": entity,
+                "from_state": {"state": previous},
+                "to_state": {"state": current},
+            }
+            return self.disarm_condition_template.render(trigger=trigger).strip() == "True"
+
+        self.assertFalse(
+            disarms(
+                "input_datetime.easee_session_departure",
+                "2026-11-17 17:00:47",
+                "2026-11-17 17:00:00",
+            )
+        )
+        self.assertTrue(
+            disarms(
+                "input_datetime.easee_session_departure",
+                "2026-11-17 17:00:00",
+                "2026-11-17 17:01:00",
+            )
+        )
+        self.assertTrue(
+            disarms("input_select.easee_session_vehicle", "VW ID.3", "Peugeot e-Expert")
+        )
+
+    def test_minute_departure_stops_at_the_correct_tariff_boundary(self) -> None:
+        now = datetime.fromisoformat("2026-11-17T15:52:30+00:00")
+        now_utc = "2026-11-17T15:52:30Z"
+        schedule_data = {
+            f"schedule.easee_tariff_{band}": self.tariff_package["schedule"][
+                f"easee_tariff_{band}"
+            ]
+            for band in ("peak", "off_peak", "super_off_peak")
+        }
+        source_data = {
+            "prices": {
+                band: {
+                    side: {
+                        "price_eur_per_kwh": 0.1 if side == "export" else 0.2,
+                        "source_updated_at_utc": now_utc,
+                        "source_age_seconds": 0,
+                    }
+                    for side in ("import", "export")
+                }
+                for band in ("peak", "off_peak", "super_off_peak")
+            },
+            "errors": [],
+        }
+
+        def local_timestamp(value: Any, default: float = 0) -> float:
+            if isinstance(value, datetime):
+                return value.timestamp()
+            if isinstance(value, str) and value.startswith("2026-11-17 "):
+                value += "+01:00"
+            return _as_timestamp(value, default)
+
+        def timestamp_custom(value: float, date_format: str, local: bool = True) -> str:
+            zone = timezone(timedelta(hours=1)) if local else timezone.utc
+            return datetime.fromtimestamp(float(value), zone).strftime(date_format)
+
+        environment = Environment(undefined=StrictUndefined)
+        environment.globals.update(as_timestamp=local_timestamp, now=lambda: now)
+        environment.filters["timestamp_custom"] = timestamp_custom
+        tariff_template = environment.from_string(
+            self.tariff_package["script"]["easee_get_normalized_tariff_intervals"][
+                "sequence"
+            ][3]["variables"]["normalized_tariff_result"]
+        )
+
+        for departure, expected_end, bands in (
+            ("2026-11-17 17:00:47", "2026-11-17T16:00:00Z", ["off_peak"]),
+            ("2026-11-17 17:07:47", "2026-11-17T16:07:00Z", ["off_peak", "peak"]),
+        ):
+            with self.subTest(departure=departure):
+                def states(entity: str) -> str:
+                    return departure if entity == "input_datetime.easee_session_departure" else "unknown"
+
+                end_ts = int(
+                    self.tariff_end_template.render(
+                        states=states, as_timestamp=local_timestamp
+                    ).strip()
+                )
+                tariff = ast.literal_eval(
+                    tariff_template.render(
+                        requested_start_ts=now.timestamp(),
+                        requested_end_ts=end_ts,
+                        tariff_schedule_data=schedule_data,
+                        tariff_source_data=source_data,
+                    ).strip()
+                )
+                request = _make_request(
+                    now_utc=now_utc,
+                    duration_slots=1,
+                    usable_capacity_kwh=10,
+                    target_soc_percent=1,
+                    charging_efficiency_percent=100,
+                )
+                request["departure_utc"] = expected_end
+                request["tariff"] = tariff
+                result = self._plan(request)
+
+                self.assertEqual(tariff["status"], "ready")
+                self.assertEqual(
+                    [slot["rate_band"] for slot in tariff["intervals"]], bands
+                )
+                self.assertEqual(tariff["intervals"][-1]["end_utc"], expected_end)
+                self.assertEqual(result["status"], "ready")
+                self.assertEqual(result["energy_envelope"][-1]["end_utc"], expected_end)
 
     def test_selected_vehicle_profile_keeps_state_short_and_ceiling_available(self) -> None:
         profiles_json = self.vehicle_profiles_template.render()
@@ -410,6 +651,21 @@ class EaseeChargingPlannerTests(unittest.TestCase):
                 self.assertAlmostEqual(slot["target_power_kw"], 4)
                 self.assertAlmostEqual(slot["planned_active_duration_seconds"], 900)
 
+    def test_vehicle_power_ceiling_can_be_reached_below_site_current_limit(self) -> None:
+        request = _make_request(
+            duration_slots=1,
+            usable_capacity_kwh=10,
+            target_soc_percent=17.5,
+            maximum_ac_power_kw=7,
+            charging_efficiency_percent=100,
+        )
+
+        slot = self._plan(request)["energy_envelope"][0]
+
+        self.assertAlmostEqual(slot["required_current_a"], 30.435)
+        self.assertEqual(slot["target_current_a"], 31)
+        self.assertEqual(slot["target_power_kw"], 7)
+
     def test_minimum_current_uses_shorter_duration_for_partial_allocation(self) -> None:
         request = _make_request(
             duration_slots=2,
@@ -469,6 +725,22 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         self.assertEqual(current_slot["planned_charge_end_utc"], "2026-11-16T12:15:00Z")
         self.assertEqual(later_slot["allowed_energy_kwh"], 0)
         self.assertEqual(later_slot["target_current_a"], 0)
+
+    def test_full_partial_slot_ends_at_its_boundary_despite_energy_rounding(self) -> None:
+        request = _make_request(
+            now_utc="2026-11-16T12:55:09Z",
+            duration_slots=1,
+            usable_capacity_kwh=10,
+            target_soc_percent=7,
+            maximum_ac_power_kw=7,
+            charging_efficiency_percent=100,
+            import_prices=[0.1, 0.2],
+        )
+
+        slot = self._plan(request)["energy_envelope"][0]
+
+        self.assertEqual(slot["planned_active_duration_seconds"], 291)
+        self.assertEqual(slot["planned_charge_end_utc"], "2026-11-16T13:00:00Z")
 
     def test_site_current_limit_reduces_plannable_energy(self) -> None:
         request = _make_request(
@@ -609,6 +881,132 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             [index for index, slot in enumerate(intervals) if slot["allowed_energy_kwh"] > 0],
             [1, 2],
         )
+
+    def test_equal_price_slots_share_energy_at_a_lower_current(self) -> None:
+        request = _make_request(
+            duration_slots=4,
+            usable_capacity_kwh=10,
+            target_soc_percent=20,
+            maximum_ac_power_kw=4,
+            charging_efficiency_percent=100,
+        )
+
+        result = self._plan(request)
+        slots = result["energy_envelope"]
+
+        self.assertEqual(result["status"], "ready")
+        self.assertAlmostEqual(sum(slot["allowed_energy_kwh"] for slot in slots), 2)
+        self.assertTrue(all(8 <= slot["target_current_a"] <= 9 for slot in slots))
+
+    def test_equal_price_partial_slots_use_their_available_duration(self) -> None:
+        request = _make_request(
+            now_utc="2026-11-16T12:07:30Z",
+            duration_slots=2,
+            usable_capacity_kwh=10,
+            target_soc_percent=13.8,
+            charging_efficiency_percent=100,
+        )
+
+        slots = self._plan(request)["energy_envelope"]
+
+        self.assertEqual([slot["slot_duration_seconds"] for slot in slots], [450, 900, 450])
+        for slot, expected in zip(slots, (0.345, 0.69, 0.345)):
+            self.assertAlmostEqual(slot["allowed_energy_kwh"], expected, places=5)
+            self.assertEqual(slot["target_current_a"], 12)
+
+    def test_equal_price_small_allocations_keep_the_ev_minimum_current(self) -> None:
+        request = _make_request(
+            duration_slots=4,
+            usable_capacity_kwh=10,
+            target_soc_percent=0.04,
+            charging_efficiency_percent=100,
+        )
+
+        slots = self._plan(request)["energy_envelope"]
+
+        self.assertAlmostEqual(sum(slot["allowed_energy_kwh"] for slot in slots), 0.004)
+        for slot in slots:
+            self.assertEqual(slot["target_current_a"], 6)
+            self.assertGreater(slot["planned_active_duration_seconds"], 0)
+            self.assertLess(slot["planned_active_duration_seconds"], 900)
+
+    def test_equal_grid_prices_preserve_cheaper_solar_before_spreading_grid(self) -> None:
+        request = _make_request(
+            duration_slots=4,
+            usable_capacity_kwh=10,
+            target_soc_percent=30,
+            maximum_ac_power_kw=4,
+            charging_efficiency_percent=100,
+            irradiance_values=[0, 500, 0, 500],
+        )
+
+        slots = self._plan(request)["energy_envelope"]
+
+        self.assertAlmostEqual(slots[1]["allowed_energy_kwh"], 1)
+        self.assertAlmostEqual(slots[3]["allowed_energy_kwh"], 1)
+        self.assertAlmostEqual(
+            slots[0]["allowed_energy_kwh"] + slots[2]["allowed_energy_kwh"], 1
+        )
+        self.assertEqual([slot["target_current_a"] for slot in slots], [9, 18, 9, 18])
+
+    def test_forecast_solar_with_equal_tariffs_spreads_the_observed_session(self) -> None:
+        pv_kw = [2.827, 2.556, 2.235, 1.947, 1.726, 1.594, 1.448,
+                 1.211, 0.823, 0.401, 0.124, 0.019, 0, 0]
+        request = _make_request(
+            now_utc="2026-11-17T12:55:09Z",
+            duration_slots=13,
+            usable_capacity_kwh=58,
+            start_soc_percent=69,
+            target_soc_percent=100,
+            measured_ac_energy_delivered_kwh=6.5,
+            maximum_ac_power_kw=7,
+            charging_efficiency_percent=90,
+            energy_reserve_kwh=1,
+            import_prices=[0.269646] * len(pv_kw),
+            export_prices=[0.106617] * len(pv_kw),
+            irradiance_values=[power / 9 * 1000 for power in pv_kw],
+        )
+        request["departure_utc"] = "2026-11-17T16:00:00Z"
+        request["tariff"]["intervals"] = request["tariff"]["intervals"][:-1]
+
+        result = self._plan(request)
+        slots = result["energy_envelope"]
+
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(slots[-1]["end_utc"], request["departure_utc"])
+        self.assertEqual(slots[0]["planned_active_duration_seconds"], 291)
+        self.assertEqual(slots[0]["planned_charge_end_utc"], slots[0]["end_utc"])
+        self.assertAlmostEqual(
+            sum(slot["allowed_energy_kwh"] for slot in slots),
+            13.477778,
+            places=5,
+        )
+        self.assertTrue(all(19 <= slot["target_current_a"] <= 20 for slot in slots))
+        self.assertIn(19, [slot["target_current_a"] for slot in slots])
+        estimated_solar_kwh = sum(
+            min(slot["estimated_pv_power_kw"], slot["target_power_kw"])
+            * slot["planned_active_duration_seconds"]
+            / 3600
+            for slot in slots
+        )
+        self.assertGreater(estimated_solar_kwh, 3.7)
+
+    def test_export_above_import_does_not_make_solar_free_grid_energy(self) -> None:
+        request = _make_request(
+            duration_slots=2,
+            usable_capacity_kwh=10,
+            target_soc_percent=5,
+            maximum_ac_power_kw=4,
+            charging_efficiency_percent=100,
+            import_prices=[0.1, 0.15],
+            export_prices=[0.3, 0.05],
+            irradiance_values=[2 / 9 * 1000, 0],
+        )
+
+        slots = self._plan(request)["energy_envelope"]
+
+        self.assertEqual(slots[0]["allowed_energy_kwh"], 0)
+        self.assertAlmostEqual(slots[1]["allowed_energy_kwh"], 0.5)
 
     def test_injection_price_sets_solar_opportunity_cost(self) -> None:
         common = {

@@ -1,7 +1,7 @@
 # ADR-015: Implement the Offline Energy Planner in YAML/Jinja
 
 ## Status
-Accepted
+Superseded in part by [ADR-019](ADR-019-spread-equal-price-charging.md)
 
 ## Context
 Step 3 requires a deterministic 15-minute energy envelope using the normalized tariff and solar inputs, explicit vehicle AC ceilings, session SoC, departure, and measured delivered energy. The planner must remain offline and must not add another Easee writer. The YAML-first policy in ADR-008 requires a YAML/Jinja prototype before considering a Python runtime.

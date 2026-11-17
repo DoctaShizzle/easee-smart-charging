@@ -25,6 +25,8 @@ The hard schedule window for no-target operation and the strict Solar-only no-gr
 
 While a Smart session is active, Home Assistant combines the session, vehicle/site settings, normalized tariff intervals, and solar forecast, then records the planner result in `sensor.easee_smart_charging_plan`. The sensor updates on session changes, forecast updates, and every 15 minutes; its A state is the current interval's planned whole-amp target current, while attributes contain status, inputs, source metadata, errors, and the full envelope with allocated kWh, target current, estimated power, and planned active window. For a small allocation below the EV start-current rate, the plan uses the start-current setpoint for a shorter duration. With no active session its `plan_status` is `no_session` and its state is unknown.
 
+The planner spreads equally priced energy over available time to reduce the charging current, while retaining cheaper forecast solar and grid opportunities. Actual costs and grid peaks can differ from the forecast.
+
 This entity is read-only observation, not a charging control. The planned current and duration are estimates for the interval; the charger session-energy counter tracks actual delivered AC kWh since the session baseline, and planned energy is not counted as delivered. The planner uses the latest forecast but does not compare actual PV with forecast in Step 4A. Its history is available in Home Assistant and Developer Tools; it is not shown on the end-user dashboard and it does not write to Easee. The existing charging controller remains the sole Easee writer.
 
 ## Charging schedule and settings
@@ -47,6 +49,7 @@ The Smart Charging Session form collects a vehicle, starting SoC, target SoC, an
 - Start rejects incomplete or invalid values, or a disconnected charger, with a persistent notification and does not arm a session.
 - A valid Start sets the session-active flag and returns the charging mode to Default. The entered values are saved with the session.
 - Start snapshots the charger session-energy counter so the planner counts only energy delivered after the manual starting SoC was entered.
+- Departure is kept at minute precision, with seconds set to `00`; correcting seconds alone does not disarm a session.
 - The read-only `binary_sensor.easee_smart_session_active` reports whether a session is active.
 - Stop clears the session flag, resets start SoC to 0%, target SoC to 100%, and departure to the current local date/time, then returns the mode to Default. The departure is no longer in the future, so a new future departure must be entered before the next Start.
 - The edit-invalidation automation disarms an active session when a watched input changes. Stop and start again after changing session values, site supply, charger mode, or the selected profile.
