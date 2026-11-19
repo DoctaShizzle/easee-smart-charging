@@ -8,7 +8,9 @@ automation:
     alias: "Easee: Home Assistant charging controller"
     description: >-
       Every 10 seconds it validates inputs and calculates a mode-aware current limit
-      from P1 and aggregate home-battery power. It writes to Easee only when the limit
+      from P1 and aggregate home-battery power; in Default mode an armed Smart session
+      replaces the schedule floor with its plan floor or pauses at a reached target.
+      It writes to Easee only when the limit
       changes, on startup or charger-status triggers, and on a periodic refresh;
       invalid inputs trigger a persistent notification without a charger write.
     mode: single
@@ -61,6 +63,8 @@ automation:
           boost_max_raw: "{{ states('input_number.easee_boost_max_a') }}"
           solar_only_min_raw: "{{ states('input_number.easee_solar_only_min_a') }}"
           solar_only_max_raw: "{{ states('input_number.easee_solar_only_max_a') }}"
+          smart_control: "{{ states('sensor.easee_smart_charging_control') }}"
+          smart_floor_raw: "{{ state_attr('sensor.easee_smart_charging_control', 'floor_a') }}"
       # Validate common readings and the limits specific to the selected mode before writing.
       - choose:
           - conditions:
@@ -130,6 +134,9 @@ automation:
                     {# Boost bypasses feedback balancing and uses its configured current limit. #}
                     {% if current_mode == 'Boost' %}
                       {{ boost_max_raw | float }}
+                    {# A reached Smart-session target pauses Default charging, including solar surplus, until unplug or Stop. #}
+                    {% elif current_mode == 'Default' and smart_control == 'target_reached' %}
+                      0
                     {% else %}
                       {% set p1_power = p1_power_raw | float %}
                       {% set home_batteries_power = home_batteries_power_raw | float %}
@@ -143,9 +150,13 @@ automation:
                         {% set rounded_delta = ((ideal_delta + 0.5) | round(0, 'floor') | int) %}
                         {% set limited_delta = [max_change_per_cycle_a, [-max_change_per_cycle_a, rounded_delta] | max] | min %}
                       {% endif %}
-                      {# Default uses the active schedule floor and solar cap; Solar only uses its own bounds. #}
+                      {# Default uses the Smart-session floor when its plan is followed, otherwise the schedule floor; Solar only uses its own bounds. #}
                       {% if current_mode == 'Default' %}
-                        {% set floor_a = inside_schedule_min_raw | float if schedule_state == 'on' else outside_schedule_min_raw | float %}
+                        {% if smart_control in ['planned', 'infeasible'] and is_number(smart_floor_raw) %}
+                          {% set floor_a = [smart_floor_raw | float, charger_max_current_raw | float] | min %}
+                        {% else %}
+                          {% set floor_a = inside_schedule_min_raw | float if schedule_state == 'on' else outside_schedule_min_raw | float %}
+                        {% endif %}
                         {% set ceiling_a = [solar_max_raw | float, floor_a] | max %}
                       {% else %}
                         {% set floor_a = solar_only_min_raw | float %}

@@ -33,8 +33,8 @@ During planner validation, test planner output without connecting it to the Ease
 - [ADR-006: Open-Meteo and PV model](ADR-006-open-meteo-and-pv-model.md)
 
 ## Implementation Notes
-- [ ] Define and test the planner-to-controller energy-envelope interface.
-- [ ] Validate the planner offline before connecting it to the live controller.
+- [x] Define and test the planner-to-controller energy-envelope interface. `sensor.easee_smart_charging_control` turns the plan's envelope into one floor/target/fallback decision; the controller stays the only Easee writer.
+- [x] Validate the planner offline before connecting it to the live controller (Step 3, then Step 4A observation accepted 2026-11-19).
 
 ## Metadata
 **Created:** 2026-11-13

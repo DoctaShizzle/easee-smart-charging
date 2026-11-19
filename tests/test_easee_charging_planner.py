@@ -1930,6 +1930,132 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         drain()
         self.assertEqual(_as_timestamp(states[departure]), new_base + 3600)
 
+    def test_smart_control_follows_plan_floor_target_and_fallbacks(self) -> None:
+        logic = yaml.safe_load(
+            (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(encoding="utf-8")
+        )
+        control_config = next(
+            config for config in logic["template"]
+            if any(s.get("unique_id") == "easee_smart_charging_control" for s in config.get("sensor", []))
+        )
+        template = Environment(undefined=StrictUndefined).from_string(
+            control_config["variables"]["smart_control"]
+        )
+        session_entity = "input_boolean.easee_smart_session_active"
+
+        class States(dict):
+            def __call__(self, entity: str) -> Any:
+                return self.get(entity, "unknown")
+
+            def __getattr__(self, domain: str) -> Any:
+                return type("Domain", (), {
+                    entity.split(".", 1)[1]: type("State", (), {"last_changed": changed})
+                    for entity, changed in self["_last_changed"].items()
+                    if entity.startswith(domain + ".")
+                })
+
+        def render(plan: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+            states = States({
+                session_entity: "on",
+                "input_boolean.easee_smart_session_target_reached": "off",
+                "input_datetime.easee_session_departure": "2026-11-19T18:00:00+00:00",
+                "input_text.easee_session_energy_baseline_kwh": "5.0",
+                "sensor.easee_control_charger_session_energy": "7.5",
+                "sensor.easee_site_maximum_charger_current": "16",
+                "sensor.easee_selected_vehicle_maximum_ac_power": "11",
+                "_last_changed": {session_entity: "2026-11-19T11:50:00.500000+00:00"},
+            })
+            states.update(overrides)
+            output = template.render(
+                now=lambda: datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc),
+                as_timestamp=lambda value, default=0: (
+                    value.timestamp() if isinstance(value, datetime) else _as_timestamp(value, default)
+                ),
+                is_number=_is_number,
+                states=states,
+                is_state=lambda entity, value: states(entity) == value,
+                state_attr=lambda entity, attribute: plan.get(attribute),
+            )
+            return ast.literal_eval(output.strip())
+
+        ready = {
+            "plan_status": "ready",
+            "evaluated_at_utc": "2026-11-19T11:55:00Z",
+            "inputs": {"measured_ac_energy_delivered_kwh": 2.0, "charging_phase_count": 3},
+            "energy_envelope": [
+                {"start_utc": "2026-11-19T11:55:00Z", "end_utc": "2026-11-19T12:15:00Z",
+                 "allowed_energy_kwh": 1.0, "target_current_a": 10},
+                {"start_utc": "2026-11-19T12:15:00Z", "end_utc": "2026-11-19T12:30:00Z",
+                 "allowed_energy_kwh": 0, "target_current_a": 0},
+            ],
+        }
+        # The slot floor holds until the slot's allocated energy has been delivered since evaluation.
+        self.assertEqual((render(ready)["state"], render(ready)["floor_a"]), ("planned", 10))
+        delivered = render(ready, **{"sensor.easee_control_charger_session_energy": "8.0"})
+        self.assertEqual((delivered["state"], delivered["floor_a"]), ("planned", 0))
+        reset = render(ready, **{"sensor.easee_control_charger_session_energy": "4.0"})
+        self.assertEqual(reset["state"], "fallback")
+
+        latched = render(ready, **{"input_boolean.easee_smart_session_target_reached": "on"})
+        self.assertEqual((latched["state"], latched["floor_a"]), ("target_reached", 0))
+        target_met = {**ready, "plan_status": "target_met", "energy_envelope": []}
+        self.assertEqual(render(target_met)["state"], "target_reached")
+        # A target_met plan from before this session started must not pause the new session.
+        earlier = {**target_met, "evaluated_at_utc": "2026-11-19T11:49:00Z"}
+        self.assertEqual(render(earlier)["state"], "fallback")
+        # The planner timestamp is truncated to whole seconds, so the arm second still counts as current.
+        same_second = {**target_met, "evaluated_at_utc": "2026-11-19T11:50:00Z"}
+        self.assertEqual(render(same_second)["state"], "target_reached")
+
+        infeasible = {**ready, "plan_status": "infeasible"}
+        self.assertEqual(render(infeasible)["floor_a"], 15)
+        single_phase = {**infeasible, "inputs": {**ready["inputs"], "charging_phase_count": 1}}
+        self.assertEqual(render(single_phase)["floor_a"], 16)
+
+        stale = render({**ready, "evaluated_at_utc": "2026-11-19T11:30:00Z"})
+        self.assertEqual((stale["state"], stale["floor_a"]), ("fallback", None))
+        departed = render(ready, **{"input_datetime.easee_session_departure": "2026-11-19T11:59:00+00:00"})
+        self.assertEqual(departed["reason"], "departure passed")
+        self.assertEqual(render(ready, **{session_entity: "off"})["state"], "inactive")
+
+    def test_controller_uses_smart_floor_only_in_default_mode(self) -> None:
+        controller = yaml.safe_load(
+            (ROOT / "packages" / "easee_charging_controller_automations.yaml").read_text(encoding="utf-8")
+        )["automation"][0]
+        template = Environment(undefined=StrictUndefined).from_string(
+            controller["actions"][1]["choose"][0]["sequence"][0]["variables"]["new_current"]
+        )
+
+        def render(mode: str, control: str, floor: Any, p1_power: float = 0) -> float:
+            return float(template.render(
+                **controller["variables"],
+                current_mode=mode,
+                smart_control=control,
+                smart_floor_raw=floor,
+                p1_power_raw=str(p1_power),
+                home_batteries_power_raw="0",
+                current_setpoint_raw="0",
+                charger_max_current_raw="16",
+                car_minimum_current_raw="6",
+                schedule_state="off",
+                inside_schedule_min_raw="0",
+                outside_schedule_min_raw="6",
+                solar_max_raw="16",
+                boost_max_raw="16",
+                solar_only_min_raw="0",
+                solar_only_max_raw="16",
+                is_number=_is_number,
+            ).strip())
+
+        self.assertEqual(render("Default", "planned", 10), 10)
+        self.assertEqual(render("Default", "infeasible", 20), 16)
+        # A zero plan floor replaces the schedule minimum and leaves only solar surplus.
+        self.assertEqual(render("Default", "planned", 0), 0)
+        self.assertEqual(render("Default", "target_reached", 0, p1_power=-5000), 0)
+        self.assertEqual(render("Default", "fallback", None), 6)
+        self.assertEqual(render("Boost", "target_reached", 0), 16)
+        self.assertEqual(render("Solar only", "planned", 10), 0)
+
     @staticmethod
     def _flatten_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         flattened: list[dict[str, Any]] = []

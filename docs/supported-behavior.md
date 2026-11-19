@@ -8,7 +8,7 @@ The Proposed plan section also shows **Estimated peak EV grid power** beside the
 
 | Mode | Current behavior |
 |---|---|
-| **Default** | Normal operation. The weekly charging schedule selects which minimum-current setting applies. Live household-power feedback can still increase charging outside a schedule block when surplus is available. |
+| **Default** | Normal operation. The weekly charging schedule selects which minimum-current setting applies. Live household-power feedback can still increase charging outside a schedule block when surplus is available. An armed Smart session replaces the schedule minimum with its plan (see [Smart session control](#smart-session-control)). |
 | **Boost** | Requests the configured Boost current limit without following the schedule or solar-balancing target. |
 | **Solar only** | Follows live household-power readings and uses its own minimum and maximum current settings. The minimum should remain at 0 A when the intent is to avoid imposing a grid-powered charging floor. |
 
@@ -19,7 +19,7 @@ Boost and Solar only are session modes: after a stable disconnect, the system re
 - The weekly schedule is **not currently a hard off-window** in Default mode. It selects the inside- or outside-schedule minimum; it does not prevent solar-following behavior outside the schedule. In particular, the default outside-schedule minimum is 0 A, so the controller can still start charging from surplus outside scheduled blocks.
 - A nonzero minimum of at least the vehicle's 6 A start threshold is enforced as a floor and can cause grid import when household surplus is insufficient.
 - Solar only uses live feedback, not the Open-Meteo forecast. With a 0 A minimum it does not force a positive current floor, but the controller's periodic, ramp-limited response means this implementation should not be treated as a strict zero-grid-import guarantee during sudden changes.
-- The tariff and solar adapters feed a read-only planner observation, but planner results do not change the live charging limit.
+- An armed Smart session steers Default mode only. Boost and Solar only ignore the plan while selected.
 
 The hard schedule window for no-target operation and the strict Solar-only no-grid guarantee are target behaviors in the [migration plan](smart-charging-migration-plan.md) and [charging-mode ADR](adr/ADR-004-charging-mode-contract.md); they must not be assumed to be active until implemented and validated.
 
@@ -29,7 +29,19 @@ While a Smart session is active, Home Assistant combines the session, vehicle/si
 
 The planner spreads equally priced energy over available time to reduce the charging current, while retaining cheaper forecast solar and grid opportunities. Actual costs and grid peaks can differ from the forecast.
 
-This entity is read-only observation, not a charging control. The planned current and duration are estimates for the interval; the charger session-energy counter tracks actual delivered AC kWh since the session baseline, and planned energy is not counted as delivered. The planner uses the latest forecast but does not compare actual PV with forecast in Step 4A. Its history is available in Home Assistant and Developer Tools; it is not shown on the end-user dashboard and it does not write to Easee. The existing charging controller remains the sole Easee writer.
+The planner itself makes no charging decisions. The planned current and duration are estimates for the interval; the charger session-energy counter tracks actual delivered AC kWh since the session baseline, and planned energy is not counted as delivered. Each 15-minute replan uses the latest forecast and the measured delivery, so solar that falls short of the forecast is made up in later slots. The plan's history is available in Home Assistant and Developer Tools. The existing charging controller remains the sole Easee writer.
+
+## Smart session control
+
+While a Smart session is armed and the mode is Default, the controller follows the plan instead of the weekly schedule. The dashboard explains the current decision:
+
+- **Following plan:** during a planned slot, the current is held at least at the slot's planned current until that slot's energy has been delivered. Extra solar surplus can still raise it. Outside planned slots, only solar surplus charges the car.
+- **Target reached:** all charging, including solar, pauses until the car is unplugged or **Stop Smart Session** is pressed. Phones at home are notified.
+- **Target not reachable:** phones are notified and the car charges at its maximum until departure.
+- **Using the weekly schedule:** if the plan is missing, outdated, or unusable, the schedule applies and the target is not guaranteed. A notification appears if this lasts 2 minutes.
+- **Departure:** if the target has not been reached at the departure time, the session stops automatically and the usual Stop notification reports the estimated cost.
+
+Selecting Boost or Solar only keeps the session armed but overrides the plan while selected, and hides the Smart Charging Session card (including Stop) until Default is selected again. A Home Assistant restart ends an armed session, because the session flag is not restored.
 
 ## Proposed plans and cost estimates
 

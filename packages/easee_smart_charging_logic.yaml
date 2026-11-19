@@ -185,6 +185,117 @@ template:
             {% endif %}
             {{ ns.items }}
 
+  # Translates the armed session's plan into one control decision for the live controller and notifications.
+  - triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/1"
+      - trigger: state
+        entity_id:
+          - input_boolean.easee_smart_session_active
+          - input_boolean.easee_smart_session_target_reached
+          - input_datetime.easee_session_departure
+          - sensor.easee_smart_charging_plan
+          - sensor.easee_control_charger_session_energy
+    variables:
+      # Decides planned floor, target reached, infeasible maximum, or schedule fallback from the latest plan and measured energy.
+      smart_control: >-
+        {% set entity = 'sensor.easee_smart_charging_plan' %}
+        {% set now_ts = as_timestamp(now()) %}
+        {% set status = state_attr(entity, 'plan_status') %}
+        {% set inputs = state_attr(entity, 'inputs') %}
+        {% set inputs = inputs if inputs is mapping else {} %}
+        {% set envelope = state_attr(entity, 'energy_envelope') %}
+        {% set envelope = envelope if envelope is sequence and envelope is not string else [] %}
+        {% set evaluated_ts = as_timestamp(state_attr(entity, 'evaluated_at_utc'), 0) %}
+        {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) %}
+        {# Plans evaluated before this session started belong to an earlier session; evaluated_at_utc has whole-second precision. #}
+        {% set session_started_ts = as_timestamp(states.input_boolean.easee_smart_session_active.last_changed, 0) %}
+        {% set plan_current = evaluated_ts > 0 and evaluated_ts + 1 >= session_started_ts and now_ts - evaluated_ts <= 1200 %}
+        {% set result = namespace(state='fallback', floor_a=none, reason=none,
+                                  slot_end_utc=none, slot_allocated_kwh=none, slot_delivered_kwh=none) %}
+        {% if not is_state('input_boolean.easee_smart_session_active', 'on') %}
+          {% set result.state = 'inactive' %}
+        {# A reached target stays latched until the car is unplugged or the session is stopped. #}
+        {% elif is_state('input_boolean.easee_smart_session_target_reached', 'on') or
+                 (status == 'target_met' and plan_current) %}
+          {% set result.state = 'target_reached' %}
+          {% set result.floor_a = 0 %}
+        {% elif departure_ts <= now_ts %}
+          {% set result.reason = 'departure passed' %}
+        {% elif not plan_current %}
+          {% set result.reason = 'waiting for a plan evaluated in the last 20 minutes' %}
+        {% elif status == 'infeasible' %}
+          {# Best effort: charge at the selected vehicle's ceiling, bounded by the site maximum. #}
+          {% set site_max_a = states('sensor.easee_site_maximum_charger_current') | float(0) %}
+          {% set vehicle_kw = states('sensor.easee_selected_vehicle_maximum_ac_power') | float(0) %}
+          {% set phases = inputs.get('charging_phase_count') | int(0) %}
+          {% set vehicle_a = (vehicle_kw * 1000 / (phases * 230)) | round(0, 'floor') | int
+             if phases > 0 and vehicle_kw > 0 else site_max_a %}
+          {% if site_max_a > 0 %}
+            {% set result.state = 'infeasible' %}
+            {% set result.floor_a = [site_max_a, vehicle_a] | min | int %}
+          {% else %}
+            {% set result.reason = 'site maximum current unavailable' %}
+          {% endif %}
+        {% elif status == 'ready' %}
+          {% set slot = namespace(index=-1, item={}) %}
+          {% for item in envelope %}
+            {% if slot.index < 0 and
+                  as_timestamp(item.get('start_utc'), 0) <= now_ts and
+                  now_ts < as_timestamp(item.get('end_utc'), 0) %}
+              {% set slot.index = loop.index0 %}
+              {% set slot.item = item %}
+            {% endif %}
+          {% endfor %}
+          {% set current = states('sensor.easee_control_charger_session_energy') %}
+          {% set baseline = states('input_text.easee_session_energy_baseline_kwh') %}
+          {% set delivered_at_plan = inputs.get('measured_ac_energy_delivered_kwh') %}
+          {% if slot.index < 0 %}
+            {% set result.reason = 'no planned slot covers the current time' %}
+          {% elif not (is_number(current) and is_number(baseline) and is_number(delivered_at_plan) and
+                       current | float >= baseline | float and delivered_at_plan | float >= 0) %}
+            {% set result.reason = 'charger energy counter unavailable or reset' %}
+          {% else %}
+            {% set allocated_kwh = slot.item.get('allowed_energy_kwh') | float(0) %}
+            {# Energy since the plan was evaluated belongs to its first slot; a later slot only applies briefly before the next replan. #}
+            {% set delivered_kwh = [0, current | float - baseline | float - delivered_at_plan | float] | max
+               if slot.index == 0 else 0 %}
+            {% set result.state = 'planned' %}
+            {% set result.floor_a = slot.item.get('target_current_a') | int(0)
+               if allocated_kwh > 0 and delivered_kwh < allocated_kwh else 0 %}
+            {% set result.slot_end_utc = slot.item.get('end_utc') %}
+            {% set result.slot_allocated_kwh = allocated_kwh | round(3) %}
+            {% set result.slot_delivered_kwh = delivered_kwh | round(3) %}
+          {% endif %}
+        {% else %}
+          {% set errors = state_attr(entity, 'errors') %}
+          {% set result.reason = 'plan ' ~ (status or 'unavailable') ~
+             ((': ' ~ errors | join('; ')) if errors is sequence and errors is not string and errors | length > 0 else '') %}
+        {% endif %}
+        {{ {
+          'state': result.state,
+          'floor_a': result.floor_a,
+          'reason': result.reason,
+          'slot_end_utc': result.slot_end_utc,
+          'slot_allocated_kwh': result.slot_allocated_kwh,
+          'slot_delivered_kwh': result.slot_delivered_kwh
+        } }}
+    sensor:
+      # States: inactive, planned, target_reached, infeasible, or fallback; the controller uses them only in Default mode.
+      - name: Easee Smart Charging Control
+        default_entity_id: sensor.easee_smart_charging_control
+        unique_id: easee_smart_charging_control
+        icon: mdi:car-clock
+        state: "{{ smart_control.state }}"
+        attributes:
+          floor_a: "{{ smart_control.floor_a }}"
+          reason: "{{ smart_control.reason }}"
+          slot_end_utc: "{{ smart_control.slot_end_utc }}"
+          slot_allocated_kwh: "{{ smart_control.slot_allocated_kwh }}"
+          slot_delivered_kwh: "{{ smart_control.slot_delivered_kwh }}"
+
 script:
   # Samples charger and whole-home energy counters, then records an explicitly approximate session-cost increment.
   easee_update_session_cost_estimate:
@@ -646,6 +757,11 @@ script:
   # Sends the final estimate before stopping, then resets session values and mode.
   easee_stop_smart_session:
     alias: Easee Stop Smart Session
+    fields:
+      reason:
+        name: Stop reason
+        description: "manual (default) or departure."
+        required: false
     sequence:
       - action: script.easee_update_session_cost_estimate
       - variables:
@@ -672,7 +788,8 @@ script:
               data:
                 title: Smart charging session stopped
                 message: >-
-                  {{ states('input_select.easee_session_vehicle') }} session ended manually.
+                  {{ states('input_select.easee_session_vehicle') }} session
+                  {{ 'ended at departure' if reason | default('manual') == 'departure' else 'ended manually' }}.
                   The requested target was {{ session_target_soc }}% by {{ session_departure }};
                   reaching that target is not measured by this integration.
                   Estimated cost so far:
@@ -744,6 +861,9 @@ automation:
         {% endfor %}
         {{ ns.services | unique | list }}
     actions:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: easee_smart_plan_fallback
       - repeat:
           for_each: "{{ home_notify_services }}"
           sequence:
@@ -1014,3 +1134,186 @@ automation:
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.easee_smart_session_active
+
+  # Clears the target-reached latch and any schedule-fallback warning whenever a session starts or ends, including after an unplug.
+  - id: easee_clear_smart_session_target_reached
+    alias: "Easee: clear smart-session target latch"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.easee_smart_session_active
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.easee_smart_session_target_reached
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: easee_smart_plan_fallback
+
+  # Ends a session that is still pursuing its target when the departure time arrives.
+  - id: easee_stop_smart_session_at_departure
+    alias: "Easee: stop smart session at departure"
+    description: >-
+      Stops the session at departure with the usual Stop notification; a
+      reached target stays paused until the car is unplugged instead.
+    mode: single
+    triggers:
+      - trigger: time
+        at: input_datetime.easee_session_departure
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_target_reached
+        state: "off"
+      - condition: template
+        value_template: "{{ not is_state('sensor.easee_smart_charging_control', 'target_reached') }}"
+    actions:
+      - action: script.easee_stop_smart_session
+        data:
+          reason: departure
+
+  # Latches a reached target and tells home phones when the controller's Smart decision changes.
+  - id: easee_notify_smart_charging_control
+    alias: "Easee: notify smart charging control changes"
+    description: >-
+      Notifies when the target is reached, becomes unreachable, or the plan
+      falls back to the weekly schedule; brief infeasible/fallback states are ignored.
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: sensor.easee_smart_charging_control
+        to: target_reached
+        id: target_reached
+      - trigger: state
+        entity_id: sensor.easee_smart_charging_control
+        to: infeasible
+        for: "00:01:00"
+        id: infeasible
+      - trigger: state
+        entity_id: sensor.easee_smart_charging_control
+        to: fallback
+        for: "00:02:00"
+        id: fallback
+      - trigger: state
+        entity_id: sensor.easee_smart_charging_control
+        to: planned
+        id: planned
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "on"
+    variables:
+      vehicle: "{{ states('input_select.easee_session_vehicle') }}"
+      control_reason: "{{ state_attr('sensor.easee_smart_charging_control', 'reason') }}"
+      control_floor_a: "{{ state_attr('sensor.easee_smart_charging_control', 'floor_a') }}"
+      # Targets the phones of residents who are currently home, matching the other session notifications.
+      home_notify_services: >-
+        {% set ns = namespace(services=[]) %}
+        {% for entity_id in integration_entities('mobile_app') %}
+          {% if entity_id.startswith('device_tracker.') and is_state(entity_id, 'home') %}
+            {% set device_name = device_attr(entity_id, 'name') %}
+            {% if device_name %}
+              {% set ns.services = ns.services + ['notify.mobile_app_' ~ slugify(device_name)] %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.services | unique | list }}
+    actions:
+      - choose:
+          # Keeps charging paused after the target, even if a later replan stops reporting target_met.
+          - conditions:
+              - condition: trigger
+                id: target_reached
+            sequence:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: easee_smart_plan_fallback
+              - if:
+                  - condition: state
+                    entity_id: input_boolean.easee_smart_session_target_reached
+                    state: "off"
+                then:
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: input_boolean.easee_smart_session_target_reached
+                  - repeat:
+                      for_each: "{{ home_notify_services }}"
+                      sequence:
+                        - action: "{{ repeat.item }}"
+                          continue_on_error: true
+                          data:
+                            title: Smart charging target reached
+                            message: >-
+                              {{ vehicle }} reached the planned
+                              {{ states('input_number.easee_session_target_soc_percent') | int }}% target.
+                              Charging is paused until the car is unplugged; press Stop
+                              Smart Session to resume normal charging.
+                            data:
+                              tag: easee_smart_session
+                              group: easee_charging
+                              url: /lovelace/laden
+                              clickAction: /lovelace/laden
+          # Reports that the target cannot be reached and charging runs at the vehicle maximum.
+          - conditions:
+              - condition: trigger
+                id: infeasible
+            sequence:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: easee_smart_plan_fallback
+              - repeat:
+                  for_each: "{{ home_notify_services }}"
+                  sequence:
+                    - action: "{{ repeat.item }}"
+                      continue_on_error: true
+                      data:
+                        title: Smart charging target no longer reachable
+                        message: >-
+                          {{ vehicle }} cannot reach
+                          {{ states('input_number.easee_session_target_soc_percent') | int }}% by departure.
+                          Charging at the maximum of {{ control_floor_a }} A until departure.
+                        data:
+                          tag: easee_smart_session
+                          group: easee_charging
+                          url: /lovelace/laden
+                          clickAction: /lovelace/laden
+          # Reports a schedule fallback; a passed departure is handled by the departure stop instead.
+          - conditions:
+              - condition: trigger
+                id: fallback
+              - condition: template
+                value_template: "{{ control_reason != 'departure passed' }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: easee_smart_plan_fallback
+                  title: Easee smart session is using the weekly schedule
+                  message: >-
+                    The smart plan cannot be followed ({{ control_reason }}).
+                    The controller uses the weekly schedule until the plan is valid again;
+                    the target is not guaranteed.
+              - repeat:
+                  for_each: "{{ home_notify_services }}"
+                  sequence:
+                    - action: "{{ repeat.item }}"
+                      continue_on_error: true
+                      data:
+                        title: Smart charging plan unavailable
+                        message: >-
+                          {{ vehicle }}: the plan cannot be followed ({{ control_reason }}).
+                          Using the weekly schedule until it recovers; the target is not guaranteed.
+                        data:
+                          tag: easee_smart_session
+                          group: easee_charging
+                          url: /lovelace/laden
+                          clickAction: /lovelace/laden
+          # Clears the fallback notice once the plan is followed again.
+          - conditions:
+              - condition: trigger
+                id: planned
+            sequence:
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: easee_smart_plan_fallback

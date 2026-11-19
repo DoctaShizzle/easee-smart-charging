@@ -123,315 +123,346 @@ cards:
             name: Mode
           - entity: sensor.easee_dynamic_current_readonly
             name: Dynamic Current
+  # Smart sessions follow the plan only in Default mode, so the session card is hidden in other modes.
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: sensor.easee_charging_mode_readonly
+        state: Default
+    card:
+      type: vertical-stack
+      cards:
+          - type: entities
+            title: Smart Charging Session
+            show_header_toggle: false
+            entities:
+              - entity: binary_sensor.easee_smart_session_active
+                name: Smart session active
+              - entity: input_select.easee_session_vehicle
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                row:
+                  entity: sensor.easee_selected_vehicle_maximum_ac_power
+                  name: Vehicle AC ceiling
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                row:
+                  entity: input_number.easee_session_start_soc_percent
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                row:
+                  entity: input_number.easee_session_target_soc_percent
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                row:
+                  entity: input_datetime.easee_session_departure
+              # Proposal controls appear only while a connected, selected vehicle can still be armed.
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: binary_sensor.easee_charger_connected
+                    state: "on"
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "off"
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                row:
+                  type: section
+                  label: Proposed plan
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: binary_sensor.easee_charger_connected
+                    state: "on"
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "off"
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                row:
+                  entity: number.easee_proposed_target_soc
+                  name: Proposed target SoC
+                  tap_action:
+                    action: none
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: binary_sensor.easee_charger_connected
+                    state: "on"
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "off"
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                row:
+                  entity: number.easee_proposed_departure_delay
+                  name: Delay departure by
+                  tap_action:
+                    action: none
+              # Forecast estimate rows appear only for plans that can produce numbers.
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: binary_sensor.easee_charger_connected
+                    state: "on"
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "off"
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                  - condition: state
+                    entity: sensor.easee_smart_charging_proposal
+                    state:
+                      - ready
+                      - target_met
+                row:
+                  type: attribute
+                  entity: sensor.easee_smart_charging_proposal
+                  attribute: estimated_grid_cost_eur
+                  name: Estimated grid cost
+                  prefix: "€ "
+                  icon: mdi:transmission-tower-import
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: binary_sensor.easee_charger_connected
+                    state: "on"
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "off"
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                  - condition: state
+                    entity: sensor.easee_smart_charging_proposal
+                    state:
+                      - ready
+                      - target_met
+                row:
+                  type: attribute
+                  entity: sensor.easee_smart_charging_proposal
+                  attribute: estimated_forgone_export_eur
+                  name: Estimated forgone export value
+                  prefix: "€ "
+                  icon: mdi:transmission-tower-export
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: binary_sensor.easee_charger_connected
+                    state: "on"
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "off"
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                  - condition: state
+                    entity: sensor.easee_smart_charging_proposal
+                    state:
+                      - ready
+                      - target_met
+                row:
+                  type: attribute
+                  entity: sensor.easee_smart_charging_proposal
+                  attribute: estimated_total_cost_eur
+                  name: Forecast total
+                  prefix: "€ "
+                  icon: mdi:cash
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: binary_sensor.easee_charger_connected
+                    state: "on"
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "off"
+                  - condition: state
+                    entity: input_select.easee_session_vehicle
+                    state_not: Select vehicle
+                  - condition: state
+                    entity: sensor.easee_smart_charging_proposal
+                    state:
+                      - ready
+                      - target_met
+                row:
+                  type: attribute
+                  entity: sensor.easee_smart_charging_proposal
+                  attribute: estimated_peak_grid_power_kw
+                  name: Estimated peak EV grid power
+                  suffix: " kW"
+                  icon: mdi:transmission-tower-import
+              # Live cost rows appear only while a Smart session is active.
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "on"
+                row:
+                  type: section
+                  label: Active session
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "on"
+                row:
+                  type: attribute
+                  entity: sensor.easee_smart_charging_plan
+                  attribute: estimated_grid_cost_eur
+                  name: Remaining grid cost
+                  prefix: "€ "
+                  icon: mdi:transmission-tower-import
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "on"
+                row:
+                  type: attribute
+                  entity: sensor.easee_smart_charging_plan
+                  attribute: estimated_forgone_export_eur
+                  name: Remaining forgone export value
+                  prefix: "€ "
+                  icon: mdi:transmission-tower-export
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "on"
+                row:
+                  type: attribute
+                  entity: sensor.easee_smart_charging_plan
+                  attribute: estimated_total_cost_eur
+                  name: Remaining total
+                  prefix: "€ "
+                  icon: mdi:cash
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "on"
+                row:
+                  entity: sensor.easee_session_estimated_cost
+                  name: Accumulated cost
+              - type: conditional
+                conditions:
+                  - condition: state
+                    entity: input_boolean.easee_smart_session_active
+                    state: "on"
+                row:
+                  type: simple-entity
+                  entity: input_text.easee_session_cost_status
+                  name: Cost tracking
+                  icon: mdi:meter-electric
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: binary_sensor.easee_charger_connected
+                state: "on"
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "off"
+              - condition: state
+                entity: input_select.easee_session_vehicle
+                state_not: Select vehicle
+            card:
+              type: markdown
+              text_only: true
+              content: |
+                {% set status = states('sensor.easee_smart_charging_proposal') %}
+                {% set reason = state_attr('sensor.easee_smart_charging_proposal', 'status_message') %}
+                {% set alert = {'ready': 'success', 'target_met': 'success', 'infeasible': 'error', 'departure_passed': 'error'}.get(status, 'warning') %}
+                {% set label = {'ready': 'Plan ready', 'target_met': 'Target already met', 'infeasible': 'Target not reachable', 'departure_passed': 'Departure in the past'}.get(status, 'Plan unavailable') %}
+                <ha-alert alert-type="{{ alert }}">{{ label }}{% if reason and alert != 'success' %}: {{ reason }}{% endif %}</ha-alert>
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: binary_sensor.easee_charger_connected
+                state: "on"
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "off"
+              - condition: state
+                entity: input_select.easee_session_vehicle
+                state_not: Select vehicle
+              - condition: state
+                entity: sensor.easee_smart_charging_proposal
+                state:
+                  - ready
+                  - target_met
+            card:
+              type: button
+              name: Arm Proposed Smart Session
+              icon: mdi:car-clock
+              tap_action:
+                action: call-service
+                service: script.easee_start_smart_session
+          # Explains how the live controller is following the armed session's plan.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "on"
+            card:
+              type: markdown
+              text_only: true
+              content: |
+                {% set control = states('sensor.easee_smart_charging_control') %}
+                {% set floor_a = state_attr('sensor.easee_smart_charging_control', 'floor_a') | int(0) %}
+                {% set reason = state_attr('sensor.easee_smart_charging_control', 'reason') %}
+                {% if control == 'planned' %}
+                <ha-alert alert-type="success">Following plan: {{ 'at least ' ~ floor_a ~ ' A now' if floor_a > 0 else 'solar surplus only right now' }}.</ha-alert>
+                {% elif control == 'target_reached' %}
+                <ha-alert alert-type="success">Target reached: charging paused until the car is unplugged or the session is stopped.</ha-alert>
+                {% elif control == 'infeasible' %}
+                <ha-alert alert-type="warning">Target not reachable by departure: charging at {{ floor_a }} A.</ha-alert>
+                {% else %}
+                <ha-alert alert-type="warning">Using the weekly schedule{{ ': ' ~ reason if reason else '' }}.</ha-alert>
+                {% endif %}
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "on"
+              - condition: state
+                entity: sensor.easee_control_charger_status
+                state_not: disconnected
+            card:
+              type: button
+              name: Stop Smart Session
+              icon: mdi:stop-circle-outline
+              tap_action:
+                action: call-service
+                service: script.easee_stop_smart_session
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.easee_control_charger_status
+                state: unavailable
+            card:
+              type: markdown
+              text_only: true
+              content: >-
+                <ha-alert alert-type="warning">Charger status unavailable: arming is disabled until a connected state can be confirmed. An active session can still be stopped.</ha-alert>
   - type: vertical-stack
     cards:
-      - type: entities
-        title: Smart Charging Session
-        show_header_toggle: false
-        entities:
-          - entity: binary_sensor.easee_smart_session_active
-            name: Smart session active
-          - entity: input_select.easee_session_vehicle
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-            row:
-              entity: sensor.easee_selected_vehicle_maximum_ac_power
-              name: Vehicle AC ceiling
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-            row:
-              entity: input_number.easee_session_start_soc_percent
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-            row:
-              entity: input_number.easee_session_target_soc_percent
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-            row:
-              entity: input_datetime.easee_session_departure
-          # Proposal controls appear only while a connected, selected vehicle can still be armed.
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: binary_sensor.easee_charger_connected
-                state: "on"
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "off"
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-            row:
-              type: section
-              label: Proposed plan
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: binary_sensor.easee_charger_connected
-                state: "on"
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "off"
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-            row:
-              entity: number.easee_proposed_target_soc
-              name: Proposed target SoC
-              tap_action:
-                action: none
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: binary_sensor.easee_charger_connected
-                state: "on"
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "off"
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-            row:
-              entity: number.easee_proposed_departure_delay
-              name: Delay departure by
-              tap_action:
-                action: none
-          # Forecast estimate rows appear only for plans that can produce numbers.
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: binary_sensor.easee_charger_connected
-                state: "on"
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "off"
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-              - condition: state
-                entity: sensor.easee_smart_charging_proposal
-                state:
-                  - ready
-                  - target_met
-            row:
-              type: attribute
-              entity: sensor.easee_smart_charging_proposal
-              attribute: estimated_grid_cost_eur
-              name: Estimated grid cost
-              prefix: "€ "
-              icon: mdi:transmission-tower-import
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: binary_sensor.easee_charger_connected
-                state: "on"
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "off"
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-              - condition: state
-                entity: sensor.easee_smart_charging_proposal
-                state:
-                  - ready
-                  - target_met
-            row:
-              type: attribute
-              entity: sensor.easee_smart_charging_proposal
-              attribute: estimated_forgone_export_eur
-              name: Estimated forgone export value
-              prefix: "€ "
-              icon: mdi:transmission-tower-export
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: binary_sensor.easee_charger_connected
-                state: "on"
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "off"
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-              - condition: state
-                entity: sensor.easee_smart_charging_proposal
-                state:
-                  - ready
-                  - target_met
-            row:
-              type: attribute
-              entity: sensor.easee_smart_charging_proposal
-              attribute: estimated_total_cost_eur
-              name: Forecast total
-              prefix: "€ "
-              icon: mdi:cash
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: binary_sensor.easee_charger_connected
-                state: "on"
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "off"
-              - condition: state
-                entity: input_select.easee_session_vehicle
-                state_not: Select vehicle
-              - condition: state
-                entity: sensor.easee_smart_charging_proposal
-                state:
-                  - ready
-                  - target_met
-            row:
-              type: attribute
-              entity: sensor.easee_smart_charging_proposal
-              attribute: estimated_peak_grid_power_kw
-              name: Estimated peak EV grid power
-              suffix: " kW"
-              icon: mdi:transmission-tower-import
-          # Live cost rows appear only while a Smart session is active.
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "on"
-            row:
-              type: section
-              label: Active session
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "on"
-            row:
-              type: attribute
-              entity: sensor.easee_smart_charging_plan
-              attribute: estimated_grid_cost_eur
-              name: Remaining grid cost
-              prefix: "€ "
-              icon: mdi:transmission-tower-import
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "on"
-            row:
-              type: attribute
-              entity: sensor.easee_smart_charging_plan
-              attribute: estimated_forgone_export_eur
-              name: Remaining forgone export value
-              prefix: "€ "
-              icon: mdi:transmission-tower-export
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "on"
-            row:
-              type: attribute
-              entity: sensor.easee_smart_charging_plan
-              attribute: estimated_total_cost_eur
-              name: Remaining total
-              prefix: "€ "
-              icon: mdi:cash
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "on"
-            row:
-              entity: sensor.easee_session_estimated_cost
-              name: Accumulated cost
-          - type: conditional
-            conditions:
-              - condition: state
-                entity: input_boolean.easee_smart_session_active
-                state: "on"
-            row:
-              type: simple-entity
-              entity: input_text.easee_session_cost_status
-              name: Cost tracking
-              icon: mdi:meter-electric
-      - type: conditional
-        conditions:
-          - condition: state
-            entity: binary_sensor.easee_charger_connected
-            state: "on"
-          - condition: state
-            entity: input_boolean.easee_smart_session_active
-            state: "off"
-          - condition: state
-            entity: input_select.easee_session_vehicle
-            state_not: Select vehicle
-        card:
-          type: markdown
-          text_only: true
-          content: |
-            {% set status = states('sensor.easee_smart_charging_proposal') %}
-            {% set reason = state_attr('sensor.easee_smart_charging_proposal', 'status_message') %}
-            {% set alert = {'ready': 'success', 'target_met': 'success', 'infeasible': 'error', 'departure_passed': 'error'}.get(status, 'warning') %}
-            {% set label = {'ready': 'Plan ready', 'target_met': 'Target already met', 'infeasible': 'Target not reachable', 'departure_passed': 'Departure in the past'}.get(status, 'Plan unavailable') %}
-            <ha-alert alert-type="{{ alert }}">{{ label }}{% if reason and alert != 'success' %}: {{ reason }}{% endif %}</ha-alert>
-      - type: conditional
-        conditions:
-          - condition: state
-            entity: binary_sensor.easee_charger_connected
-            state: "on"
-          - condition: state
-            entity: input_boolean.easee_smart_session_active
-            state: "off"
-          - condition: state
-            entity: input_select.easee_session_vehicle
-            state_not: Select vehicle
-          - condition: state
-            entity: sensor.easee_smart_charging_proposal
-            state:
-              - ready
-              - target_met
-        card:
-          type: button
-          name: Arm Proposed Smart Session
-          icon: mdi:car-clock
-          tap_action:
-            action: call-service
-            service: script.easee_start_smart_session
-      - type: conditional
-        conditions:
-          - condition: state
-            entity: input_boolean.easee_smart_session_active
-            state: "on"
-          - condition: state
-            entity: sensor.easee_control_charger_status
-            state_not: disconnected
-        card:
-          type: button
-          name: Stop Smart Session
-          icon: mdi:stop-circle-outline
-          tap_action:
-            action: call-service
-            service: script.easee_stop_smart_session
-      - type: conditional
-        conditions:
-          - condition: state
-            entity: sensor.easee_control_charger_status
-            state: unavailable
-        card:
-          type: markdown
-          text_only: true
-          content: >-
-            <ha-alert alert-type="warning">Charger status unavailable: arming is disabled until a connected state can be confirmed. An active session can still be stopped.</ha-alert>
       - type: history-graph
         title: Easee – power & mode
         hours_to_show: 6

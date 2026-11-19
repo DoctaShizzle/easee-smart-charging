@@ -39,7 +39,7 @@ The display label versus internal mode value (`Default` or `Smart`) remains an i
 
 ## Implementation Notes
 - [x] The current controller retains Default, Boost, and Solar-only behavior.
-- [ ] Implement and validate target-session behavior and missing-data handling.
+- [ ] Implement and validate target-session behavior and missing-data handling. Implemented in Step 4B (planned floor; schedule fallback with notification; 0 A hold after the target is reached; vehicle maximum when infeasible; auto-stop at departure). Home Assistant session validation is pending.
 - [ ] Resolve the display label versus internal mode value before changing the mode selector.
 
 ## Metadata

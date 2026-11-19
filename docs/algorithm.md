@@ -26,7 +26,7 @@ These are control-loop tuning values and are separate from the vehicle's configu
 
 | Mode | Lower bound | Upper bound |
 |---|---|---|
-| Default | Inside-schedule minimum when `schedule.easee_charging_schedule` is on; outside-schedule minimum otherwise | Default solar maximum, but never below the selected floor |
+| Default | Inside-schedule minimum when `schedule.easee_charging_schedule` is on; outside-schedule minimum otherwise. During an armed Smart session, the Smart control floor replaces the schedule minimum (see [Smart-session control](#smart-session-control)). | Default solar maximum, but never below the selected floor; 0 A once a Smart-session target is reached |
 | Boost | Not used for feedback balancing | Configured Boost maximum, applied directly |
 | Solar only | Configured Solar-only minimum | Configured Solar-only maximum |
 
@@ -210,7 +210,7 @@ Each `energy_envelope` entry contains:
 | `estimated_forgone_export_eur` | EUR | `estimated_solar_energy_kwh × export_price_eur_per_kwh`; this is an opportunity cost, not a grid bill. |
 | `estimated_net_cost_eur` | EUR | Sum of estimated grid expenditure and forgone export value. It is a forecast, not an all-in bill. |
 
-The Step 4A sensor state is the first/current slot's `target_current_a` in A (0 when the target is met). Its attributes retain the target current, allocated AC energy, estimated power, and planned active window for every slot. The target is the whole-amp limit that a future Smart controller should set for the planned slot; it is the baseline target that live surplus feedback may raise. Step 4A only records it and makes no Easee writes. The planner already handles partial interval time, partial energy allocations, and the EV minimum-current threshold by shortening the planned active window.
+The Step 4A sensor state is the first/current slot's `target_current_a` in A (0 when the target is met). Its attributes retain the target current, allocated AC energy, estimated power, and planned active window for every slot. The target is the whole-amp floor that the live controller applies during an armed Smart session; live surplus feedback may raise it. The planner already handles partial interval time, partial energy allocations, and the EV minimum-current threshold by shortening the planned active window.
 
 ## Planner observation
 
@@ -218,9 +218,30 @@ The Step 4A sensor state is the first/current slot's `target_current_a` in A (0 
 
 The session departure helper is normalized to the selected local minute, with seconds `00`, after edits and restoration. Start validation, planner observation, and the tariff adapter's default departure also use that minute; an explicitly supplied tariff-adapter end time retains its seconds. Stop resets the helper to the current local minute.
 
-The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes. Its state is the first/current interval's planned whole-amp target (0 when the target is met); its attributes preserve the planner status, source timestamps and metadata, input snapshot, errors, and complete energy/current/window envelope. The sensor is for Home Assistant history and Developer Tools, is not added to Lovelace, and does not issue or trigger an Easee write. The existing controller remains the only Easee writer until a separately accepted live-integration phase consumes planner output.
+The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes. Its state is the first/current interval's planned whole-amp target (0 when the target is met); its attributes preserve the planner status, source timestamps and metadata, input snapshot, errors, and complete energy/current/window envelope. The sensor is for Home Assistant history and Developer Tools, is not added to Lovelace, and does not issue or trigger an Easee write; the live controller consumes it only through the Smart-session control decision below.
 
-The existing controller derives amperage from real-time P1 and home-battery power feedback; it does not yet consume the planner's target-current schedule. Step 4A recalculates from the latest forecast and measured charger-delivered energy, but does not compare actual PV generation with forecast. Step 4B must apply the plan's target current and active window, stop or replan using measured delivery rather than blindly relying on estimated duration, allow real-time surplus feedback to raise current above the planned target, and preserve the existing current limits.
+Step 4A recalculates from the latest forecast and measured charger-delivered energy, but does not compare actual PV generation with forecast; the 15-minute replan with measured energy corrects for that deviation.
+
+## Smart-session control
+
+`sensor.easee_smart_charging_control` reevaluates every minute and whenever the session, target latch, departure, plan, or charger session energy changes. It accepts only a plan evaluated after the session started and within the last 20 minutes, and produces one decision in its state with `floor_a`, `reason`, and current-slot energy attributes:
+
+| State | Condition | Default-mode effect |
+|---|---|---|
+| `inactive` | No Smart session | Schedule floor, as before |
+| `target_reached` | Latched target, or a current `target_met` plan | 0 A, including solar surplus, until unplug or Stop |
+| `planned` | Current `ready` plan with a slot covering now | Slot `target_current_a` as the floor until the slot's allocation is measured, then 0 A |
+| `infeasible` | Current `infeasible` plan | Floor at the vehicle ceiling (`floor(kW × 1000 / (phases × 230 V))`), capped at the site maximum |
+| `fallback` | Missing, stale, earlier-session, or unavailable plan; invalid/reset energy counter; no covering slot; departure passed | Schedule floor; the target is not guaranteed |
+
+For the first envelope slot, which starts at the plan's evaluation time, delivered energy is `session counter − baseline − measured_ac_energy_delivered_kwh` from the plan inputs. A later slot can apply only briefly before the next quarter-hour replan, so its allocation is used as-is. The controller keeps its feedback, ramp, solar cap, and EV-minimum hysteresis: measured surplus can raise the current above the floor, and a floor of 0 A leaves surplus-only charging. Boost and Solar only ignore the Smart decision.
+
+Notifications and lifecycle automations:
+
+- **Target reached:** sets `input_boolean.easee_smart_session_target_reached` and notifies phones at home. The latch keeps charging paused even if a later replan no longer reports `target_met`. The latch clears whenever the session starts or ends.
+- **Infeasible:** after 1 minute, notifies that the target cannot be reached and charging runs at the reported maximum.
+- **Fallback:** after 2 minutes (except a passed departure), raises the `easee_smart_plan_fallback` persistent notification and a phone notification. The persistent notification is dismissed when the plan is followed or the target is reached.
+- **Departure:** at the departure time, an active session whose target was not reached is stopped through `script.easee_stop_smart_session` with `reason: departure`, which reports the final cost estimate. A reached target remains paused until unplug or Stop.
 
 ## Proposed plans and cost estimates
 
