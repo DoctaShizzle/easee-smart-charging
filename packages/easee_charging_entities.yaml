@@ -18,22 +18,22 @@ input_number:
     step: 1
     unit_of_measurement: "%"
     mode: box
-  # Lets the user preview a different target without overwriting the entered session target.
+  # Stores the proposed target SoC; the dashboard edits it through number.easee_proposed_target_soc.
   easee_session_proposed_target_soc_percent:
-    name: Easee Proposed Target SoC
+    name: Easee Proposed Target SoC Value
     min: 0
     max: 100
     initial: 100
     step: 1
     unit_of_measurement: "%"
     mode: slider
-  # Adds an explicit delay to the entered departure; the planner rejects delays beyond its validated forecast.
+  # Stores the departure delay in minutes (whole hours); the dashboard edits it through number.easee_proposed_departure_delay.
   easee_session_departure_delay_minutes:
-    name: Easee Proposed Departure Delay
+    name: Easee Proposed Departure Delay Value
     min: 0
-    max: 4320
+    max: 1440
     initial: 0
-    step: 15
+    step: 60
     unit_of_measurement: min
     mode: slider
   # Stores the last accepted charger and whole-home meter counters for 15-minute cost sampling.
@@ -120,6 +120,11 @@ input_datetime:
     name: Easee Session Departure
     has_date: true
     has_time: true
+  # Stores the zero-delay departure so the slider can move both ways without compounding its offset.
+  easee_session_departure_reference:
+    name: Easee Session Departure Reference
+    has_date: true
+    has_time: true
   # Stores the last successfully sampled time for gap and counter-reset detection.
   easee_session_cost_last_sample:
     name: Easee Session Cost Last Sample
@@ -127,6 +132,46 @@ input_datetime:
     has_time: true
 
 template:
+  - number:
+      # Fronts the proposed target SoC with a slider whose minimum follows start SoC + 1%.
+      - name: Easee Proposed Target SoC
+        unique_id: easee_proposed_target_soc_slider
+        icon: mdi:battery-charging-high
+        unit_of_measurement: "%"
+        state: "{{ states('input_number.easee_session_proposed_target_soc_percent') | float(0) }}"
+        min: "{{ [states('input_number.easee_session_start_soc_percent') | int(0) + 1, 100] | min }}"
+        max: 100
+        step: 1
+        set_value:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.easee_session_proposed_target_soc_percent
+            data:
+              value: "{{ value }}"
+
+      # Fronts the departure delay with a whole-hour slider that ends at the last hour covered by the solar forecast.
+      - name: Easee Proposed Departure Delay
+        unique_id: easee_proposed_departure_delay_slider
+        icon: mdi:clock-plus-outline
+        unit_of_measurement: h
+        state: "{{ (states('input_number.easee_session_departure_delay_minutes') | int(0) / 60) | round(0) | int }}"
+        min: 0
+        max: >-
+          {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure_reference'), 0) %}
+          {% set forecast_end_ts = as_timestamp(state_attr('sensor.easee_normalized_solar_forecast', 'forecast_end_utc'), 0) %}
+          {% if departure_ts > 0 and forecast_end_ts > 0 %}
+            {{ [[((forecast_end_ts - departure_ts) // 3600) | int, 0] | max, 24] | min }}
+          {% else %}
+            24
+          {% endif %}
+        step: 1
+        set_value:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.easee_session_departure_delay_minutes
+            data:
+              value: "{{ (value | int) * 60 }}"
+
   - binary_sensor:
       # Exposes the internal session flag as a read-only status entity.
       - name: Easee Smart Session Active

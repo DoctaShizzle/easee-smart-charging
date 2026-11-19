@@ -188,8 +188,10 @@ cards:
                 entity: input_select.easee_session_vehicle
                 state_not: Select vehicle
             row:
-              entity: input_number.easee_session_proposed_target_soc_percent
+              entity: number.easee_proposed_target_soc
               name: Proposed target SoC
+              tap_action:
+                action: none
           - type: conditional
             conditions:
               - condition: state
@@ -202,8 +204,11 @@ cards:
                 entity: input_select.easee_session_vehicle
                 state_not: Select vehicle
             row:
-              entity: input_number.easee_session_departure_delay_minutes
+              entity: number.easee_proposed_departure_delay
               name: Delay departure by
+              tap_action:
+                action: none
+          # Forecast estimate rows appear only for plans that can produce numbers.
           - type: conditional
             conditions:
               - condition: state
@@ -215,9 +220,150 @@ cards:
               - condition: state
                 entity: input_select.easee_session_vehicle
                 state_not: Select vehicle
+              - condition: state
+                entity: sensor.easee_smart_charging_proposal
+                state:
+                  - ready
+                  - target_met
             row:
+              type: attribute
               entity: sensor.easee_smart_charging_proposal
-              name: Plan status
+              attribute: estimated_grid_cost_eur
+              name: Estimated grid cost
+              prefix: "€ "
+              icon: mdi:transmission-tower-import
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: binary_sensor.easee_charger_connected
+                state: "on"
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "off"
+              - condition: state
+                entity: input_select.easee_session_vehicle
+                state_not: Select vehicle
+              - condition: state
+                entity: sensor.easee_smart_charging_proposal
+                state:
+                  - ready
+                  - target_met
+            row:
+              type: attribute
+              entity: sensor.easee_smart_charging_proposal
+              attribute: estimated_forgone_export_eur
+              name: Estimated forgone export value
+              prefix: "€ "
+              icon: mdi:transmission-tower-export
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: binary_sensor.easee_charger_connected
+                state: "on"
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "off"
+              - condition: state
+                entity: input_select.easee_session_vehicle
+                state_not: Select vehicle
+              - condition: state
+                entity: sensor.easee_smart_charging_proposal
+                state:
+                  - ready
+                  - target_met
+            row:
+              type: attribute
+              entity: sensor.easee_smart_charging_proposal
+              attribute: estimated_total_cost_eur
+              name: Forecast total
+              prefix: "€ "
+              icon: mdi:cash
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: binary_sensor.easee_charger_connected
+                state: "on"
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "off"
+              - condition: state
+                entity: input_select.easee_session_vehicle
+                state_not: Select vehicle
+              - condition: state
+                entity: sensor.easee_smart_charging_proposal
+                state:
+                  - ready
+                  - target_met
+            row:
+              type: attribute
+              entity: sensor.easee_smart_charging_proposal
+              attribute: estimated_peak_grid_power_kw
+              name: Estimated peak EV grid power
+              suffix: " kW"
+              icon: mdi:transmission-tower-import
+          # Live cost rows appear only while a Smart session is active.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "on"
+            row:
+              type: section
+              label: Active session
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "on"
+            row:
+              type: attribute
+              entity: sensor.easee_smart_charging_plan
+              attribute: estimated_grid_cost_eur
+              name: Remaining grid cost
+              prefix: "€ "
+              icon: mdi:transmission-tower-import
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "on"
+            row:
+              type: attribute
+              entity: sensor.easee_smart_charging_plan
+              attribute: estimated_forgone_export_eur
+              name: Remaining forgone export value
+              prefix: "€ "
+              icon: mdi:transmission-tower-export
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "on"
+            row:
+              type: attribute
+              entity: sensor.easee_smart_charging_plan
+              attribute: estimated_total_cost_eur
+              name: Remaining total
+              prefix: "€ "
+              icon: mdi:cash
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "on"
+            row:
+              entity: sensor.easee_session_estimated_cost
+              name: Accumulated cost
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: input_boolean.easee_smart_session_active
+                state: "on"
+            row:
+              type: simple-entity
+              entity: input_text.easee_session_cost_status
+              name: Cost tracking
+              icon: mdi:meter-electric
       - type: conditional
         conditions:
           - condition: state
@@ -231,19 +377,13 @@ cards:
             state_not: Select vehicle
         card:
           type: markdown
+          text_only: true
           content: |
             {% set status = states('sensor.easee_smart_charging_proposal') %}
-            {% set reasons = state_attr('sensor.easee_smart_charging_proposal', 'errors') or [] %}
-            {% if status not in ['ready', 'target_met'] %}
-            **Plan status:** {{ status }}{% if reasons %} — {{ reasons | join('; ') }}{% endif %}
-
-            {% endif %}
-            **Proposed departure:** {{ state_attr('sensor.easee_smart_charging_proposal', 'departure_local') or 'unavailable' }}
-            **Estimated grid cost:** {% set value = state_attr('sensor.easee_smart_charging_proposal', 'estimated_grid_cost_eur') %}{{ '€' ~ value if value is not none else 'unavailable' }}
-            **Estimated forgone export value:** {% set value = state_attr('sensor.easee_smart_charging_proposal', 'estimated_forgone_export_eur') %}{{ '€' ~ value if value is not none else 'unavailable' }}
-            **Forecast total:** {% set value = state_attr('sensor.easee_smart_charging_proposal', 'estimated_total_cost_eur') %}{{ '€' ~ value if value is not none else 'unavailable' }}
-
-            Forecast solar is a best-effort estimate, not guaranteed household surplus. These estimates exclude the Belgian capacity tariff.
+            {% set reason = state_attr('sensor.easee_smart_charging_proposal', 'status_message') %}
+            {% set alert = {'ready': 'success', 'target_met': 'success', 'infeasible': 'error', 'departure_passed': 'error'}.get(status, 'warning') %}
+            {% set label = {'ready': 'Plan ready', 'target_met': 'Target already met', 'infeasible': 'Target not reachable', 'departure_passed': 'Departure in the past'}.get(status, 'Plan unavailable') %}
+            <ha-alert alert-type="{{ alert }}">{{ label }}{% if reason and alert != 'success' %}: {{ reason }}{% endif %}</ha-alert>
       - type: conditional
         conditions:
           - condition: state
@@ -272,22 +412,6 @@ cards:
           - condition: state
             entity: input_boolean.easee_smart_session_active
             state: "on"
-        card:
-          type: markdown
-          content: |
-            **Estimated remaining grid cost:** {% set value = state_attr('sensor.easee_smart_charging_plan', 'estimated_grid_cost_eur') %}{{ '€' ~ value if value is not none else 'unavailable' }}
-            **Estimated remaining forgone export value:** {% set value = state_attr('sensor.easee_smart_charging_plan', 'estimated_forgone_export_eur') %}{{ '€' ~ value if value is not none else 'unavailable' }}
-            **Estimated remaining total:** {% set value = state_attr('sensor.easee_smart_charging_plan', 'estimated_total_cost_eur') %}{{ '€' ~ value if value is not none else 'unavailable' }}
-
-            Accumulated estimate: **{{ states('sensor.easee_session_estimated_cost') }} EUR**<br>
-            Tracking: {{ states('input_text.easee_session_cost_status') }}
-
-            Both estimates are approximate; P1 includes household and home-battery activity. The Belgian capacity tariff is excluded.
-      - type: conditional
-        conditions:
-          - condition: state
-            entity: input_boolean.easee_smart_session_active
-            state: "on"
           - condition: state
             entity: sensor.easee_control_charger_status
             state_not: disconnected
@@ -305,8 +429,9 @@ cards:
             state: unavailable
         card:
           type: markdown
+          text_only: true
           content: >-
-            **Charger status unavailable.** Arming is disabled until a connected state can be confirmed. If a session is already active, its Stop control remains available.
+            <ha-alert alert-type="warning">Charger status unavailable: arming is disabled until a connected state can be confirmed. An active session can still be stopped.</ha-alert>
       - type: history-graph
         title: Easee – power & mode
         hours_to_show: 6

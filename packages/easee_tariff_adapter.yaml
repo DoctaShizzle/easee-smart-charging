@@ -145,7 +145,8 @@ script:
     description: >-
       Returns timestamped 15-minute intervals with EUR/kWh import and export
       prices. Invoke this script directly with a response_variable.
-    mode: single
+    # Queues overlapping planner and cost-estimate requests instead of dropping them.
+    mode: queued
     fields:
       start_at:
         name: Interval start

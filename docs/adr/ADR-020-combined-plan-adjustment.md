@@ -9,7 +9,7 @@ The user considers several observed planner sessions realistic, but wants better
 The supplied P1 import/export energy counters measure the whole home, including household loads and the home battery; they are not EV-specific meters. The charger meter reports delivered AC energy but not its grid/solar source.
 
 ## Decision
-- Keep the entered starting SoC, desired SoC, and original departure distinguishable from the proposed plan. Offer a combined dashboard preview with controls for both planned SoC and departure, including feasibility and estimated cost as the controls change.
+- Keep starting SoC distinct from the target and retain a zero-delay reference departure internally. Both proposal sliders update the displayed session inputs immediately; manual departure edits establish a new reference and reset the delay to zero. Offer one combined dashboard preview, including feasibility and estimated cost as the controls change, without a duplicate Proposed departure row. Arm revalidates the displayed departure without adding the delay again.
 - Let the user explicitly choose any later departure; never silently defer it to the full forecast horizon. The economy end of the SoC/cost choice uses forecast solar as a baseline, not a guarantee of no grid import.
 - Replace separate `Eco`, `Balance`, and `Max` notification choices with the combined sliders. An infeasibility notification links to the dashboard, where the resulting SoC, departure, feasibility, and cost are previewed before acceptance. Offer only physically possible alternatives and clearly distinguish a partial target from a later full target.
 - Keep the UI state-aware: when the charger is disconnected, show neither Arm nor Stop; when connected, present the action and other controls appropriate to the session state. Surface unavailable states and preserve recovery for an active session whose charger state is unavailable.
@@ -44,7 +44,7 @@ This supersedes only the no-user-facing-plan-display part of [ADR-016](ADR-016-o
 - [ADR-019: Spread equal-price charging over available time](ADR-019-spread-equal-price-charging.md)
 
 ## Implementation Notes
-- [x] Set proposal controls to target SoC 0–100% in 1% steps and a later-only departure delay of 0–72 hours in 15-minute steps; planner coverage is the effective forecast/tariff limit.
+- [x] Set proposal controls to target SoC from start SoC + 1% to 100% in 1% steps and a later-only departure delay in whole hours up to the solar forecast end (at most 24 hours), using template number sliders with dynamic bounds; planner coverage remains the effective forecast/tariff limit.
 - [x] Estimate forward cost from forecast gross-PV energy at export price and remaining energy at import price. Estimate accumulated cost from charger energy and clamped net whole-home P1 flow; reject stale/missing readings, resets, stale tariffs, and gaps over 30 minutes. This is approximate, not an EV-specific bill.
 - [x] Implement and locally test proposal previews, explicit revalidation on Arm, cost estimates, home-phone notifications, and reactive dashboard controls without an Easee write.
 - [ ] Retest several sessions in Home Assistant and obtain acceptance before Step 4B.

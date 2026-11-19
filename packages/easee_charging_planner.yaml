@@ -7,7 +7,8 @@ script:
       Ranks normalized 15-minute tariff and solar intervals for an active target
       session and returns per-slot energy allocations, whole-amp current targets,
       and planned active windows. This script never writes to Easee.
-    mode: single
+    # Queues overlapping evaluations instead of dropping them; the script is stateless.
+    mode: queued
     fields:
       planner_input:
         name: Planner input
@@ -19,7 +20,9 @@ script:
         required: true
     sequence:
       - variables:
+          # Trims calculation whitespace before Home Assistant applies its 256 KiB template-output limit.
           planner_result: >-
+            {%- filter trim -%}
             {% set result = namespace(
               errors=[],
               status='unavailable',
@@ -551,6 +554,7 @@ script:
               'energy_envelope': result.energy_envelope,
               'errors': result.errors
             } }}
+            {%- endfilter -%}
       - stop: Return the energy envelope
         response_variable: planner_result
 
@@ -560,7 +564,8 @@ script:
     description: >-
       Combines the active session, normalized tariff response, and solar forecast
       into a planner result for observation and later controller integration.
-    mode: single
+    # Queues proposal, observer, and Arm calls in order so the latest inputs are evaluated last instead of dropped.
+    mode: queued
     fields:
       allow_inactive:
         name: Allow preview without an active session
@@ -752,6 +757,45 @@ script:
       - stop: Return the no-session status
         response_variable: no_session_result
 
+automation:
+  # Evaluates the proposal on every relevant input change; queued runs finish in order, so the newest inputs land last.
+  - id: easee_evaluate_smart_charging_proposal
+    alias: Easee Evaluate Smart Charging Proposal
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/15"
+      - trigger: state
+        entity_id:
+          - input_number.easee_session_start_soc_percent
+          - input_number.easee_session_target_soc_percent
+          - input_number.easee_session_proposed_target_soc_percent
+          - input_datetime.easee_session_departure
+          - input_select.easee_session_vehicle
+          - input_select.easee_site_charger_mode
+          # Reevaluate after derived vehicle inputs settle, including attribute-only profile updates.
+          - sensor.easee_selected_vehicle_profile
+          - sensor.easee_selected_vehicle_maximum_ac_power
+          - sensor.easee_normalized_solar_forecast
+          - sensor.easee_control_charger_status
+    actions:
+      - action: script.easee_evaluate_smart_session_plan
+        data:
+          allow_inactive: true
+          target_soc_percent: "{{ states('input_number.easee_session_proposed_target_soc_percent') }}"
+          departure_utc: >-
+            {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) %}
+            {{ departure_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false)
+               if departure_ts > 0 else '' }}
+        response_variable: planner_proposal
+      # Hands the result to sensor.easee_smart_charging_proposal.
+      - event: easee_smart_charging_proposal_evaluated
+        event_data:
+          proposal: "{{ planner_proposal }}"
+
 template:
   - triggers:
       - trigger: homeassistant
@@ -870,41 +914,40 @@ template:
           energy_envelope: "{{ planner_observation.get('plan', {}).get('energy_envelope', []) }}"
           errors: "{{ planner_observation.get('plan', {}).get('errors', []) }}"
 
+  # Publishes the latest proposal evaluation; template actions run in single mode, so evaluation happens in a queued automation.
   - triggers:
-      - trigger: homeassistant
-        event: start
-      - trigger: time_pattern
-        minutes: "/15"
-      - trigger: state
-        entity_id:
-          - input_number.easee_session_start_soc_percent
-          - input_number.easee_session_target_soc_percent
-          - input_number.easee_session_proposed_target_soc_percent
-          - input_number.easee_session_departure_delay_minutes
-          - input_datetime.easee_session_departure
-          - input_select.easee_session_vehicle
-          - input_select.easee_site_charger_mode
-          - sensor.easee_normalized_solar_forecast
-          - sensor.easee_control_charger_status
-    actions:
-      - action: script.easee_evaluate_smart_session_plan
-        data:
-          allow_inactive: true
-          target_soc_percent: "{{ states('input_number.easee_session_proposed_target_soc_percent') }}"
-          departure_utc: >-
-            {% set original_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) %}
-            {% set delay_minutes = states('input_number.easee_session_departure_delay_minutes') | int(0) %}
-            {{ (original_ts + delay_minutes * 60) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false)
-               if original_ts > 0 else '' }}
-        response_variable: planner_proposal
+      - trigger: event
+        event_type: easee_smart_charging_proposal_evaluated
+    variables:
+      planner_proposal: "{{ trigger.event.data.proposal }}"
     sensor:
       # Evaluates the adjustable SoC and departure proposal without arming or changing the live session.
       - name: Easee Smart Charging Proposal
         unique_id: easee_smart_charging_proposal
         icon: mdi:calendar-clock
         availability: "{{ planner_proposal is mapping }}"
-        state: "{{ planner_proposal.get('status', 'unavailable') }}"
+        # Reports a past proposed departure as its own status instead of the planner's cascading input errors.
+        state: >-
+          {% set original_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) %}
+          {% if original_ts > 0 and original_ts <= now().timestamp() %}
+            departure_passed
+          {% else %}
+            {{ planner_proposal.get('status', 'unavailable') }}
+          {% endif %}
         attributes:
+          # Gives one readable reason for statuses that cannot be armed.
+          status_message: >-
+            {% set original_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) %}
+            {% set status = planner_proposal.get('status', 'unavailable') %}
+            {% if original_ts > 0 and original_ts <= now().timestamp() %}
+              Departure {{ original_ts | timestamp_custom('%a %d %b %H:%M', true) }} is in the past; choose a later departure.
+            {% elif status in ['ready', 'target_met'] %}
+              {{ none }}
+            {% elif status == 'infeasible' %}
+              About {{ planner_proposal.get('plan', {}).get('unmet_battery_energy_kwh', 0) | float(0) | round(1) }} kWh short of the target before departure.
+            {% else %}
+              {{ planner_proposal.get('plan', {}).get('errors', []) | join('; ') or none }}
+            {% endif %}
           target_soc_percent: "{{ planner_proposal.get('inputs', {}).get('target_soc_percent') }}"
           departure_utc: "{{ planner_proposal.get('inputs', {}).get('departure_utc') }}"
           departure_local: >-
@@ -930,6 +973,21 @@ template:
             {% set envelope = plan.get('energy_envelope', []) %}
             {{ envelope | sum(attribute='estimated_net_cost_eur') | round(2)
                if plan.get('status') in ['ready', 'target_met'] else none }}
+          # Shows the highest active EV grid rate after forecast household-adjusted solar, not the home's billed quarter-hour peak.
+          estimated_peak_grid_power_kw: >-
+            {% set plan = planner_proposal.get('plan', {}) %}
+            {% set peak = namespace(kw=0) %}
+            {% if plan.get('status') in ['ready', 'target_met'] %}
+              {% for slot in plan.get('energy_envelope', []) %}
+                {% if slot.get('allowed_energy_kwh', 0) > 0 %}
+                  {% set grid_kw = [0, slot['target_power_kw'] - slot['estimated_pv_surplus_kw']] | max %}
+                  {% set peak.kw = [peak.kw, grid_kw] | max %}
+                {% endif %}
+              {% endfor %}
+              {{ peak.kw | round(2) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
           energy_envelope: "{{ planner_proposal.get('plan', {}).get('energy_envelope', []) }}"
           tariff_status: "{{ planner_proposal.get('tariff', {}).get('status') }}"
           solar: "{{ planner_proposal.get('solar', {}) }}"

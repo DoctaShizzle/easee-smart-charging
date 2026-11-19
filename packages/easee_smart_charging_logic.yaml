@@ -406,7 +406,7 @@ script:
     alias: Easee Start Smart Session
     description: >-
       Revalidates the proposed SoC and departure against the planner before
-      arming. A selected proposal is copied to the session inputs only when feasible.
+      arming. The displayed session inputs already include proposal adjustments.
     mode: single
     sequence:
       - variables:
@@ -415,9 +415,7 @@ script:
           start_soc: "{{ states('input_number.easee_session_start_soc_percent') | float(-1) }}"
           target_soc: "{{ states('input_number.easee_session_proposed_target_soc_percent') | float(-1) }}"
           departure_ts: >-
-            {% set original_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) | int %}
-            {% set delay_minutes = states('input_number.easee_session_departure_delay_minutes') | int(0) %}
-            {{ ((original_ts + delay_minutes * 60) // 60) * 60 }}
+            {{ ((as_timestamp(states('input_datetime.easee_session_departure'), 0) | int) // 60) * 60 }}
           proposed_departure_utc: >-
             {{ departure_ts | int | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
       - choose:
@@ -763,10 +761,10 @@ automation:
     triggers:
       - trigger: homeassistant
         event: start
+        id: start
       - trigger: state
-        entity_id:
-          - input_number.easee_session_target_soc_percent
-          - input_datetime.easee_session_departure
+        entity_id: input_number.easee_session_target_soc_percent
+        id: target
     conditions:
       - condition: state
         entity_id: input_boolean.easee_smart_session_active
@@ -776,16 +774,151 @@ automation:
           {{ is_number(states('input_number.easee_session_target_soc_percent')) and
              as_timestamp(states('input_datetime.easee_session_departure'), 0) > 0 }}
     actions:
+      # Keeps the proposed SoC equal to the entered target unless it already matches.
+      - if:
+          - condition: trigger
+            id: [start, target]
+          - condition: template
+            value_template: >-
+              {{ states('input_number.easee_session_proposed_target_soc_percent') | float(-1) !=
+                 states('input_number.easee_session_target_soc_percent') | float }}
+        then:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.easee_session_proposed_target_soc_percent
+            data:
+              value: "{{ states('input_number.easee_session_target_soc_percent') }}"
+
+  # Writes the proposed SoC slider straight into the entered target before arming.
+  - id: easee_apply_proposed_target_soc
+    alias: "Easee: apply proposed target SoC"
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: input_number.easee_session_proposed_target_soc_percent
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "off"
+      - condition: template
+        value_template: >-
+          {{ is_number(states('input_number.easee_session_proposed_target_soc_percent')) and
+             states('input_number.easee_session_proposed_target_soc_percent') | float !=
+             states('input_number.easee_session_target_soc_percent') | float(-1) }}
+    actions:
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.easee_session_target_soc_percent
+        data:
+          value: "{{ states('input_number.easee_session_proposed_target_soc_percent') }}"
+
+  # Raises a stored proposal that falls to or below start SoC, e.g. when start SoC is raised after choosing a target.
+  - id: easee_clamp_proposed_target_soc_to_start
+    alias: "Easee: clamp proposed target SoC above start"
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id:
+          - input_number.easee_session_proposed_target_soc_percent
+          - input_number.easee_session_start_soc_percent
+    variables:
+      minimum_target: "{{ [states('input_number.easee_session_start_soc_percent') | int(0) + 1, 100] | min }}"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "off"
+      - condition: template
+        value_template: >-
+          {{ is_number(states('input_number.easee_session_start_soc_percent')) and
+             states('input_number.easee_session_proposed_target_soc_percent') | float(0) < minimum_target | float }}
+    actions:
       - action: input_number.set_value
         target:
           entity_id: input_number.easee_session_proposed_target_soc_percent
         data:
-          value: "{{ states('input_number.easee_session_target_soc_percent') }}"
-      - action: input_number.set_value
-        target:
-          entity_id: input_number.easee_session_departure_delay_minutes
-        data:
-          value: 0
+          value: "{{ minimum_target }}"
+
+  # Serializes slider edits, manual departure edits, and forecast clamping to keep one displayed departure.
+  - id: easee_sync_session_departure_delay
+    alias: "Easee: sync session departure delay"
+    mode: queued
+    triggers:
+      - trigger: homeassistant
+        event: start
+        id: start
+      - trigger: state
+        entity_id: input_number.easee_session_departure_delay_minutes
+        id: delay
+      - trigger: state
+        entity_id: input_datetime.easee_session_departure
+        id: departure
+      - trigger: state
+        entity_id: sensor.easee_normalized_solar_forecast
+        id: forecast
+      - trigger: state
+        entity_id: input_boolean.easee_smart_session_active
+        to: "off"
+        id: reset
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "off"
+      - condition: template
+        value_template: "{{ as_timestamp(states('input_datetime.easee_session_departure'), 0) > 0 }}"
+    actions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "off"
+      # Reads current values when each queued run starts, not when its trigger entered the queue.
+      - variables:
+          departure_ts: "{{ ((as_timestamp(states('input_datetime.easee_session_departure'), 0) | int) // 60) * 60 }}"
+          reference_ts: "{{ as_timestamp(states('input_datetime.easee_session_departure_reference'), 0) | int }}"
+          delay_minutes: "{{ states('input_number.easee_session_departure_delay_minutes') | int(0) }}"
+          forecast_end_ts: "{{ as_timestamp(state_attr('sensor.easee_normalized_solar_forecast', 'forecast_end_utc'), 0) | int }}"
+      - choose:
+          # A manual edit establishes a new zero-delay reference; our own matching departure writes do not.
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ trigger.id in ['start', 'reset'] or reference_ts <= 0 or
+                     (trigger.id == 'departure' and departure_ts != reference_ts + delay_minutes * 60) }}
+            sequence:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.easee_session_departure_reference
+                data:
+                  timestamp: "{{ departure_ts }}"
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.easee_session_departure_delay_minutes
+                data:
+                  value: 0
+        default:
+          # Bounds are measured from the reference, so moving the departure does not shrink the slider.
+          - variables:
+              max_delay_minutes: >-
+                {{ [[((forecast_end_ts - reference_ts) // 3600) * 60, 0] | max, 1440] | min
+                   if forecast_end_ts > 0 else 1440 }}
+              applied_delay_minutes: "{{ [delay_minutes, max_delay_minutes | int] | min }}"
+              adjusted_departure_ts: "{{ reference_ts + (applied_delay_minutes | int) * 60 }}"
+          - if:
+              - condition: template
+                value_template: "{{ delay_minutes != applied_delay_minutes | int }}"
+            then:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.easee_session_departure_delay_minutes
+                data:
+                  value: "{{ applied_delay_minutes }}"
+          - if:
+              - condition: template
+                value_template: "{{ departure_ts != adjusted_departure_ts | int }}"
+            then:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.easee_session_departure
+                data:
+                  timestamp: "{{ adjusted_departure_ts }}"
 
   # Samples meter deltas every 15 minutes; the cost script invalidates long gaps and counter resets.
   - id: easee_sample_session_cost

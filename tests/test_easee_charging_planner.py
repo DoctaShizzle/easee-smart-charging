@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 from jinja2 import Environment, StrictUndefined
+from jinja2.nativetypes import NativeEnvironment
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -320,6 +321,53 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         result = ast.literal_eval(rendered.strip())
         self.assertIsInstance(result, dict)
         return result
+
+    def test_multi_day_plans_fit_home_assistant_template_output_limit(self) -> None:
+        # Home Assistant checks the rendered size before stripping calculation whitespace.
+        for duration_slots in (96, 132, 288):
+            for with_solar in (False, True):
+                with self.subTest(slots=duration_slots, solar=with_solar):
+                    request = _make_request(
+                        duration_slots=duration_slots,
+                        usable_capacity_kwh=58,
+                        start_soc_percent=20,
+                        target_soc_percent=100,
+                        maximum_ac_power_kw=7,
+                        import_prices=[0.273456 + (i % 3) * 0.03 for i in range(duration_slots)],
+                        export_prices=[0.053456 + (i % 3) * 0.01 for i in range(duration_slots)],
+                        irradiance_values=[
+                            max(0, math.sin((i % 96 - 24) * math.pi / 48)) * 731.235
+                            if with_solar else 0
+                            for i in range(duration_slots)
+                        ],
+                    )
+                    rendered = self.template.render(planner_input=request)
+                    self.assertLessEqual(len(rendered), 262144)
+                    plan = ast.literal_eval(rendered)
+                    self.assertEqual(plan["status"], "ready")
+                    self.assertEqual(len(plan["energy_envelope"]), duration_slots)
+                    self.assertAlmostEqual(
+                        sum(slot["allowed_energy_kwh"] for slot in plan["energy_envelope"]),
+                        plan["required_ac_energy_kwh"],
+                        places=5,
+                    )
+                    observation = self.result_template.render(
+                        planner_response=plan,
+                        planner_now_utc=request["now_utc"],
+                        selected_vehicle_profile={"usable_capacity_kwh": 58},
+                        selected_charging_phase_count=1,
+                        measured_ac_energy_delivered_kwh=0,
+                        session_departure=request["departure_utc"],
+                        tariff_response=request["tariff"],
+                        solar_forecast=request["solar"],
+                        states=lambda entity: "unknown",
+                        state_attr=lambda entity, attribute: None,
+                    )
+                    self.assertLessEqual(len(observation), 262144)
+                    self.assertEqual(
+                        ast.literal_eval(observation.strip())["plan"]["energy_envelope"],
+                        plan["energy_envelope"],
+                    )
 
     def test_target_already_met_returns_no_energy_envelope(self) -> None:
         request = _make_request(start_soc_percent=80, target_soc_percent=70)
@@ -1354,6 +1402,58 @@ class EaseeChargingPlannerTests(unittest.TestCase):
                     package_path.read_text(encoding="utf-8"),
                 )
 
+    def test_proposal_refreshes_when_derived_vehicle_inputs_become_ready(self) -> None:
+        proposal_config = next(
+            config
+            for config in self.package["template"]
+            if any(
+                sensor["name"] == "Easee Smart Charging Proposal"
+                for sensor in config.get("sensor", [])
+            )
+        )
+        # Template-entity actions run in single mode and drop overlapping triggers, so the sensor must not evaluate itself.
+        self.assertNotIn("actions", proposal_config)
+        self.assertEqual(
+            proposal_config["triggers"],
+            [{"trigger": "event", "event_type": "easee_smart_charging_proposal_evaluated"}],
+        )
+        evaluator = next(
+            item
+            for item in self.package["automation"]
+            if item["id"] == "easee_evaluate_smart_charging_proposal"
+        )
+        self.assertEqual(evaluator["mode"], "queued")
+        self.assertEqual(
+            evaluator["actions"][-1]["event"], "easee_smart_charging_proposal_evaluated"
+        )
+        for entity in (
+            "sensor.easee_selected_vehicle_profile",
+            "sensor.easee_selected_vehicle_maximum_ac_power",
+        ):
+            with self.subTest(entity=entity):
+                triggers = [
+                    trigger
+                    for trigger in evaluator["triggers"]
+                    if trigger["trigger"] == "state"
+                    and entity in trigger["entity_id"]
+                ]
+                self.assertTrue(triggers, f"Proposal must refresh when {entity} is ready")
+                for trigger in triggers:
+                    self.assertNotIn("from", trigger)
+                    self.assertNotIn("to", trigger)
+                    self.assertNotIn("attribute", trigger)
+
+    def test_shared_planner_scripts_queue_overlapping_calls(self) -> None:
+        # Single mode drops the refresh that follows a vehicle selection while the first evaluation still runs.
+        scripts = {**self.package["script"], **self.tariff_package["script"]}
+        for script_id in (
+            "easee_evaluate_smart_session_plan",
+            "easee_plan_charging_energy",
+            "easee_get_normalized_tariff_intervals",
+        ):
+            with self.subTest(script=script_id):
+                self.assertEqual(scripts[script_id]["mode"], "queued")
+
     def test_household_base_load_is_subtracted_from_forecast_solar(self) -> None:
         # 1 kW gross PV with a 0.4 kW base load leaves 0.6 kW for the EV in each 15-minute slot.
         result = self._plan(
@@ -1413,6 +1513,89 @@ class EaseeChargingPlannerTests(unittest.TestCase):
                 places=6,
             )
 
+    def test_proposal_peak_grid_power_uses_active_rate_minus_solar(self) -> None:
+        proposal = next(
+            sensor
+            for config in self.package["template"]
+            for sensor in config.get("sensor", [])
+            if sensor["name"] == "Easee Smart Charging Proposal"
+        )
+        template = NativeEnvironment(undefined=StrictUndefined).from_string(
+            proposal["attributes"]["estimated_peak_grid_power_kw"]
+        )
+        # A partial-slot charge still has the full active power, not its slot-average power.
+        slots = [
+            {"target_power_kw": 7.36, "estimated_pv_surplus_kw": 3,
+             "allowed_energy_kwh": 0.1},
+            {"target_power_kw": 4.14, "estimated_pv_surplus_kw": 0,
+             "allowed_energy_kwh": 1.035},
+            {"target_power_kw": 11, "estimated_pv_surplus_kw": 0,
+             "allowed_energy_kwh": 0},
+        ]
+
+        def render(status: str, envelope: list[dict[str, Any]]) -> Any:
+            value = template.render(
+                planner_proposal={"plan": {"status": status, "energy_envelope": envelope}}
+            )
+            return ast.literal_eval(value.strip()) if isinstance(value, str) else value
+
+        self.assertAlmostEqual(render("ready", slots), 4.36)
+        self.assertEqual(render("ready", [
+            {"target_power_kw": 1.38, "estimated_pv_surplus_kw": 2,
+             "allowed_energy_kwh": 0.2}
+        ]), 0)
+        self.assertEqual(render("target_met", []), 0)
+        for status in ("infeasible", "unavailable"):
+            with self.subTest(status=status):
+                self.assertIsNone(render(status, slots))
+
+    def test_proposal_reports_past_departure_as_its_own_readable_status(self) -> None:
+        proposal = next(
+            sensor
+            for config in self.package["template"]
+            for sensor in config.get("sensor", [])
+            if sensor["name"] == "Easee Smart Charging Proposal"
+        )
+        environment = Environment(undefined=StrictUndefined)
+        environment.globals.update(
+            as_timestamp=_as_timestamp,
+            now=lambda: datetime(2026, 11, 19, 10, 0, tzinfo=timezone.utc),
+        )
+        environment.filters.update(
+            timestamp_custom=lambda value, fmt, local=True: datetime.fromtimestamp(
+                value, timezone.utc
+            ).strftime(fmt)
+        )
+        state_template = environment.from_string(proposal["state"])
+        message_template = environment.from_string(
+            proposal["attributes"]["status_message"]
+        )
+        states = {
+            "input_datetime.easee_session_departure": "2026-11-19T09:00:00+00:00",
+            "input_number.easee_session_departure_delay_minutes": "0",
+        }
+        cascade = {
+            "status": "unavailable",
+            "plan": {"errors": ["departure_utc must be after now_utc"]},
+        }
+        context = {"states": states.get, "planner_proposal": cascade}
+        self.assertEqual(state_template.render(**context).strip(), "departure_passed")
+        message = message_template.render(**context).strip()
+        self.assertIn("is in the past", message)
+        self.assertNotIn("now_utc", message)
+
+        states["input_number.easee_session_departure_delay_minutes"] = "120"
+        # Delay is already reflected in the departure helper; it must not be added here.
+        self.assertEqual(state_template.render(**context).strip(), "departure_passed")
+        states["input_datetime.easee_session_departure"] = "2026-11-19T11:00:00+00:00"
+        infeasible = {"status": "infeasible", "plan": {"unmet_battery_energy_kwh": 4.26}}
+        context["planner_proposal"] = infeasible
+        self.assertEqual(state_template.render(**context).strip(), "infeasible")
+        self.assertEqual(
+            message_template.render(**context).strip(),
+            "About 4.3 kWh short of the target before departure.",
+        )
+
     def test_proposal_controls_and_meter_estimate_fail_closed_contract_exist(self) -> None:
         entity_package = yaml.safe_load(
             (ROOT / "packages" / "easee_charging_entities.yaml").read_text(
@@ -1437,8 +1620,38 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         )
         self.assertEqual(
             proposal_fields["easee_session_departure_delay_minutes"]["step"],
-            15,
+            60,
         )
+        sliders = {
+            number["unique_id"]: number
+            for config in entity_package["template"]
+            for number in config.get("number", [])
+        }
+        environment = Environment()
+        environment.globals.update(as_timestamp=_as_timestamp)
+        states = {
+            "input_number.easee_session_start_soc_percent": "40",
+            "input_datetime.easee_session_departure_reference": "2026-11-19T16:00:00+00:00",
+        }
+        attributes = {"forecast_end_utc": "2026-11-20T23:45:00+00:00"}
+        context = {
+            "states": states.get,
+            "state_attr": lambda entity, name: attributes.get(name),
+        }
+        soc_min = environment.from_string(
+            sliders["easee_proposed_target_soc_slider"]["min"]
+        )
+        delay_max = environment.from_string(
+            sliders["easee_proposed_departure_delay_slider"]["max"]
+        )
+        self.assertEqual(soc_min.render(**context).strip(), "41")
+        self.assertEqual(delay_max.render(**context).strip(), "24")
+        attributes["forecast_end_utc"] = "2026-11-20T03:45:00+00:00"
+        self.assertEqual(delay_max.render(**context).strip(), "11")
+        attributes["forecast_end_utc"] = "2026-11-19T15:00:00+00:00"
+        self.assertEqual(delay_max.render(**context).strip(), "0")
+        attributes["forecast_end_utc"] = "2026-11-25T00:00:00+00:00"
+        self.assertEqual(delay_max.render(**context).strip(), "24")
         self.assertIn("estimated_grid_cost_eur", proposal["attributes"])
         self.assertIn("estimated_forgone_export_eur", proposal["attributes"])
         self.assertIn("easee_update_session_cost_estimate", logic_package["script"])
@@ -1519,11 +1732,25 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         self.assertIn("ready", str(start_script))
         self.assertIn("target_met", str(start_script))
 
+        automations = {item["id"]: item for item in logic_package["automation"]}
+        apply_soc = automations["easee_apply_proposed_target_soc"]
+        self.assertEqual(
+            apply_soc["actions"][0]["target"]["entity_id"],
+            "input_number.easee_session_target_soc_percent",
+        )
+        clamp = automations["easee_clamp_proposed_target_soc_to_start"]
+        minimum = Environment().from_string(clamp["variables"]["minimum_target"])
+        states = {"input_number.easee_session_start_soc_percent": "40"}
+        self.assertEqual(minimum.render(states=states.get).strip(), "41")
+        states["input_number.easee_session_start_soc_percent"] = "100"
+        self.assertEqual(minimum.render(states=states.get).strip(), "100")
+
         dashboard = yaml.safe_load((ROOT / "ui.yaml").read_text(encoding="utf-8"))
         serialized_dashboard = str(dashboard)
         self.assertIn("binary_sensor.easee_charger_connected", serialized_dashboard)
         self.assertIn("sensor.easee_smart_charging_proposal", serialized_dashboard)
         self.assertIn("sensor.easee_session_estimated_cost", serialized_dashboard)
+        self.assertNotIn("sensor.easee_proposed_departure", serialized_dashboard)
 
         def find_conditional_cards(value: Any) -> list[dict[str, Any]]:
             found: list[dict[str, Any]] = []
@@ -1572,6 +1799,136 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             },
             stop_card["conditions"],
         )
+
+    def test_departure_slider_updates_display_without_compounding_or_feedback(self) -> None:
+        logic = yaml.safe_load(
+            (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(encoding="utf-8")
+        )
+        automation = next(
+            item for item in logic["automation"]
+            if item["id"] == "easee_sync_session_departure_delay"
+        )
+        departure = "input_datetime.easee_session_departure"
+        reference = "input_datetime.easee_session_departure_reference"
+        delay = "input_number.easee_session_departure_delay_minutes"
+        base = _as_timestamp("2026-11-19T16:00:00+00:00")
+        states = {
+            departure: "2026-11-19T16:00:00+00:00",
+            reference: "unknown",
+            delay: 0,
+            "input_boolean.easee_smart_session_active": "off",
+        }
+        forecast_end = base + 48 * 3600
+        environment = NativeEnvironment(undefined=StrictUndefined)
+        environment.globals.update(
+            states=states.get,
+            as_timestamp=_as_timestamp,
+            state_attr=lambda entity, attribute: forecast_end,
+        )
+        environment.filters["timestamp_custom"] = (
+            lambda value, fmt, local=True: datetime.fromtimestamp(
+                value, timezone.utc
+            ).strftime(fmt)
+        )
+        evaluator = next(
+            item for item in self.package["automation"]
+            if item["id"] == "easee_evaluate_smart_charging_proposal"
+        )
+        preview_departure = environment.from_string(
+            evaluator["actions"][0]["data"]["departure_utc"]
+        )
+        pending: list[str] = []
+
+        def update(entity: str, value: Any) -> None:
+            if states[entity] == value:
+                return
+            states[entity] = value
+            if entity in (departure, delay):
+                pending.append("departure" if entity == departure else "delay")
+
+        def run(steps: list[dict[str, Any]], context: dict[str, Any]) -> None:
+            def render(source: str) -> Any:
+                return environment.from_string(source).render(**context)
+
+            def matches(conditions: list[dict[str, Any]]) -> bool:
+                return all(render(item["value_template"]) is True for item in conditions)
+
+            for step in steps:
+                if step.get("condition") == "state":
+                    if states[step["entity_id"]] != step["state"]:
+                        return
+                elif "variables" in step:
+                    for name, template in step["variables"].items():
+                        context[name] = render(template)
+                elif "choose" in step:
+                    branch = next(
+                        (item["sequence"] for item in step["choose"] if matches(item["conditions"])),
+                        step.get("default", []),
+                    )
+                    run(branch, context)
+                elif "if" in step:
+                    if matches(step["if"]):
+                        run(step["then"], context)
+                else:
+                    entity = step["target"]["entity_id"]
+                    if step["action"] == "input_datetime.set_datetime":
+                        value = datetime.fromtimestamp(
+                            render(step["data"]["timestamp"]), timezone.utc
+                        ).isoformat()
+                    else:
+                        self.assertEqual(step["action"], "input_number.set_value")
+                        value = render(str(step["data"]["value"]))
+                    update(entity, value)
+
+        def drain() -> None:
+            for _ in range(20):
+                if not pending:
+                    return
+                run(automation["actions"], {"trigger": {"id": pending.pop(0)}})
+            self.fail("Departure synchronization did not settle")
+
+        pending.append("start")
+        drain()
+        for hours in (2, 5, 1, 0, 3):
+            with self.subTest(hours=hours):
+                update(delay, hours * 60)
+                drain()
+                self.assertEqual(_as_timestamp(states[departure]), base + hours * 3600)
+                self.assertEqual(_as_timestamp(states[reference]), base)
+                self.assertEqual(states[delay], hours * 60)
+                self.assertEqual(
+                    float(self.start_departure_template.render(states=states.get).strip()),
+                    base + hours * 3600,
+                )
+                self.assertEqual(
+                    _as_timestamp(preview_departure.render().strip()),
+                    base + hours * 3600,
+                )
+
+        # A manual edit starts a new reference; subsequent slider edits use it, not the old departure.
+        new_base = base + 3600
+        update(departure, datetime.fromtimestamp(new_base, timezone.utc).isoformat())
+        drain()
+        self.assertEqual(states[delay], 0)
+        self.assertEqual(_as_timestamp(states[reference]), new_base)
+        update(delay, 180)
+        drain()
+        self.assertEqual(_as_timestamp(states[departure]), new_base + 3 * 3600)
+
+        forecast_end = new_base + 90 * 60
+        pending.append("forecast")
+        drain()
+        self.assertEqual(states[delay], 60)
+        self.assertEqual(_as_timestamp(states[departure]), new_base + 3600)
+        pending.append("start")
+        drain()
+        self.assertEqual(states[delay], 0)
+        self.assertEqual(_as_timestamp(states[reference]), new_base + 3600)
+        self.assertEqual(_as_timestamp(states[departure]), new_base + 3600)
+        states["input_boolean.easee_smart_session_active"] = "on"
+        update(delay, 120)
+        drain()
+        self.assertEqual(_as_timestamp(states[departure]), new_base + 3600)
 
     @staticmethod
     def _flatten_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
