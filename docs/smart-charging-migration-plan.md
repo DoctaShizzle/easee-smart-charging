@@ -1,10 +1,10 @@
 # Easee Smart-Charging Design and Migration Plan
 
-- **Status:** In progress — Step 1 accepted; deployment preflight passed; Steps 2 and 3 complete; Step 4A requires the requested cost, interaction, and notification changes plus further Home Assistant testing; Step 4B not started
-- **Version:** 1.4
+- **Status:** In progress — Step 1 accepted; deployment preflight passed; Steps 2 and 3 complete; Step 4A requires the requested cost, interaction, and notification changes plus further Home Assistant testing; Step 4B not started; Step 6 (multiple chargers) planned
+- **Version:** 1.5
 - **Last updated:** 2026-11-19
 - **Author:** Repository maintainers
-- **Scope:** Maintain the accepted Home Assistant controller, verify its server deployment, then add provider-independent smart charging in gated phases.
+- **Scope:** Maintain the accepted Home Assistant controller, verify its server deployment, add provider-independent smart charging in gated phases, then extend control to multiple Easee chargers on one circuit with an optional persistent charger priority.
 
 ## Overview and current status
 
@@ -13,6 +13,8 @@ The migration has two goals: preserve the existing charging behavior in Home Ass
 Step 2's repository implementation follows the user-approved structure: static installation mappings/defaults, site and vehicle selectors, amperage helpers, and YAML-only PV values are centralized; per-session SoC helpers and other runtime entities live with the charging entities; vehicle profiles store explicit AC ceilings by site supply and Easee charger mode; and the tariff adapter owns its direct source IDs, schedules, and response script. Unsupported or unmeasured vehicle/supply/mode combinations are unavailable rather than inferred from phase counts. Home Assistant requires fixed numeric helper bounds and initial values, so amperage helper definitions are co-located with installation current limits. PV values have one YAML source and are exposed as read-only sensors. The planner-facing tariff contract hides provider details. The user accepted a best-effort forecast approach; the adapter requests instantaneous GTI and labels unverified model resolution instead of claiming native 15-minute data. The user also approved a 48-hour tariff source-age limit; the actual source cadence is not assumed and older values fail closed. User-provided Home Assistant results confirm the 288-sample raw forecast and 72-hour normalized horizon using `zone.home`, a successful tariff boundary response, and the complete session reset/edit-disarm behavior. Step 2 is complete; the separate phone-notification flow remains for operational validation in Step 5.
 
 The Open-Meteo instantaneous-GTI request was checked against a public API sample; user-provided Home Assistant output records 288 returned samples and a 72-hour horizon at `zone.home`. Use the returned series as best effort and do not require proof of native model resolution. Step 2 validation is complete. Step 3 provides a tested YAML/Jinja energy planner. Step 4A assembles real inputs into a read-only planner-history sensor, and the user considers estimates from several sessions realistic. The requested cost estimates, notifications, combined plan adjustment, and reactive dashboard remain to be implemented and retested before Step 4A is accepted. Step 4B live integration remains gated until that review is accepted.
+
+After the single-charger setup passes Step 5, Step 6 adds multiple chargers in two stages. Stage 6A keeps the single circuit dynamic-limit controller and lets Easee balance the chargers on that circuit. Stage 6B adds a persistent priority: the other chargers get only the current the priority car leaves, and this grows automatically when it finishes.
 
 ## Current repository and deployment status
 
@@ -60,6 +62,7 @@ If any check fails, resolve the loaded configuration first. Do not start planner
 - An all-in energy-bill calculation.
 - Node-RED as an active runtime dependency.
 - A second live controller or shadow-current path.
+- Chargers on more than one Easee circuit or site, and a Home Assistant per-charger current allocator replacing Easee's circuit balancing.
 
 Step 3 planner output was evaluated offline and with synthetic inputs. Step 4A now observes real data without writing to Easee; only a separately accepted Step 4B may consume it in the live controller.
 
@@ -78,6 +81,8 @@ Step 3 planner output was evaluated offline and with synthetic inputs. Step 4A n
 | R9 | Estimate planned and accumulated EV-session cost using the available tariff, forecast, charger, and P1 data, clearly identifying uncertainty. | C7, C8 | Step 4A | Tests and HA sessions verify cost components, metering gaps, reset handling, and accurate labels. |
 | R10 | Let users jointly adjust planned SoC and departure, preview feasible outcomes and costs, and resolve unreachable requests explicitly. | C7, C8 | Step 4A | Tests and HA checks verify both sliders, feasible/partial/later options, user confirmation, and limits. |
 | R11 | Notify phones at home on arming/stopping and show only session controls relevant to the charger and session state. | C8 | Step 4A | HA checks verify recipients, notification content, response handling, and state-dependent dashboard visibility. |
+| R12 | Support multiple Easee chargers on one circuit with one controller, per-charger sessions, notifications, and costs, and Easee's native circuit balancing. | C9 | Stage 6A | HA traces show one circuit writer, independent sessions and disconnects, equal-share plans, no double-counted cost, and reduced Easee write volume. |
+| R13 | Let the user select one charger as priority, kept until someone changes it; other chargers share only the remaining budget. | C10 | Stage 6B | HA traces verify the envelopes never exceed the remaining budget, grow on priority completion/disconnect, persistence across restart, and priority-first planning. |
 
 ## Current design
 
@@ -194,6 +199,10 @@ The plan describes the current design and remaining work; accepted rationale and
 | Mode selector label | Existing internal `Default` mode | Decide before Step 4B whether the UI label becomes “Smart” while retaining the internal value, or the internal option is renamed. |
 | Solar-only forecast loss | Solar-only must never import grid energy | No open behavior decision: notify and retain no-grid control; never use a potentially grid-importing schedule fallback. |
 | Planner runtime | Home Assistant YAML preferred | Consider local Python only if YAML/Jinja cannot express and test the optimizer reliably; document any added setup. |
+| Charging-mode scope with several chargers | Both chargers share one circuit and one circuit dynamic limit | **Confirmed:** one site-wide mode (Default, Boost, or Solar only) applies to the whole circuit; Smart sessions, vehicles, and targets remain per charger. Priority (Stage 6B) covers "charge this car first". |
+| Dynamic circuit current on all phases | The Easee setting text states that phase 2 uses the phase 1 value when not set separately | Accepted: `current_p1` limits every phase. Confirm once the second charger is installed; otherwise send `current_p2`/`current_p3` too. |
+| Easee balancing below the combined minimum | Easee documents native circuit balancing | Check once the second charger is installed: how Easee shares a circuit limit below twice the EV minimum current (one charger waits, or both stall). |
+| Priority options | Balanced or one named charger | Stage 6B: one site-level selector; the choice is restored after restart and kept until someone changes it. |
 
 ## Phased execution plan
 
@@ -217,6 +226,8 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 | C6 | Verify live operation, portability, and final documentation. | R2, R7, R8 | C5 | Step 5 |
 | C7 | Define and implement session cost estimates and combined feasible/partial/later plan previews. | R3, R5, R8, R9, R10 | C4; cost and slider contracts | Step 4A |
 | C8 | Add home-phone session notifications and state-aware dashboard interactions. | R3, R8, R9, R10, R11 | C7 | Step 4A |
+| C9 | Support multiple chargers on one circuit with Easee balancing, per-charger sessions, disconnect rework, and reduced write volume. | R8, R12 | C6 | Stage 6A |
+| C10 | Add a persistent charger priority with per-charger envelopes for non-priority chargers. | R8, R13 | C9 | Stage 6B |
 
 ### Step 1 — Port existing behavior to Home Assistant
 
@@ -562,6 +573,102 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 
 **State transfer to final handoff:** Provide the validated revision, changed-file list, requirement evidence, validation results, setup/rollback documentation, and remaining risks. Record this final checkpoint in the plan and active session checkpoint so later work can resume without assuming completion of unverified items.
 
+### Step 6 — Multiple chargers on one circuit
+
+**Status:** Planned; not started. **Chunks:** C9, C10.
+**Phase boundary:** Start from the accepted single-charger Step 5 handoff. Stage 6A ends when several chargers on one circuit work under the existing circuit controller with Easee's native balancing. Stage 6B then adds a persistent priority and ends with live priority checks.
+**Requirements:** R8, R12, R13.
+
+**Shared constraints**
+- All chargers are on the same Easee circuit, so one controller serves one site. Other circuits and sites are out of scope.
+- The controller keeps writing the **circuit** dynamic limit as the total EV budget. Easee balances that budget between the chargers. Stage 6B adds per-charger dynamic limits only to cap non-priority chargers to their envelope.
+- The single-writer invariant still holds: one automation owns every Easee write for the circuit and its chargers.
+- One site-wide mode applies to the circuit; Smart sessions stay per charger (see [Inputs and decisions to close](#inputs-and-decisions-to-close)).
+
+#### Stage 6A — Several chargers with Easee balancing
+
+**Objectives**
+- **Installation inputs:** Split `packages/easee_installation_inputs.yaml` into site, circuit, and charger scopes:
+  - Site: P1/home-battery mappings, supply, PV, household base load, vehicle profiles.
+  - Circuit: the device used for circuit writes (the circuit's primary charger) and its limits.
+  - Charger: a stable location-based key and display name, plus the device ID and the status, power, and session-energy entities.
+
+  Two chargers use explicit, namespaced helpers and wrappers. Shared scripts take a charger key instead of duplicating logic.
+- **Circuit controller:** Keep today's P1/home-battery feedback loop on the circuit limit. Its floor and ceiling are the combined requirements of the connected chargers under the site mode (for example, two connected chargers inside the schedule need two EV minimums). The stored setpoint means the total circuit current.
+- **Fewer Easee writes:** Done ahead of Step 6 in the single-charger controller. It writes the circuit limit only on change, on non-periodic triggers, and on a 5-minute refresh, with the last sent value kept in `input_number.easee_circuit_limit_sent`. Stage 6A keeps this rule. Stage 6B applies the same rule to per-charger envelope writes.
+- **Per-charger sessions:** Vehicle, SoC, departure, energy baseline, proposal, plan, notifications, and Arm/Stop belong to one charger. Notification tags and response IDs include the charger key, so prompts for different chargers do not cancel each other.
+- **Balanced planning:** Each armed session plans with an equal share of the circuit current and forecast solar among the chargers connected at planning time. Replan every armed session when a charger connects or disconnects.
+- **Disconnect rework:** A disconnect resets only that charger's session state. While another charger on the circuit is connected, recalculate the circuit limit instead of setting it to 0 A. Reset the circuit limit and the site mode only when the last charger disconnects.
+- **Cost attribution:** Sample the shared P1 counters once per interval. Split the estimated EV share between chargers by their measured energy in the same interval, so the same import is never counted twice.
+- **UI:** Add an overview with one card per charger (vehicle, mode, power, session status) and a detail view per charger (session form, proposal, costs, Arm/Stop). Show the site mode and settings once.
+- **Shelly:** Assign the physical buttons and mode LEDs to the site-wide mode.
+
+**Prerequisites**
+- Step 5 is accepted with one charger.
+- The second charger is commissioned on the same Easee circuit and visible in the Easee integration.
+
+**Pre-flight validation gate (once the second charger is installed)**
+- Confirm both chargers report the same Easee circuit, and the circuit's primary charger accepts `easee.set_circuit_dynamic_limit`.
+- Confirm that one value for `current_p1` limits all phases on this circuit. If it does not, write `current_p2`/`current_p3` as well.
+- Observe how Easee shares a circuit limit below twice the EV minimum current, and record the result.
+- **On failure:** Keep the single-charger configuration, record the evidence, and remediate or mark Stage 6A blocked.
+
+**Exit criteria**
+- [ ] One circuit controller drives both chargers, and Easee balances them without a Home Assistant per-charger allocator.
+- [ ] Sessions, notifications, and Arm/Stop on one charger leave the other charger unaffected.
+- [ ] Disconnecting one charger keeps the other charging. Disconnecting the last charger resets the circuit.
+- [ ] Balanced plans assume an equal share and replan on connect/disconnect.
+- [ ] Cost estimates are per charger and not double-counted.
+- [ ] Easee writes still happen only on change, on non-periodic triggers, and on the refresh, and limits recover after a charger restart.
+- [ ] A one-charger installation keeps its Step 5 behavior.
+
+**Checkpoint — Stage 6A to Stage 6B:** Save the circuit/charger mapping schema, write-volume evidence, Easee balancing and phase observations, the disconnect traces, and the one-charger regression result.
+
+#### Stage 6B — Persistent charger priority
+
+**Objectives**
+- **Priority selector:** Add one site-level selector with *Balanced* plus one option per charger. It has no `initial` value, so Home Assistant restores it after restart and it stays until someone changes it. *Balanced* is the Stage 6A behavior.
+- **Envelope instead of hold/release:** Each cycle, the controller calculates one shared remaining budget and splits it into envelopes for the non-priority chargers. Each envelope is written as that charger's dynamic charger limit (`easee.set_charger_dynamic_limit`). There is no separate release or re-hold logic, because the envelopes grow and shrink on their own:
+  - Remaining budget = circuit limit minus the priority charger's demand, in whole amps.
+  - The priority charger's demand is 0 A when it is disconnected or reports `completed`. Otherwise it is its vehicle's current ceiling, capped at the circuit limit.
+  - Demand uses the vehicle ceiling, not measured draw. Easee's balancing lowers the priority car's draw as soon as another charger takes current, so a draw-based budget would keep growing and starve the priority car.
+  - The non-priority envelopes together never exceed the remaining budget. Divide it equally over the connected non-priority chargers. If an equal share is below the EV minimum, give whole EV-minimum-or-larger envelopes to as many chargers as fit, in a fixed charger order, and give the rest 0 A. With two chargers there is one non-priority charger, so it receives the whole remaining budget, or 0 A below the EV minimum.
+  - Do not let each non-priority charger take the full remainder. Easee would then balance their combined demand against the priority car, and the priority car would get less than its demand.
+
+  When the priority car finishes, its demand drops to 0 A. The surplus then raises the circuit limit, and the other chargers fill their larger envelopes without any extra step. If the budget hovers around the EV minimum, each envelope uses the same EV-minimum start/stop rule as the circuit controller.
+- **Writes:** Use `easee.set_charger_dynamic_limit`, never stop or pause, because stop revokes authorization and pause/resume overlap with dynamic current. Use the same write-on-change and refresh rule as the circuit limit, because Easee clears the charger limit on reboot or cable disconnect.
+- **Changing priority:** In the cycle where priority changes, write the new non-priority charger's envelope before raising the former one's.
+- **Priority planning:** The priority session plans as if it had the full circuit and forecast solar. Other sessions plan against what the priority plan leaves. Replan all armed sessions when priority changes. A session that becomes infeasible notifies with the existing alternatives instead of failing silently.
+- **UI:** Show the priority selector once in the overview and mark the priority charger. Explain a charger waiting on a 0 A envelope, for example "Waiting: priority charger has the available current".
+
+**Prerequisites**
+- Stage 6A exit criteria pass.
+- The integration's `easee.set_charger_dynamic_limit` action works on each charger.
+
+**Pre-flight validation gate**
+- Confirm that a 0 A dynamic charger limit stops only that charger and that raising it resumes charging without a new authorization.
+- **On failure:** Keep Balanced behavior only, record the evidence, and remediate or mark Stage 6B blocked.
+
+**Exit criteria**
+- [ ] With priority set, the non-priority envelopes together never exceed the circuit limit minus the priority car's demand.
+- [ ] When the priority car disconnects or completes, the other charger fills the larger envelope without extra logic and does not cycle around the EV minimum.
+- [ ] The priority selection survives a Home Assistant restart and changes only by user action.
+- [ ] Changing priority restricts the new non-priority charger before raising the old one.
+- [ ] Priority-first planning and replanning on priority change are verified in traces, with infeasible sessions notified.
+- [ ] *Balanced* behaves exactly like Stage 6A.
+
+**Post-phase validation gate (both stages)**
+- Validate the Home Assistant configuration and inspect traces for each exit criterion. Confirm one writer for the circuit and its chargers.
+- **On failure:** Set priority to *Balanced* or return to the last accepted stage. Record the failing scenario and keep the single-writer invariant.
+
+**Checkpoint — Stage 6B to final handoff**
+- **Save:** Revision and paths, mapping schema, priority/envelope parameters, traces, write-volume evidence, remaining issues, status, and next action.
+- **Restore:** Restore only Step 6-owned changes from the last accepted stage, preserving unrelated work.
+- **Verify:** Re-run configuration validation and the affected stage checks.
+- **Rollback:** Disable the Home Assistant controller before restoring an earlier configuration. Clear any per-charger dynamic limits it leaves behind.
+
+**State transfer to final handoff:** Carry the multi-charger configuration, stage evidence, priority behavior, and remaining risks into the final checkpoint.
+
 ### State transfers
 
 | Boundary | State required by the next phase | Record location | Handoff verification | Remaining/open items |
@@ -572,7 +679,9 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 | Step 3 → Step 4A | Accepted planner interface and implementation, deterministic test cases/results, and known limitations. | This plan's Step 3/Step 4A sections and active session checkpoint; automated test results stay with the test artifacts. | Confirm planner tests pass and prove there is no planner-to-Easee write path. | Carry any deferred behavior decisions into Step 4A validation. |
 | Step 4A → Step 4B | Deployed observation path, several days of actual-input history, source/error review, and explicit user acceptance. | This plan's Step 4A/Step 4B sections and active session checkpoint; trace and history evidence stay in Home Assistant. | Validate configuration, measured-energy baseline behavior, and observation history before connecting live control. | Do not start Step 4B until the user accepts the evidence. |
 | Step 4B → Step 5 | Integrated controller, mode/session traces, single-writer evidence, and stop/rollback procedure. | This plan's Step 4B/Step 5 sections and active session checkpoint; trace IDs/results stay in Home Assistant. | Validate current configuration and rollback steps before wider operation. | Carry unresolved operational risks as open, not as passed criteria. |
-| Step 5 → Final handoff/resume | Validated revision, changed-file list, requirement evidence, test/config results, setup and rollback documentation, and remaining risks. | This plan's final status and active session checkpoint. | Reopen the recorded artifacts and rerun checks if the workspace/config changed after handoff. | List follow-up work explicitly; do not mark unverified requirements complete. |
+| Step 5 → Stage 6A | Validated single-charger revision, changed-file list, requirement evidence, test/config results, setup and rollback documentation, and remaining risks. | This plan's Step 5/Step 6 sections and active session checkpoint. | Re-run configuration checks; confirm the second charger is on the same circuit. | Carry single-charger operational risks as open. |
+| Stage 6A → Stage 6B | Multi-charger mapping schema, balancing/phase observations, write-volume evidence, and disconnect traces. | This plan's Stage 6A/6B sections and active session checkpoint; traces stay in Home Assistant. | Confirm Stage 6A exit criteria and the 0 A charger-limit behavior. | Keep Balanced as the fallback. |
+| Stage 6B → Final handoff/resume | Validated revision, changed-file list, requirement evidence, priority behavior, setup and rollback documentation, and remaining risks. | This plan's final status and active session checkpoint. | Reopen the recorded artifacts and rerun checks if the workspace/config changed after handoff. | List follow-up work explicitly; do not mark unverified requirements complete. |
 
 ### Dependency map
 
@@ -585,7 +694,9 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 | C3 | C2 plus verified external inputs | C4 offline planner |
 | C4 | C3 | C5 live integration |
 | C5 | C1, C2, and C4 (C3 is included through C4) | C6 operational/portability verification |
-| C6 | C5 | Final handoff and future follow-up |
+| C6 | C5 | C9 multi-charger support |
+| C9 | C6 | C10 charger priority |
+| C10 | C9 | Final handoff and future follow-up |
 
 #### Phase dependencies
 
@@ -597,7 +708,9 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 | Step 3 — offline planner | Step 2 | Provides validated input contracts for deterministic planning tests. |
 | Step 4A — planner observation and interaction | Step 1 baseline, deployment preflight, Step 3, and resolved C7 cost/slider contracts | Provides read-only plans, estimated costs, notifications, and combined adjustment while leaving the accepted controller as the sole Easee writer. |
 | Step 4B — live integration | Accepted Step 4A history plus Step 1 baseline and deployment preflight | Adds planner-driven behavior after observation review while retaining the safe single-writer condition. |
-| Step 5 — operational verification | Step 4B | Verifies the integrated behavior, portability, and handoff. |
+| Step 5 — operational verification | Step 4B | Verifies the integrated single-charger behavior and portability. |
+| Stage 6A — multiple chargers | Step 5 and a second charger on the same circuit | Adds per-charger sessions under one circuit controller with Easee balancing. |
+| Stage 6B — charger priority | Stage 6A | Adds the persistent priority with per-charger envelopes, then the final handoff. |
 
 The requirement-to-phase mapping is in [Requirements traceability](#requirements-traceability). Step 2 additionally depends on the confirmed vehicle capacities and AC limits, ENGIE rate boundaries, installed PV capacity, and the best-effort Open-Meteo contract listed in [Inputs and decisions to close](#inputs-and-decisions-to-close).
 
@@ -608,6 +721,7 @@ The requirement-to-phase mapping is in [Requirements traceability](#requirements
 - **Configuration failure:** Stop before the next phase, record the failed check and evidence, then correct or restore the last validated Home Assistant configuration.
 - **Step 4A observation failure:** Leave the observer disconnected from live control and keep the accepted Step 1 schedule/mode controller.
 - **Step 4B planner failure:** Disable planner-driven control and keep only the accepted controller; do not add a fallback writer.
+- **Step 6 failure:** Set priority to *Balanced* (Stage 6B) or restore the last accepted stage, and clear any remaining per-charger dynamic limits.
 - **Live-controller failure:** Disable Home Assistant writes before restoring another controller from the user's backup branch; never run both writers.
 - **Missing input:** Mark the dependent Smart input unavailable, notify as required, and use only the mode-specific safe fallback.
 - **Unrecoverable gate failure:** Mark the phase blocked, preserve the last known-good checkpoint, and report the evidence and required remediation instead of advancing.
@@ -655,3 +769,8 @@ Use Home Assistant configuration validation and inspect fresh traces before and 
 | Home-specific IDs leak into control logic | Centralize mappings and validate the second-home setup using only documented site settings. |
 | Target SoC estimate is inaccurate | Confirm usable capacity and limits, apply a configurable reserve/efficiency margin, and re-plan from measured delivered energy. |
 | P1 readings include non-EV loads and battery activity | Label accumulated EV costs as estimates; validate attribution and expose missing/reset meter data rather than presenting an exact bill. |
+| One charger's disconnect or session reset stops the other charger | Reset the circuit only when the last charger disconnects; keep session state per charger. |
+| A charger restart silently restores Easee's default circuit or charger limit | Resend the circuit limit and per-charger envelopes on every 5-minute refresh and on charger-status changes. |
+| A non-priority charger cycles on and off around the EV minimum | Base the envelope on vehicle-ceiling demand, not measured draw, and apply the controller's EV-minimum start/stop rule. |
+| Easee's split below twice the EV minimum differs from the planning assumption | Observe it at the Stage 6A gate and adjust equal-share planning and the circuit floor to match. |
+| Two cars on one feedback loop ramp too slowly or overshoot | Verify the ramp in Stage 6A traces; tune step size only with recorded evidence. |

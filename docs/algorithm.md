@@ -38,9 +38,9 @@ When the applicable floor is below 6 A:
 - If it is already charging, a proposed 1-5 A target is held at 6 A. It stops when the unrounded target reaches zero or below.
 - At the default target and voltage, the off-to-on threshold corresponds to about 1,480 W of net export (`-100 W - 6 A * 230 V`).
 
-The controller writes the resulting limit through `easee.set_circuit_dynamic_limit` and saves the command as the next setpoint. If a required value fails validation, it emits a persistent notification and performs no new limit write.
+The controller writes the resulting limit through `easee.set_circuit_dynamic_limit` only when it differs from the last value sent (`input_number.easee_circuit_limit_sent`), on startup, settings, or charger-status triggers, and on the first cycle of every 5th minute (`refresh_interval_min`). The refresh restores the limit if a charger restart has reset Easee's dynamic circuit current. The calculated limit is always saved as the next setpoint. If a required value fails validation, the controller emits a persistent notification and performs no new limit write.
 
-After the charger remains outside the active states for 10 seconds, the disconnect-reset automation returns the mode to Default, sets the local setpoint to 0 A, and sends a 0 A limit to Easee when the charger device ID is available.
+After the charger remains outside the active states for 10 seconds, the disconnect-reset automation returns the mode to Default and sets the local setpoint to 0 A. When the charger device ID is available, it also sends a 0 A limit to Easee and records that limit as sent.
 
 Selecting Default through its mode script sets the local setpoint helper to 6 A before the next controller cycle.
 

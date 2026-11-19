@@ -12,6 +12,14 @@ input_number:
     initial: 6
     unit_of_measurement: A
     icon: mdi:current-ac
+  # Records the circuit limit last sent to Easee so the controller writes only on change or periodic refresh; restored after restart.
+  easee_circuit_limit_sent:
+    name: Easee Circuit Limit Sent
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+    icon: mdi:current-ac
   # Sets Default mode's in-schedule minimum; values at or above the configured 6 A start threshold are enforced as a hard floor.
   easee_inside_schedule_min_a:
     name: Easee Inside Schedule Minimum

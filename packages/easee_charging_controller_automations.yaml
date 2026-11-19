@@ -7,16 +7,18 @@ automation:
   - id: easee_home_assistant_charging_controller
     alias: "Easee: Home Assistant charging controller"
     description: >-
-      Every 10 seconds it validates inputs, calculates a mode-aware current limit
-      from P1 and aggregate home-battery power, and writes it to Easee; invalid inputs trigger a
-      persistent notification without a charger write.
+      Every 10 seconds it validates inputs and calculates a mode-aware current limit
+      from P1 and aggregate home-battery power. It writes to Easee only when the limit
+      changes, on startup or charger-status triggers, and on a periodic refresh;
+      invalid inputs trigger a persistent notification without a charger write.
     mode: single
-    # Fixed electrical conversion and ramping parameters for this controller.
+    # Fixed electrical conversion, ramping, and write-refresh parameters for this controller.
     variables:
       phase_voltage_v: 230      # Power-to-current conversion used by the existing controller.
       target_net_power_w: -100  # Desired combined P1-minus-home-batteries power in watts.
       max_change_per_cycle_a: 1 # Maximum current ramp per 10-second run.
       use_home_batteries: true # Set false to use P1 alone when no aggregate home-battery power source is configured.
+      refresh_interval_min: 5  # Resend an unchanged limit every N minutes so a charger restart cannot leave Easee's default in place.
     # Recalculate periodically and when Home Assistant starts or charger status changes.
     triggers:
       - trigger: time_pattern
@@ -51,6 +53,7 @@ automation:
           charger_max_current_raw: "{{ states('sensor.easee_site_maximum_charger_current') }}"
           car_minimum_current_raw: "{{ states('sensor.easee_site_minimum_charging_current') }}"
           current_setpoint_raw: "{{ states('input_number.easee_dynamic_current') }}"
+          sent_limit_raw: "{{ states('input_number.easee_circuit_limit_sent') }}"
           schedule_state: "{{ states('schedule.easee_charging_schedule') }}"
           inside_schedule_min_raw: "{{ states('input_number.easee_inside_schedule_min_a') }}"
           outside_schedule_min_raw: "{{ states('input_number.easee_outside_schedule_min_a') }}"
@@ -167,12 +170,26 @@ automation:
                         {{ minimum_current_a if ideal_delta >= minimum_current_a else 0 }}
                       {% endif %}
                     {% endif %}
-              # Apply the calculated limit to Easee, then save it as the next cycle's ramping setpoint.
-              - action: easee.set_circuit_dynamic_limit
-                data:
-                  device_id: "{{ charger_device_id }}"
-                  current_p1: "{{ new_current | float }}"
-                  time_to_live: 0
+              # Write to Easee only when the limit differs from the last sent value, on a non-periodic trigger, or on the refresh tick.
+              - if:
+                  - condition: template
+                    value_template: >
+                      {{ trigger.platform != 'time_pattern' or
+                         not is_number(sent_limit_raw) or
+                         (new_current | float) != (sent_limit_raw | float) or
+                         (now().minute % refresh_interval_min == 0 and now().second < 10) }}
+                then:
+                  - action: easee.set_circuit_dynamic_limit
+                    data:
+                      device_id: "{{ charger_device_id }}"
+                      current_p1: "{{ new_current | float }}"
+                      time_to_live: 0
+                  - action: input_number.set_value
+                    target:
+                      entity_id: input_number.easee_circuit_limit_sent
+                    data:
+                      value: "{{ new_current | float }}"
+              # Save the calculated limit as the next cycle's ramping setpoint.
               - action: input_number.set_value
                 target:
                   entity_id: input_number.easee_dynamic_current
@@ -235,6 +252,11 @@ automation:
                   device_id: "{{ charger_device_id }}"
                   current_p1: 0
                   time_to_live: 0
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.easee_circuit_limit_sent
+                data:
+                  value: 0
         default:
           # Report that the local reset succeeded but the device-level limit could not be cleared.
           - action: persistent_notification.create
