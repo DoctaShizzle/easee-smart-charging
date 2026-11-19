@@ -123,12 +123,15 @@ cards:
             name: Mode
           - entity: sensor.easee_dynamic_current_readonly
             name: Dynamic Current
-  # Smart sessions follow the plan only in Default mode, so the session card is hidden in other modes.
+  # Smart sessions follow the plan only in Default mode with a car plugged in, so the session card is hidden otherwise.
   - type: conditional
     conditions:
       - condition: state
         entity: sensor.easee_charging_mode_readonly
         state: Default
+      - condition: state
+        entity: sensor.easee_control_charger_status
+        state_not: disconnected
     card:
       type: vertical-stack
       cards:

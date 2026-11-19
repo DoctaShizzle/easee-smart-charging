@@ -41,7 +41,7 @@ While a Smart session is armed and the mode is Default, the controller follows t
 - **Using the weekly schedule:** if the plan is missing, outdated, or unusable, the schedule applies and the target is not guaranteed. A notification appears if this lasts 2 minutes.
 - **Departure:** if the target has not been reached at the departure time, the session stops automatically and the usual Stop notification reports the estimated cost.
 
-Selecting Boost or Solar only keeps the session armed but overrides the plan while selected, and hides the Smart Charging Session card (including Stop) until Default is selected again. A Home Assistant restart ends an armed session, because the session flag is not restored.
+Selecting Boost or Solar only keeps the session armed but overrides the plan while selected, and hides the Smart Charging Session card (including Stop) until Default is selected again. The card is also hidden while the charger reports `disconnected` (no car plugged in); other statuses, including unavailable, keep it visible. A Home Assistant restart ends an armed session, because the session flag is not restored.
 
 ## Proposed plans and cost estimates
 
