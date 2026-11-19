@@ -79,7 +79,7 @@ The Smart Charging Session form collects a vehicle, starting SoC, target SoC, an
 - The read-only `binary_sensor.easee_smart_session_active` reports whether a session is active.
 - Stop samples and reports the available cost estimate, clears the session flag, resets start SoC to 0%, target SoC to 100%, and departure to the current local date/time, then returns the mode to Default. The departure is no longer in the future, so a new future departure must be entered before the next Start. Reaching the requested SoC is not measured by this integration.
 - The edit-invalidation automation disarms an active session when a watched input changes. Stop and start again after changing session values, site supply, charger mode, or the selected profile.
-- A stable disconnect also clears the session flags.
+- After a confirmed disconnect lasts 10 seconds, an active session is cleared and phones at home receive the Stop cost-estimate notification identifying the unplug. The final estimate may be unavailable if meter data is missing or reset. Other stable inactive charger statuses still clear the session without an unplug notification.
 
 The supported vehicle profiles are the VW ID.3 and Peugeot e-Expert. The selected AC ceiling is read from the profile entry for the chosen site supply and Easee charger mode; see [Algorithm and data flow](algorithm.md). The UI selector records the mode configured on the charger but does not change that hardware setting.
 

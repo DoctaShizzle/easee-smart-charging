@@ -754,16 +754,16 @@ script:
                 departure, connect the vehicle, and choose a feasible proposal.
                 No session was armed.
 
-  # Sends the final estimate before stopping, then resets session values and mode.
-  easee_stop_smart_session:
-    alias: Easee Stop Smart Session
+  # Reports the sampled session estimate to phones at home when a session ends.
+  easee_notify_smart_session_stopped:
+    alias: Easee Notify Smart Session Stopped
+    mode: queued
     fields:
       reason:
         name: Stop reason
-        description: "manual (default) or departure."
+        description: "manual (default), departure, or disconnect."
         required: false
     sequence:
-      - action: script.easee_update_session_cost_estimate
       - variables:
           home_notify_services: >-
             {% set ns = namespace(services=[]) %}
@@ -789,7 +789,9 @@ script:
                 title: Smart charging session stopped
                 message: >-
                   {{ states('input_select.easee_session_vehicle') }} session
-                  {{ 'ended at departure' if reason | default('manual') == 'departure' else 'ended manually' }}.
+                  {{ {'departure': 'ended at departure',
+                      'disconnect': 'ended when the car was unplugged'}
+                     .get(reason | default('manual'), 'ended manually') }}.
                   The requested target was {{ session_target_soc }}% by {{ session_departure }};
                   reaching that target is not measured by this integration.
                   Estimated cost so far:
@@ -801,6 +803,20 @@ script:
                   group: easee_charging
                   url: /lovelace/laden
                   clickAction: /lovelace/laden
+
+  # Sends the final estimate before stopping, then resets session values and mode.
+  easee_stop_smart_session:
+    alias: Easee Stop Smart Session
+    fields:
+      reason:
+        name: Stop reason
+        description: "manual (default) or departure."
+        required: false
+    sequence:
+      - action: script.easee_update_session_cost_estimate
+      - action: script.easee_notify_smart_session_stopped
+        data:
+          reason: "{{ reason | default('manual') }}"
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.easee_smart_session_active
@@ -1114,7 +1130,7 @@ automation:
         target:
           entity_id: input_boolean.easee_smart_session_active
 
-  # Clears session state after a stable disconnect without issuing another charger command.
+  # Reports an active session on confirmed unplug and clears session state after any stable inactive status.
   - id: easee_clear_smart_session_on_disconnect
     alias: "Easee: clear smart session after disconnect"
     description: >-
@@ -1131,6 +1147,20 @@ automation:
           {{ states('sensor.easee_control_charger_status') not in
              ['ready_to_charge', 'awaiting_start', 'charging', 'completed'] }}
     actions:
+      - if:
+          - condition: state
+            entity_id: sensor.easee_control_charger_status
+            state: disconnected
+          - condition: state
+            entity_id: input_boolean.easee_smart_session_active
+            state: "on"
+        then:
+          - action: script.easee_update_session_cost_estimate
+            continue_on_error: true
+          - action: script.easee_notify_smart_session_stopped
+            continue_on_error: true
+            data:
+              reason: disconnect
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.easee_smart_session_active

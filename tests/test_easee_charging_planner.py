@@ -1549,6 +1549,61 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             with self.subTest(status=status):
                 self.assertIsNone(render(status, slots))
 
+    def test_disconnect_notifies_only_for_an_active_unplugged_session(self) -> None:
+        logic = yaml.safe_load(
+            (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        automation = next(
+            item for item in logic["automation"]
+            if item["id"] == "easee_clear_smart_session_on_disconnect"
+        )
+        self.assertEqual(automation["triggers"][0]["for"], "00:00:10")
+        branch, disarm = automation["actions"]
+        for charger_status, active, expected in (
+            ("disconnected", "on", True),
+            ("disconnected", "off", False),
+            ("unavailable", "on", False),
+        ):
+            states = {
+                "sensor.easee_control_charger_status": charger_status,
+                "input_boolean.easee_smart_session_active": active,
+            }
+            matches = all(
+                states[condition["entity_id"]] == condition["state"]
+                for condition in branch["if"]
+            )
+            with self.subTest(charger_status=charger_status, active=active):
+                self.assertEqual(matches, expected)
+
+        self.assertEqual(branch["then"][0]["action"], "script.easee_update_session_cost_estimate")
+        self.assertEqual(branch["then"][1]["action"], "script.easee_notify_smart_session_stopped")
+        self.assertEqual(branch["then"][1]["data"]["reason"], "disconnect")
+        self.assertEqual(disarm["action"], "input_boolean.turn_off")
+        self.assertEqual(disarm["target"]["entity_id"], "input_boolean.easee_smart_session_active")
+
+        notification = logic["script"]["easee_notify_smart_session_stopped"]
+        message = notification["sequence"][1]["repeat"]["sequence"][0]["data"]["message"]
+        template = Environment(undefined=StrictUndefined).from_string(message)
+        values = {
+            "states": lambda entity: "VW ID.3",
+            "session_target_soc": "80",
+            "session_departure": "tomorrow",
+            "session_cost_status": "tracking",
+            "session_cost": "3.25",
+        }
+        for reason, expected in (
+            ("disconnect", "ended when the car was unplugged"),
+            ("departure", "ended at departure"),
+            ("manual", "ended manually"),
+        ):
+            with self.subTest(reason=reason):
+                self.assertIn(expected, template.render(reason=reason, **values))
+        stop = logic["script"]["easee_stop_smart_session"]["sequence"]
+        self.assertEqual(stop[0]["action"], "script.easee_update_session_cost_estimate")
+        self.assertEqual(stop[1]["action"], "script.easee_notify_smart_session_stopped")
+
     def test_proposal_reports_past_departure_as_its_own_readable_status(self) -> None:
         proposal = next(
             sensor
