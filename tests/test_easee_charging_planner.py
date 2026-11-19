@@ -72,6 +72,7 @@ def _make_request(
     energy_reserve_kwh: float = 0,
     pv_capacity_kwp: float = 9,
     pv_inverter_limit_kw: float = 8,
+    household_base_load_kw: float = 0,
     import_prices: list[float] | None = None,
     export_prices: list[float] | None = None,
     irradiance_values: list[float] | None = None,
@@ -138,6 +139,7 @@ def _make_request(
         "energy_reserve_kwh": energy_reserve_kwh,
         "pv_capacity_kwp": pv_capacity_kwp,
         "pv_inverter_limit_kw": pv_inverter_limit_kw,
+        "household_base_load_kw": household_base_load_kw,
         "tariff": {
             "status": "ready",
             "available": True,
@@ -1100,6 +1102,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             "sensor.easee_planner_energy_reserve": "0",
             "sensor.easee_site_pv_capacity": "9",
             "sensor.easee_site_pv_inverter_limit": "8",
+            "sensor.easee_site_household_base_load": "400",
         }
         selected_vehicle_profile = {
             "usable_capacity_kwh": 10,
@@ -1132,7 +1135,11 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             ).strip()
         )
         measured_energy = float(
-            self.measured_energy_template.render(states=states).strip()
+            self.measured_energy_template.render(
+                states=states,
+                is_state=lambda entity, state: states(entity) == state,
+                allow_inactive=False,
+            ).strip()
         )
         selected_charging_phase_count = self.phase_count_template.render(
             states=states,
@@ -1247,7 +1254,11 @@ class EaseeChargingPlannerTests(unittest.TestCase):
 
         state_values["sensor.easee_control_charger_session_energy"] = "1.5"
         reset_counter_energy = float(
-            self.measured_energy_template.render(states=states).strip()
+            self.measured_energy_template.render(
+                states=states,
+                is_state=lambda entity, state: states(entity) == state,
+                allow_inactive=False,
+            ).strip()
         )
         self.assertEqual(reset_counter_energy, -1)
         reset_result = self._plan(assemble_input(reset_counter_energy))
@@ -1256,21 +1267,29 @@ class EaseeChargingPlannerTests(unittest.TestCase):
     def test_session_start_captures_energy_before_arming_and_stop_clears_baseline(self) -> None:
         logic_package_path = ROOT / "packages" / "easee_smart_charging_logic.yaml"
         logic_package = yaml.safe_load(logic_package_path.read_text(encoding="utf-8"))
-        start_sequence = logic_package["script"]["easee_start_smart_session"][
-            "sequence"
-        ][1]["choose"][0]["sequence"]
+        start_sequence = logic_package["script"]["easee_start_smart_session"]["sequence"]
         stop_sequence = logic_package["script"]["easee_stop_smart_session"]["sequence"]
 
+        def all_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            flattened: list[dict[str, Any]] = []
+            for step in steps:
+                flattened.append(step)
+                for branch in step.get("choose", []):
+                    flattened.extend(all_steps(branch.get("sequence", [])))
+                flattened.extend(all_steps(step.get("default", [])))
+            return flattened
+
+        flattened_start = all_steps(start_sequence)
         baseline_capture_index = next(
             index
-            for index, step in enumerate(start_sequence)
+            for index, step in enumerate(flattened_start)
             if step.get("action") == "input_text.set_value"
             and step.get("target", {}).get("entity_id")
             == "input_text.easee_session_energy_baseline_kwh"
         )
         session_arm_index = next(
             index
-            for index, step in enumerate(start_sequence)
+            for index, step in enumerate(flattened_start)
             if step.get("action") == "input_boolean.turn_on"
             and step.get("target", {}).get("entity_id")
             == "input_boolean.easee_smart_session_active"
@@ -1283,7 +1302,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             == "input_text.easee_session_energy_baseline_kwh"
         )
         baseline_capture_template = Environment(undefined=StrictUndefined).from_string(
-            start_sequence[baseline_capture_index]["data"]["value"]
+            flattened_start[baseline_capture_index]["data"]["value"]
         )
         numeric_baseline = baseline_capture_template.render(
             states=lambda entity: "2.7",
@@ -1326,11 +1345,249 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             PLANNER_PATH.read_text(encoding="utf-8"),
         )
         for package_path in (ROOT / "packages").glob("*.yaml"):
-            if package_path != PLANNER_PATH:
+            if package_path not in {
+                PLANNER_PATH,
+                ROOT / "packages" / "easee_smart_charging_logic.yaml",
+            }:
                 self.assertNotIn(
                     "script.easee_evaluate_smart_session_plan",
                     package_path.read_text(encoding="utf-8"),
                 )
+
+    def test_household_base_load_is_subtracted_from_forecast_solar(self) -> None:
+        # 1 kW gross PV with a 0.4 kW base load leaves 0.6 kW for the EV in each 15-minute slot.
+        result = self._plan(
+            _make_request(
+                duration_slots=2,
+                usable_capacity_kwh=20,
+                target_soc_percent=10,
+                charging_efficiency_percent=100,
+                household_base_load_kw=0.4,
+                import_prices=[0.3] * 2,
+                export_prices=[0.1] * 2,
+                irradiance_values=[1000 / 9] * 2,
+            )
+        )
+
+        self.assertEqual(result["status"], "ready")
+        for slot in result["energy_envelope"]:
+            self.assertAlmostEqual(slot["estimated_pv_power_kw"], 1, places=3)
+            self.assertAlmostEqual(slot["estimated_pv_surplus_kw"], 0.6, places=3)
+            self.assertAlmostEqual(slot["estimated_solar_energy_kwh"], 0.15, places=6)
+
+        result = self._plan(_make_request(household_base_load_kw=-0.1))
+        self.assertIn("household_base_load_kw cannot be negative", result["errors"])
+
+    def test_planner_exposes_forecast_cost_components_for_each_allocated_slot(self) -> None:
+        result = self._plan(
+            _make_request(
+                duration_slots=4,
+                usable_capacity_kwh=20,
+                target_soc_percent=10,
+                import_prices=[0.3] * 4,
+                export_prices=[0.1] * 4,
+                irradiance_values=[0, 0, 500, 1000],
+            )
+        )
+
+        self.assertEqual(result["status"], "ready")
+        for slot in result["energy_envelope"]:
+            self.assertAlmostEqual(
+                slot["estimated_solar_energy_kwh"] + slot["estimated_grid_energy_kwh"],
+                slot["allowed_energy_kwh"],
+                places=6,
+            )
+            self.assertAlmostEqual(
+                slot["estimated_grid_cost_eur"],
+                slot["estimated_grid_energy_kwh"] * slot["import_price_eur_per_kwh"],
+                places=6,
+            )
+            self.assertAlmostEqual(
+                slot["estimated_forgone_export_eur"],
+                slot["estimated_solar_energy_kwh"] * slot["export_price_eur_per_kwh"],
+                places=6,
+            )
+            self.assertAlmostEqual(
+                slot["estimated_net_cost_eur"],
+                slot["estimated_grid_cost_eur"] + slot["estimated_forgone_export_eur"],
+                places=6,
+            )
+
+    def test_proposal_controls_and_meter_estimate_fail_closed_contract_exist(self) -> None:
+        entity_package = yaml.safe_load(
+            (ROOT / "packages" / "easee_charging_entities.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        logic_package = yaml.safe_load(
+            (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        proposal = next(
+            sensor
+            for config in self.package["template"]
+            for sensor in config.get("sensor", [])
+            if sensor["name"] == "Easee Smart Charging Proposal"
+        )
+        proposal_fields = entity_package["input_number"]
+        self.assertEqual(
+            proposal_fields["easee_session_proposed_target_soc_percent"]["mode"],
+            "slider",
+        )
+        self.assertEqual(
+            proposal_fields["easee_session_departure_delay_minutes"]["step"],
+            15,
+        )
+        self.assertIn("estimated_grid_cost_eur", proposal["attributes"])
+        self.assertIn("estimated_forgone_export_eur", proposal["attributes"])
+        self.assertIn("easee_update_session_cost_estimate", logic_package["script"])
+        cost_script = logic_package["script"]["easee_update_session_cost_estimate"]
+        cost_source = str(cost_script)
+        self.assertIn("<= 1800", cost_source)
+        self.assertIn("easee_invalidate_session_cost_estimate", cost_source)
+        self.assertIn("sensor.p1_meter_power_import_energy_import", cost_source)
+        self.assertIn("sensor.p1_meter_power_import_energy_export", cost_source)
+
+        def find_template(value: Any, key: str) -> str | None:
+            if isinstance(value, dict):
+                if key in value and isinstance(value[key], str):
+                    return value[key]
+                for child in value.values():
+                    found = find_template(child, key)
+                    if found is not None:
+                        return found
+            elif isinstance(value, list):
+                for child in value:
+                    found = find_template(child, key)
+                    if found is not None:
+                        return found
+            return None
+
+        grid_energy_template = find_template(cost_script, "estimated_grid_delta_kwh")
+        self.assertIsNotNone(grid_energy_template)
+        grid_energy = Environment().from_string(grid_energy_template)
+        self.assertEqual(
+            float(
+                grid_energy.render(
+                    import_delta_kwh=2,
+                    export_delta_kwh=0.5,
+                    delivered_delta_kwh=1,
+                    household_base_load_kwh=0,
+                )
+            ),
+            1,
+        )
+        self.assertEqual(
+            float(
+                grid_energy.render(
+                    import_delta_kwh=0.2,
+                    export_delta_kwh=1,
+                    delivered_delta_kwh=1,
+                    household_base_load_kwh=0,
+                )
+            ),
+            0,
+        )
+        self.assertAlmostEqual(
+            float(
+                grid_energy.render(
+                    import_delta_kwh=1,
+                    export_delta_kwh=0,
+                    delivered_delta_kwh=1,
+                    household_base_load_kwh=0.1,
+                )
+            ),
+            0.9,
+        )
+
+        start_script = logic_package["script"]["easee_start_smart_session"]
+        start_actions = self._flatten_steps(start_script["sequence"])
+        evaluate_index = next(
+            index
+            for index, step in enumerate(start_actions)
+            if step.get("action") == "script.easee_evaluate_smart_session_plan"
+        )
+        arm_index = next(
+            index
+            for index, step in enumerate(start_actions)
+            if step.get("action") == "input_boolean.turn_on"
+            and step.get("target", {}).get("entity_id")
+            == "input_boolean.easee_smart_session_active"
+        )
+        self.assertLess(evaluate_index, arm_index)
+        self.assertIn("ready", str(start_script))
+        self.assertIn("target_met", str(start_script))
+
+        dashboard = yaml.safe_load((ROOT / "ui.yaml").read_text(encoding="utf-8"))
+        serialized_dashboard = str(dashboard)
+        self.assertIn("binary_sensor.easee_charger_connected", serialized_dashboard)
+        self.assertIn("sensor.easee_smart_charging_proposal", serialized_dashboard)
+        self.assertIn("sensor.easee_session_estimated_cost", serialized_dashboard)
+
+        def find_conditional_cards(value: Any) -> list[dict[str, Any]]:
+            found: list[dict[str, Any]] = []
+            if isinstance(value, dict):
+                if value.get("type") == "conditional":
+                    found.append(value)
+                for child in value.values():
+                    found.extend(find_conditional_cards(child))
+            elif isinstance(value, list):
+                for child in value:
+                    found.extend(find_conditional_cards(child))
+            return found
+
+        conditional_cards = find_conditional_cards(dashboard)
+        arm_card = next(
+            card
+            for card in conditional_cards
+            if card.get("card", {}).get("name") == "Arm Proposed Smart Session"
+        )
+        stop_card = next(
+            card
+            for card in conditional_cards
+            if card.get("card", {}).get("name") == "Stop Smart Session"
+        )
+        self.assertIn(
+            {
+                "condition": "state",
+                "entity": "binary_sensor.easee_charger_connected",
+                "state": "on",
+            },
+            arm_card["conditions"],
+        )
+        self.assertIn(
+            {
+                "condition": "state",
+                "entity": "input_boolean.easee_smart_session_active",
+                "state": "on",
+            },
+            stop_card["conditions"],
+        )
+        self.assertIn(
+            {
+                "condition": "state",
+                "entity": "sensor.easee_control_charger_status",
+                "state_not": "disconnected",
+            },
+            stop_card["conditions"],
+        )
+
+    @staticmethod
+    def _flatten_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        flattened: list[dict[str, Any]] = []
+        for step in steps:
+            flattened.append(step)
+            for branch in step.get("choose", []):
+                flattened.extend(
+                    EaseeChargingPlannerTests._flatten_steps(
+                        branch.get("sequence", [])
+                    )
+                )
+            flattened.extend(
+                EaseeChargingPlannerTests._flatten_steps(step.get("default", []))
+            )
+        return flattened
 
     def test_planner_package_has_no_easee_write_or_call_path(self) -> None:
         planner_package = yaml.safe_load(PLANNER_PATH.read_text(encoding="utf-8"))

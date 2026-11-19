@@ -48,12 +48,13 @@ The listed helpers and entity mappings are already defined by the packages; do n
 
 The installation package currently defines a 32 A maximum charger current, a 6 A minimum EV start current, and the site's electrical system as static template-sensor values. Change these values in YAML if the installation differs.
 
-PV capacity, inverter limit, and planner assumptions are YAML-only values in the attributes of `sensor.easee_installation_defaults`:
+PV capacity, inverter limit, household base load, and planner assumptions are YAML-only values in the attributes of `sensor.easee_installation_defaults`:
 
 | Attribute | Current value | Exposed read-only sensor |
 |---|---:|---|
 | `site_pv_capacity_kwp` | 9 kWp | `sensor.easee_site_pv_capacity` |
 | `site_pv_inverter_limit_kw` | 8 kW | `sensor.easee_site_pv_inverter_limit` |
+| `site_household_base_load_w` | 400 W | `sensor.easee_site_household_base_load` |
 | `planner_ev_ac_to_battery_efficiency_percent` | 90% initial estimate | `sensor.easee_planner_charging_efficiency` |
 | `planner_ev_target_energy_margin_kwh` | 1 kWh initial estimate | `sensor.easee_planner_energy_reserve` |
 
@@ -122,7 +123,11 @@ After loading the planner package, `sensor.easee_smart_charging_plan` has the cu
 
 The Start script snapshots `sensor.easee_control_charger_session_energy` in the YAML-defined internal helper `input_text.easee_session_energy_baseline_kwh`. The planner subtracts that baseline so charging before the manual starting SoC does not count toward the goal. If the counter is unavailable or decreases below the baseline, the plan fails closed and reports an error instead of assuming zero delivered energy.
 
-For the Step 4A observation period, confirm that an active session produces a usable plan with current tariff and forecast metadata, that target current, planned duration, and energy allocations are plausible for both full and partial intervals, that history refreshes over several days, and that planner status/errors match the source state. The observer does not apply the plan to Easee; do not connect it to live control until the user accepts the history.
+With a connected car and no active session, use the two dashboard sliders to preview a proposed target SoC and later departure. Confirm the feasibility/cost preview changes with each control; Arm revalidates and accepts the current proposal only if the plan is ready or the target is already met. A proposal beyond available tariff or solar coverage must report unavailable, not feasible.
+
+The accumulated cost estimate uses `sensor.p1_meter_power_import_energy_import` and `sensor.p1_meter_power_import_energy_export`. Confirm both entities exist, report numeric cumulative energy in Wh or kWh, and have recent reports. The estimate samples every 15 minutes; unavailable/stale data, counter decreases, or gaps over 30 minutes invalidate it. It attributes net whole-home P1 flow above the YAML household base load to the EV approximately, so it is not an exact EV bill and excludes the Belgian capacity tariff. Forward cost is a forecast using PV surplus above the household base load and does not guarantee that surplus.
+
+For the Step 4A observation period, confirm that an active session produces a usable plan with current tariff and forecast metadata, that target current, planned duration, and energy allocations are plausible for both full and partial intervals, that remaining and accumulated cost labels are clear, and that history refreshes over several days. The observer does not apply the plan to Easee; do not connect it to live control until the user accepts the history.
 
 ## 5. Configure phone and Shelly controls (optional)
 
@@ -141,11 +146,11 @@ The session SoC, boolean, mode, datetime, and internal energy-baseline helpers a
 1. Run Home Assistant's configuration check, then restart or reload packages as appropriate.
 2. Review logs and persistent notifications. Confirm the package entities, three tariff schedules, session scripts, and forecast sensors exist.
 3. Confirm exactly one active Easee control setup is operating and that no legacy Node-RED writer remains enabled. Inspect a fresh trace for `easee_home_assistant_charging_controller`.
-4. Confirm the mapped charger, P1, and aggregate home-battery values are numeric and use the units/sign conventions documented above.
+4. Confirm the mapped charger, P1, and aggregate home-battery values are numeric and use the units/sign conventions documented above. For cost tracking, confirm both supplied cumulative P1 entities report Wh/kWh and recent timestamps.
 5. On a 3x220 V site, confirm the selected AC limit matches the selected vehicle/mode: 7.0 kW for either vehicle in 1-phase, 7.9 kW for the ID.3 in Automatic, and unavailable for the e-Expert in Automatic or either vehicle in the unconfigured 3-phase mode. Confirm the PV sensors show the configured values.
 6. Confirm all six tariff sources are available and fresh, and that `script.easee_get_normalized_tariff_intervals` loads.
 7. Wait for a forecast refresh, inspect its status and actual horizon, and keep native-resolution verification off unless established.
-8. Test invalid and valid session inputs as described in [Supported behavior](supported-behavior.md). Remember that Start only records a session; it does not schedule target charging.
+8. Test feasible and infeasible slider proposals, explicit Arm acceptance, cost display, home-phone notifications, and the connected/disconnected/unavailable dashboard states described in [Supported behavior](supported-behavior.md). Arm revalidates but still does not apply target charging to Easee.
 9. During Step 4A, inspect `sensor.easee_smart_charging_plan` in History over several days and verify it remains read-only. The baseline controller remains the sole Easee writer.
 
 If a required live-control input is invalid, the controller reports it and skips a new charger write rather than using a default reading.

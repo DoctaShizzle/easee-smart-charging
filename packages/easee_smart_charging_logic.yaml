@@ -186,20 +186,240 @@ template:
             {{ ns.items }}
 
 script:
-  # Validates session inputs before recording the session and returning to Default mode.
+  # Samples charger and whole-home energy counters, then records an explicitly approximate session-cost increment.
+  easee_update_session_cost_estimate:
+    alias: Easee Update Session Cost Estimate
+    description: >-
+      Accumulates a read-only estimated EV cost from charger energy, net P1
+      import/export, and fresh tariff intervals. It invalidates the estimate
+      rather than filling meter gaps or counter resets.
+    mode: single
+    sequence:
+      - variables:
+          p1_import_entity: sensor.p1_meter_power_import_energy_import
+          p1_export_entity: sensor.p1_meter_power_import_energy_export
+          charger_energy_entity: "{{ states('input_text.easee_site_charger_session_energy_entity') }}"
+          sample_now_ts: "{{ as_timestamp(now()) | int }}"
+          previous_sample_ts: "{{ as_timestamp(states('input_datetime.easee_session_cost_last_sample'), 0) | int }}"
+          current_charger_kwh: "{{ states('sensor.easee_control_charger_session_energy') | float(-1) }}"
+          household_base_load_w: "{{ states('sensor.easee_site_household_base_load') | float(-1) }}"
+          current_import_kwh: >-
+            {% set value = states(p1_import_entity) %}
+            {% set unit = state_attr(p1_import_entity, 'unit_of_measurement') %}
+            {{ (value | float / 1000 if unit == 'Wh' else value | float)
+               if is_number(value) and unit in ['Wh', 'kWh'] else -1 }}
+          current_export_kwh: >-
+            {% set value = states(p1_export_entity) %}
+            {% set unit = state_attr(p1_export_entity, 'unit_of_measurement') %}
+            {{ (value | float / 1000 if unit == 'Wh' else value | float)
+               if is_number(value) and unit in ['Wh', 'kWh'] else -1 }}
+      - choose:
+          - conditions:
+              - condition: state
+                entity_id: input_boolean.easee_session_cost_tracking_valid
+                state: "off"
+            sequence:
+              - stop: Cost tracking is unavailable; preserve the recorded failure status
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ is_state('input_boolean.easee_session_cost_tracking_valid', 'on') and
+                     current_charger_kwh | float(-1) >= 0 and
+                     household_base_load_w | float(-1) >= 0 and
+                     current_import_kwh | float(-1) >= 0 and
+                     current_export_kwh | float(-1) >= 0 and
+                     charger_energy_entity not in ['', 'unknown', 'unavailable'] and
+                     has_value(charger_energy_entity) and
+                     as_timestamp(states[p1_import_entity].last_reported,
+                       as_timestamp(states[p1_import_entity].last_updated, 0)) > 0 and
+                     as_timestamp(states[p1_export_entity].last_reported,
+                       as_timestamp(states[p1_export_entity].last_updated, 0)) > 0 and
+                     as_timestamp(states[p1_import_entity].last_reported,
+                       as_timestamp(states[p1_import_entity].last_updated, 0)) <= sample_now_ts | int and
+                     as_timestamp(states[p1_export_entity].last_reported,
+                       as_timestamp(states[p1_export_entity].last_updated, 0)) <= sample_now_ts | int and
+                     sample_now_ts | int -
+                       as_timestamp(states[p1_import_entity].last_reported,
+                         as_timestamp(states[p1_import_entity].last_updated, 0)) <= 1800 and
+                     sample_now_ts | int -
+                       as_timestamp(states[p1_export_entity].last_reported,
+                         as_timestamp(states[p1_export_entity].last_updated, 0)) <= 1800 and
+                     as_timestamp(states[charger_energy_entity].last_reported,
+                       as_timestamp(states[charger_energy_entity].last_updated, 0)) > 0 and
+                     as_timestamp(states[charger_energy_entity].last_reported,
+                       as_timestamp(states[charger_energy_entity].last_updated, 0)) <= sample_now_ts | int and
+                     sample_now_ts | int -
+                       as_timestamp(states[charger_energy_entity].last_reported,
+                         as_timestamp(states[charger_energy_entity].last_updated, 0)) <= 1800 and
+                     sample_now_ts | int > previous_sample_ts | int and
+                     sample_now_ts | int - previous_sample_ts | int <= 1800 and
+                     current_charger_kwh | float >= states('input_number.easee_session_cost_last_charger_kwh') | float(0) and
+                     current_import_kwh | float >= states('input_number.easee_session_cost_last_p1_import_kwh') | float(0) and
+                     current_export_kwh | float >= states('input_number.easee_session_cost_last_p1_export_kwh') | float(0) }}
+            sequence:
+              - action: script.easee_get_normalized_tariff_intervals
+                data:
+                  start_at: "{{ previous_sample_ts | int | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}"
+                  end_at: "{{ sample_now_ts | int | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}"
+                response_variable: cost_tariff
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: >-
+                          {{ cost_tariff.get('status') == 'ready' and
+                             cost_tariff.get('intervals', []) is sequence and
+                             cost_tariff.get('intervals', []) is not string and
+                             cost_tariff.get('intervals', []) | length > 0 }}
+                    sequence:
+                      - variables:
+                          delivered_delta_kwh: >-
+                            {{ current_charger_kwh | float -
+                               states('input_number.easee_session_cost_last_charger_kwh') | float }}
+                          import_delta_kwh: >-
+                            {{ current_import_kwh | float -
+                               states('input_number.easee_session_cost_last_p1_import_kwh') | float }}
+                          export_delta_kwh: >-
+                            {{ current_export_kwh | float -
+                               states('input_number.easee_session_cost_last_p1_export_kwh') | float }}
+                          interval_seconds: >-
+                            {{ sample_now_ts | int - previous_sample_ts | int }}
+                          household_base_load_kwh: >-
+                            {{ household_base_load_w | float / 1000 * interval_seconds | int / 3600 }}
+                          weighted_import_price: >-
+                            {% set intervals = cost_tariff.get('intervals', []) %}
+                            {% set weighted = namespace(total=0, seconds=0) %}
+                            {% for interval in intervals %}
+                              {% set duration = as_timestamp(interval.get('end_utc'), 0) -
+                                as_timestamp(interval.get('start_utc'), 0) %}
+                              {% if duration > 0 %}
+                                {% set weighted.total = weighted.total +
+                                  interval.get('import_price_eur_per_kwh') | float * duration %}
+                                {% set weighted.seconds = weighted.seconds + duration %}
+                              {% endif %}
+                            {% endfor %}
+                            {{ weighted.total / weighted.seconds if weighted.seconds > 0 else -1 }}
+                          weighted_export_price: >-
+                            {% set intervals = cost_tariff.get('intervals', []) %}
+                            {% set weighted = namespace(total=0, seconds=0) %}
+                            {% for interval in intervals %}
+                              {% set duration = as_timestamp(interval.get('end_utc'), 0) -
+                                as_timestamp(interval.get('start_utc'), 0) %}
+                              {% if duration > 0 %}
+                                {% set weighted.total = weighted.total +
+                                  interval.get('export_price_eur_per_kwh') | float * duration %}
+                                {% set weighted.seconds = weighted.seconds + duration %}
+                              {% endif %}
+                            {% endfor %}
+                            {{ weighted.total / weighted.seconds if weighted.seconds > 0 else -1 }}
+                          estimated_grid_delta_kwh: >-
+                            {# The constant household load would import anyway, so only net import above it is attributed to the EV. #}
+                            {% set net_home_import = import_delta_kwh | float - export_delta_kwh | float -
+                              household_base_load_kwh | float %}
+                            {{ [[net_home_import, 0] | max, delivered_delta_kwh | float] | min }}
+                      - choose:
+                          - conditions:
+                              - condition: template
+                                value_template: >-
+                                  {{ is_number(weighted_import_price) and
+                                     is_number(weighted_export_price) and
+                                     interval_seconds | int > 0 and
+                                     delivered_delta_kwh | float >= 0 and
+                                     import_delta_kwh | float >= 0 and
+                                     export_delta_kwh | float >= 0 }}
+                            sequence:
+                              - action: input_number.set_value
+                                target:
+                                  entity_id: input_number.easee_session_cost_grid_eur
+                                data:
+                                  value: >-
+                                    {{ states('input_number.easee_session_cost_grid_eur') | float(0) +
+                                       estimated_grid_delta_kwh | float * weighted_import_price | float }}
+                              - action: input_number.set_value
+                                target:
+                                  entity_id: input_number.easee_session_cost_export_eur
+                                data:
+                                  value: >-
+                                    {{ states('input_number.easee_session_cost_export_eur') | float(0) +
+                                       (delivered_delta_kwh | float - estimated_grid_delta_kwh | float) *
+                                       weighted_export_price | float }}
+                              - action: input_number.set_value
+                                target:
+                                  entity_id: input_number.easee_session_cost_last_charger_kwh
+                                data:
+                                  value: "{{ current_charger_kwh }}"
+                              - action: input_number.set_value
+                                target:
+                                  entity_id: input_number.easee_session_cost_last_p1_import_kwh
+                                data:
+                                  value: "{{ current_import_kwh }}"
+                              - action: input_number.set_value
+                                target:
+                                  entity_id: input_number.easee_session_cost_last_p1_export_kwh
+                                data:
+                                  value: "{{ current_export_kwh }}"
+                              - action: input_datetime.set_datetime
+                                target:
+                                  entity_id: input_datetime.easee_session_cost_last_sample
+                                data:
+                                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+                        default:
+                          - action: script.easee_invalidate_session_cost_estimate
+                            data:
+                              reason: tariff interval or meter delta is invalid
+                default:
+                  - action: script.easee_invalidate_session_cost_estimate
+                    data:
+                      reason: tariff data is unavailable or stale
+        default:
+          - action: script.easee_invalidate_session_cost_estimate
+            data:
+              reason: meter gap, unavailable reading, or counter reset
+
+  # Marks a session cost estimate unusable and reports the specific failure without inventing a value.
+  easee_invalidate_session_cost_estimate:
+    alias: Easee Invalidate Session Cost Estimate
+    mode: queued
+    fields:
+      reason:
+        name: Failure reason
+        required: true
+    sequence:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.easee_session_cost_tracking_valid
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.easee_session_cost_status
+        data:
+          value: "unavailable: {{ reason }}"
+      - action: persistent_notification.create
+        data:
+          notification_id: easee_session_cost_unavailable
+          title: Easee session cost estimate unavailable
+          message: >-
+            {{ reason }}. The accumulated estimate is not complete and will not
+            be presented as a session total. Start a new session after checking
+            the charger and P1 cumulative-energy sensors.
+
+  # Validates the proposal before arming, then captures session baselines and sends home-phone details.
   easee_start_smart_session:
     alias: Easee Start Smart Session
     description: >-
-      Validates the selected car, SoC values, departure, and charger state before
-      recording a session; Step 2 leaves the accepted live controller unchanged.
+      Revalidates the proposed SoC and departure against the planner before
+      arming. A selected proposal is copied to the session inputs only when feasible.
     mode: single
     sequence:
       - variables:
           vehicle: "{{ states('input_select.easee_session_vehicle') }}"
+          charger_energy_entity: "{{ states('input_text.easee_site_charger_session_energy_entity') }}"
           start_soc: "{{ states('input_number.easee_session_start_soc_percent') | float(-1) }}"
-          target_soc: "{{ states('input_number.easee_session_target_soc_percent') | float(-1) }}"
+          target_soc: "{{ states('input_number.easee_session_proposed_target_soc_percent') | float(-1) }}"
           departure_ts: >-
-            {{ ((as_timestamp(states('input_datetime.easee_session_departure'), 0) | int) // 60) * 60 }}
+            {% set original_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) | int %}
+            {% set delay_minutes = states('input_number.easee_session_departure_delay_minutes') | int(0) %}
+            {{ ((original_ts + delay_minutes * 60) // 60) * 60 }}
+          proposed_departure_utc: >-
+            {{ departure_ts | int | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
       - choose:
           - conditions:
               - condition: template
@@ -219,18 +439,198 @@ script:
                       ['ready_to_charge', 'awaiting_start', 'charging', 'completed']
                   }}
             sequence:
-              - action: input_text.set_value
-                target:
-                  entity_id: input_text.easee_session_energy_baseline_kwh
+              - action: script.easee_evaluate_smart_session_plan
                 data:
-                  value: >-
-                    {{ states('sensor.easee_control_charger_session_energy')
-                       if is_number(states('sensor.easee_control_charger_session_energy'))
-                       else 'not captured' }}
-              - action: input_boolean.turn_on
-                target:
-                  entity_id: input_boolean.easee_smart_session_active
-              - action: script.easee_mode_default
+                  allow_inactive: true
+                  target_soc_percent: "{{ target_soc }}"
+                  departure_utc: "{{ proposed_departure_utc }}"
+                response_variable: proposed_plan
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: >-
+                          {{ proposed_plan.get('status') in ['ready', 'target_met'] and
+                             proposed_plan.get('available') is sameas true }}
+                    sequence:
+                      - action: input_number.set_value
+                        target:
+                          entity_id: input_number.easee_session_target_soc_percent
+                        data:
+                          value: "{{ target_soc }}"
+                      - action: input_datetime.set_datetime
+                        target:
+                          entity_id: input_datetime.easee_session_departure
+                        data:
+                          datetime: "{{ departure_ts | int | timestamp_custom('%Y-%m-%d %H:%M:00') }}"
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.easee_session_energy_baseline_kwh
+                        data:
+                          value: >-
+                            {{ states('sensor.easee_control_charger_session_energy')
+                               if is_number(states('sensor.easee_control_charger_session_energy'))
+                               else 'not captured' }}
+                      - action: input_number.set_value
+                        target:
+                          entity_id:
+                            - input_number.easee_session_cost_grid_eur
+                            - input_number.easee_session_cost_export_eur
+                        data:
+                          value: 0
+                      - choose:
+                          - conditions:
+                              - condition: template
+                                value_template: >-
+                                  {% set import_entity = 'sensor.p1_meter_power_import_energy_import' %}
+                                  {% set export_entity = 'sensor.p1_meter_power_import_energy_export' %}
+                                  {{ charger_energy_entity not in ['', 'unknown', 'unavailable'] and
+                                     has_value(charger_energy_entity) and
+                                     is_number(states('sensor.easee_control_charger_session_energy')) and
+                                     is_number(states(import_entity)) and
+                                     is_number(states(export_entity)) and
+                                     as_timestamp(states[import_entity].last_reported,
+                                       as_timestamp(states[import_entity].last_updated, 0)) > 0 and
+                                     as_timestamp(states[export_entity].last_reported,
+                                       as_timestamp(states[export_entity].last_updated, 0)) > 0 and
+                                     as_timestamp(states[import_entity].last_reported,
+                                       as_timestamp(states[import_entity].last_updated, 0)) <= as_timestamp(now()) and
+                                     as_timestamp(states[export_entity].last_reported,
+                                       as_timestamp(states[export_entity].last_updated, 0)) <= as_timestamp(now()) and
+                                     as_timestamp(states[charger_energy_entity].last_reported,
+                                       as_timestamp(states[charger_energy_entity].last_updated, 0)) > 0 and
+                                     as_timestamp(states[charger_energy_entity].last_reported,
+                                       as_timestamp(states[charger_energy_entity].last_updated, 0)) <= as_timestamp(now()) and
+                                     as_timestamp(now()) -
+                                       as_timestamp(states[charger_energy_entity].last_reported,
+                                         as_timestamp(states[charger_energy_entity].last_updated, 0)) <= 1800 and
+                                     as_timestamp(now()) -
+                                       as_timestamp(states[import_entity].last_reported,
+                                         as_timestamp(states[import_entity].last_updated, 0)) <= 1800 and
+                                     as_timestamp(now()) -
+                                       as_timestamp(states[export_entity].last_reported,
+                                         as_timestamp(states[export_entity].last_updated, 0)) <= 1800 and
+                                     state_attr(import_entity, 'unit_of_measurement') in ['Wh', 'kWh'] and
+                                     state_attr(export_entity, 'unit_of_measurement') in ['Wh', 'kWh'] }}
+                            sequence:
+                              - action: input_boolean.turn_on
+                                target:
+                                  entity_id: input_boolean.easee_session_cost_tracking_valid
+                              - action: input_text.set_value
+                                target:
+                                  entity_id: input_text.easee_session_cost_status
+                                data:
+                                  value: tracking
+                              - action: input_number.set_value
+                                target:
+                                  entity_id: input_number.easee_session_cost_last_charger_kwh
+                                data:
+                                  value: "{{ states('sensor.easee_control_charger_session_energy') }}"
+                              - action: input_number.set_value
+                                target:
+                                  entity_id: input_number.easee_session_cost_last_p1_import_kwh
+                                data:
+                                  value: >-
+                                    {% set entity = 'sensor.p1_meter_power_import_energy_import' %}
+                                    {% set value = states(entity) | float %}
+                                    {{ value / 1000 if state_attr(entity, 'unit_of_measurement') == 'Wh' else value }}
+                              - action: input_number.set_value
+                                target:
+                                  entity_id: input_number.easee_session_cost_last_p1_export_kwh
+                                data:
+                                  value: >-
+                                    {% set entity = 'sensor.p1_meter_power_import_energy_export' %}
+                                    {% set value = states(entity) | float %}
+                                    {{ value / 1000 if state_attr(entity, 'unit_of_measurement') == 'Wh' else value }}
+                              - action: input_datetime.set_datetime
+                                target:
+                                  entity_id: input_datetime.easee_session_cost_last_sample
+                                data:
+                                  datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+                        default:
+                          - action: input_boolean.turn_off
+                            target:
+                              entity_id: input_boolean.easee_session_cost_tracking_valid
+                          - action: input_text.set_value
+                            target:
+                              entity_id: input_text.easee_session_cost_status
+                            data:
+                              value: "unavailable: P1 cumulative energy sensors must report Wh or kWh"
+                      - action: input_boolean.turn_on
+                        target:
+                          entity_id: input_boolean.easee_smart_session_active
+                      - action: script.easee_mode_default
+                      - variables:
+                          home_notify_services: >-
+                            {% set ns = namespace(services=[]) %}
+                            {% for entity_id in integration_entities('mobile_app') %}
+                              {% if entity_id.startswith('device_tracker.') and is_state(entity_id, 'home') %}
+                                {% set device_name = device_attr(entity_id, 'name') %}
+                                {% if device_name %}
+                                  {% set ns.services = ns.services + ['notify.mobile_app_' ~ slugify(device_name)] %}
+                                {% endif %}
+                              {% endif %}
+                            {% endfor %}
+                            {{ ns.services | unique | list }}
+                          estimated_grid_cost: >-
+                            {% set envelope = proposed_plan.get('plan', {}).get('energy_envelope', []) %}
+                            {{ envelope | sum(attribute='estimated_grid_cost_eur') | round(2) }}
+                          estimated_export_value: >-
+                            {% set envelope = proposed_plan.get('plan', {}).get('energy_envelope', []) %}
+                            {{ envelope | sum(attribute='estimated_forgone_export_eur') | round(2) }}
+                      - repeat:
+                          for_each: "{{ home_notify_services }}"
+                          sequence:
+                            - action: "{{ repeat.item }}"
+                              continue_on_error: true
+                              data:
+                                title: Smart charging session armed
+                                message: >-
+                                  {{ vehicle }}: starting at {{ start_soc }}%,
+                                  targeting {{ target_soc }}% by
+                                  {{ departure_ts | int | timestamp_custom('%Y-%m-%d %H:%M') }}.
+                                  Forecast estimate: €{{ estimated_grid_cost }} grid cost plus
+                                  €{{ estimated_export_value }} forgone export value.
+                                  These are approximate and do not include the Belgian capacity tariff.
+                                data:
+                                  tag: easee_smart_session
+                                  group: easee_charging
+                                  url: /lovelace/laden
+                                  clickAction: /lovelace/laden
+                default:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: easee_smart_session_input_error
+                      title: Easee smart session was not started
+                      message: >-
+                        The proposed plan is {{ proposed_plan.get('status', 'unavailable') }}.
+                        Review the SoC and departure sliders and use only a ready or target-met proposal.
+                  - variables:
+                      home_notify_services: >-
+                        {% set ns = namespace(services=[]) %}
+                        {% for entity_id in integration_entities('mobile_app') %}
+                          {% if entity_id.startswith('device_tracker.') and is_state(entity_id, 'home') %}
+                            {% set device_name = device_attr(entity_id, 'name') %}
+                            {% if device_name %}
+                              {% set ns.services = ns.services + ['notify.mobile_app_' ~ slugify(device_name)] %}
+                            {% endif %}
+                          {% endif %}
+                        {% endfor %}
+                        {{ ns.services | unique | list }}
+                  - repeat:
+                      for_each: "{{ home_notify_services }}"
+                      sequence:
+                        - action: "{{ repeat.item }}"
+                          continue_on_error: true
+                          data:
+                            title: Smart charging plan needs adjustment
+                            message: >-
+                              The requested target is {{ proposed_plan.get('status', 'unavailable') }}.
+                              Adjust the proposed SoC or departure on the Easee dashboard before arming.
+                            data:
+                              tag: easee_smart_session
+                              group: easee_charging
+                              url: /lovelace/laden
+                              clickAction: /lovelace/laden
               - action: persistent_notification.dismiss
                 data:
                   notification_id: easee_smart_session_input_error
@@ -241,18 +641,68 @@ script:
               notification_id: easee_smart_session_input_error
               title: Easee smart session was not started
               message: >-
-                Select a supported vehicle, enter a valid start and target SoC,
-                choose a future departure, and make sure the vehicle is connected
-                and static PV inputs are valid.
+                Select a supported vehicle, enter a valid start SoC and future
+                departure, connect the vehicle, and choose a feasible proposal.
                 No session was armed.
 
-  # Ends the session, resets its inputs, and returns mode selection to Default.
+  # Sends the final estimate before stopping, then resets session values and mode.
   easee_stop_smart_session:
     alias: Easee Stop Smart Session
     sequence:
+      - action: script.easee_update_session_cost_estimate
+      - variables:
+          home_notify_services: >-
+            {% set ns = namespace(services=[]) %}
+            {% for entity_id in integration_entities('mobile_app') %}
+              {% if entity_id.startswith('device_tracker.') and is_state(entity_id, 'home') %}
+                {% set device_name = device_attr(entity_id, 'name') %}
+                {% if device_name %}
+                  {% set ns.services = ns.services + ['notify.mobile_app_' ~ slugify(device_name)] %}
+                {% endif %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.services | unique | list }}
+          session_cost_status: "{{ states('input_text.easee_session_cost_status') }}"
+          session_cost: "{{ states('sensor.easee_session_estimated_cost') }}"
+          session_target_soc: "{{ states('input_number.easee_session_target_soc_percent') }}"
+          session_departure: "{{ states('input_datetime.easee_session_departure') }}"
+      - repeat:
+          for_each: "{{ home_notify_services }}"
+          sequence:
+            - action: "{{ repeat.item }}"
+              continue_on_error: true
+              data:
+                title: Smart charging session stopped
+                message: >-
+                  {{ states('input_select.easee_session_vehicle') }} session ended manually.
+                  The requested target was {{ session_target_soc }}% by {{ session_departure }};
+                  reaching that target is not measured by this integration.
+                  Estimated cost so far:
+                  {{ '€' ~ session_cost if session_cost_status == 'tracking' and
+                     session_cost not in ['unknown', 'unavailable'] else session_cost_status }}.
+                  P1-based attribution is approximate and excludes the Belgian capacity tariff.
+                data:
+                  tag: easee_smart_session
+                  group: easee_charging
+                  url: /lovelace/laden
+                  clickAction: /lovelace/laden
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.easee_smart_session_active
+      - choose:
+          - conditions:
+              - condition: state
+                entity_id: input_boolean.easee_session_cost_tracking_valid
+                state: "on"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.easee_session_cost_status
+                data:
+                  value: complete
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.easee_session_cost_tracking_valid
       - action: input_number.set_value
         target:
           entity_id: input_number.easee_session_start_soc_percent
@@ -276,6 +726,86 @@ script:
       - action: script.easee_mode_default
 
 automation:
+  # Removes an obsolete arm/infeasibility prompt after Home Assistant restarts.
+  - id: easee_clear_smart_session_notifications
+    alias: "Easee: clear stale smart-session notifications"
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    variables:
+      home_notify_services: >-
+        {% set ns = namespace(services=[]) %}
+        {% for entity_id in integration_entities('mobile_app') %}
+          {% if entity_id.startswith('device_tracker.') and is_state(entity_id, 'home') %}
+            {% set device_name = device_attr(entity_id, 'name') %}
+            {% if device_name %}
+              {% set ns.services = ns.services + ['notify.mobile_app_' ~ slugify(device_name)] %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.services | unique | list }}
+    actions:
+      - repeat:
+          for_each: "{{ home_notify_services }}"
+          sequence:
+            - action: "{{ repeat.item }}"
+              continue_on_error: true
+              data:
+                message: clear_notification
+                data:
+                  tag: easee_smart_session
+
+  # Copies entered session goals into the proposal controls before a session is armed.
+  - id: easee_sync_session_proposal_defaults
+    alias: "Easee: sync proposal defaults"
+    mode: restart
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id:
+          - input_number.easee_session_target_soc_percent
+          - input_datetime.easee_session_departure
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "off"
+      - condition: template
+        value_template: >-
+          {{ is_number(states('input_number.easee_session_target_soc_percent')) and
+             as_timestamp(states('input_datetime.easee_session_departure'), 0) > 0 }}
+    actions:
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.easee_session_proposed_target_soc_percent
+        data:
+          value: "{{ states('input_number.easee_session_target_soc_percent') }}"
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.easee_session_departure_delay_minutes
+        data:
+          value: 0
+
+  # Samples meter deltas every 15 minutes; the cost script invalidates long gaps and counter resets.
+  - id: easee_sample_session_cost
+    alias: "Easee: sample session cost"
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.easee_session_cost_tracking_valid
+        state: "on"
+    actions:
+      - action: script.easee_update_session_cost_estimate
+
   # Keeps the departure helper at minute precision after edits and state restoration.
   - id: easee_normalize_session_departure
     alias: "Easee: normalize session departure"
@@ -316,6 +846,7 @@ automation:
           - sensor.easee_selected_vehicle_profile
           - sensor.easee_site_pv_capacity
           - sensor.easee_site_pv_inverter_limit
+          - sensor.easee_site_household_base_load
     conditions:
       - condition: state
         entity_id: input_boolean.easee_smart_session_active

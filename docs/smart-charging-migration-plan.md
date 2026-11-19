@@ -1,8 +1,8 @@
 # Easee Smart-Charging Design and Migration Plan
 
-- **Status:** In progress — Step 1 accepted; deployment preflight passed per user confirmation; Steps 2 and 3 complete; Step 4A implementation complete pending Home Assistant validation and history review; Step 4B not started
-- **Version:** 1.3
-- **Last updated:** 2026-11-16
+- **Status:** In progress — Step 1 accepted; deployment preflight passed; Steps 2 and 3 complete; Step 4A requires the requested cost, interaction, and notification changes plus further Home Assistant testing; Step 4B not started
+- **Version:** 1.4
+- **Last updated:** 2026-11-19
 - **Author:** Repository maintainers
 - **Scope:** Maintain the accepted Home Assistant controller, verify its server deployment, then add provider-independent smart charging in gated phases.
 
@@ -12,7 +12,7 @@ The migration has two goals: preserve the existing charging behavior in Home Ass
 
 Step 2's repository implementation follows the user-approved structure: static installation mappings/defaults, site and vehicle selectors, amperage helpers, and YAML-only PV values are centralized; per-session SoC helpers and other runtime entities live with the charging entities; vehicle profiles store explicit AC ceilings by site supply and Easee charger mode; and the tariff adapter owns its direct source IDs, schedules, and response script. Unsupported or unmeasured vehicle/supply/mode combinations are unavailable rather than inferred from phase counts. Home Assistant requires fixed numeric helper bounds and initial values, so amperage helper definitions are co-located with installation current limits. PV values have one YAML source and are exposed as read-only sensors. The planner-facing tariff contract hides provider details. The user accepted a best-effort forecast approach; the adapter requests instantaneous GTI and labels unverified model resolution instead of claiming native 15-minute data. The user also approved a 48-hour tariff source-age limit; the actual source cadence is not assumed and older values fail closed. User-provided Home Assistant results confirm the 288-sample raw forecast and 72-hour normalized horizon using `zone.home`, a successful tariff boundary response, and the complete session reset/edit-disarm behavior. Step 2 is complete; the separate phone-notification flow remains for operational validation in Step 5.
 
-The Open-Meteo instantaneous-GTI request was checked against a public API sample; user-provided Home Assistant output records 288 returned samples and a 72-hour horizon at `zone.home`. Use the returned series as best effort and do not require proof of native model resolution. Step 2 validation is complete. Step 3 provides a tested YAML/Jinja energy planner. Step 4A now assembles real inputs into a read-only planner-history sensor; Home Assistant validation and several days of actual-input history review remain pending. Step 4B live integration stays gated until that review is accepted.
+The Open-Meteo instantaneous-GTI request was checked against a public API sample; user-provided Home Assistant output records 288 returned samples and a 72-hour horizon at `zone.home`. Use the returned series as best effort and do not require proof of native model resolution. Step 2 validation is complete. Step 3 provides a tested YAML/Jinja energy planner. Step 4A assembles real inputs into a read-only planner-history sensor, and the user considers estimates from several sessions realistic. The requested cost estimates, notifications, combined plan adjustment, and reactive dashboard remain to be implemented and retested before Step 4A is accepted. Step 4B live integration remains gated until that review is accepted.
 
 ## Current repository and deployment status
 
@@ -48,6 +48,7 @@ If any check fails, resolve the loaded configuration first. Do not start planner
 - Preserve the current P1 and aggregate home-battery balancing, Easee limit handling, weekly schedule, mode behavior, helper initialization, notifications, and disconnect cleanup.
 - Keep site-specific device/entity mappings centralized, fixed constants clearly grouped, and semi-static/user-adjustable values as Home Assistant entities.
 - Add manual car profiles, per-session inputs, ENGIE tariff normalization, direct Open-Meteo forecast inputs, and a 15-minute planner.
+- Present a concise session-plan and cost preview, accumulated EV-cost estimate, and state-aware session controls.
 - Keep the approximately 10-second live controller authoritative for immediate current changes.
 - Keep all configuration and non-UI setup portable and documented.
 
@@ -55,7 +56,7 @@ If any check fails, resolve the loaded configuration first. Do not start planner
 
 - Vehicle integrations or automatic SoC retrieval.
 - Historical household-load or PV-production modeling.
-- A user-facing tariff-cost, plan, or solar-use report/dashboard.
+- A detailed tariff/forecast diagnostic dashboard or solar-use report.
 - An all-in energy-bill calculation.
 - Node-RED as an active runtime dependency.
 - A second live controller or shadow-current path.
@@ -72,8 +73,11 @@ Step 3 planner output was evaluated offline and with synthetic inputs. Step 4A n
 | R4 | Normalize tariff and solar-forecast data into timestamped planning inputs. | C3 | Step 2 | Adapter checks confirm units, local-time intervals, source, freshness, and explicit unavailable states. |
 | R5 | Plan 15-minute charging opportunities against price, solar, vehicle limits, and deadline. | C4 | Step 3 | Offline tests cover target feasibility, price ranking, solar preference, limits, and deadline behavior. |
 | R6 | Preserve Smart, Solar-only, Boost, schedule, and missing-data guarantees. | C1, C5 | Step 1 baseline; Step 4B integration validation | Mode tests confirm scheduled fallback for Smart, no-grid Solar-only, and immediate Boost. |
-| R7 | Avoid vehicle integrations, historical estimates, and user-facing cost/plan reports; use YAML where maintainable. | C3, C4, C6 | Steps 2, 3, and 5 | Changed-file review confirms excluded features; implementation-language rationale and setup remain documented. |
-| R8 | Reject invalid inputs explicitly, validate each phase, and allow only one active Easee writer. | C1–C6 | Preflight and every phase | Gate evidence, invalid-input checks, and single-writer confirmation are recorded at each handoff. |
+| R7 | Avoid vehicle integrations, historical household-load/PV modeling, and all-in bill calculations; use YAML where maintainable. | C3, C4, C6 | Steps 2, 3, and 5 | Changed-file review confirms excluded features; implementation-language rationale and setup remain documented. |
+| R8 | Reject invalid inputs explicitly, validate each phase, and allow only one active Easee writer. | C1–C8 | Preflight and every phase | Gate evidence, invalid-input checks, and single-writer confirmation are recorded at each handoff. |
+| R9 | Estimate planned and accumulated EV-session cost using the available tariff, forecast, charger, and P1 data, clearly identifying uncertainty. | C7, C8 | Step 4A | Tests and HA sessions verify cost components, metering gaps, reset handling, and accurate labels. |
+| R10 | Let users jointly adjust planned SoC and departure, preview feasible outcomes and costs, and resolve unreachable requests explicitly. | C7, C8 | Step 4A | Tests and HA checks verify both sliders, feasible/partial/later options, user confirmation, and limits. |
+| R11 | Notify phones at home on arming/stopping and show only session controls relevant to the charger and session state. | C8 | Step 4A | HA checks verify recipients, notification content, response handling, and state-dependent dashboard visibility. |
 
 ## Current design
 
@@ -91,12 +95,12 @@ Step 3 planner output was evaluated offline and with synthetic inputs. Step 4A n
 | Installation inputs | Centralize static Easee/P1/home-battery/Shelly mappings and limits, site/vehicle selectors, amperage helpers, YAML-only PV values, defaults, and vehicle facts. |
 | Runtime entities | Define per-session SoC helpers, runtime boolean/mode/datetime helpers, and stable wrappers. |
 | Stable entity wrappers | Expose internal entities for the live controller without repeating site-specific source IDs. |
-| Session helpers and dashboard | Store selected car, start SoC, target SoC, departure date/time, and armed/active state; expose a validated Start action. |
+| Session helpers and dashboard | Store the selected car, start/desired SoC, departure, and session state; preview a jointly adjusted SoC/time plan and expose relevant validated controls. |
 | Tariff adapter | Read the six direct ENGIE import/injection entities and YAML time bands behind one provider-neutral interval response script. |
 | Solar adapter | Fetch and validate Open-Meteo forecast data, then estimate aggregate PV output using configured system properties. |
 | 15-minute planner | Allocate energy or a charging envelope to intervals based on price, solar opportunity, deadline, and limits. |
 | Live controller | Continue P1 and aggregate home-battery feedback at the existing cadence and apply the planner's active-slot limit without surrendering immediate control. |
-| Notifications | Prompt for session setup and report missing, stale, invalid, or infeasible inputs when user action is required. |
+| Notifications | Prompt home users for session setup, report arm/stop details, and surface missing, invalid, or infeasible inputs and available alternatives. |
 
 ### Data flow
 
@@ -170,6 +174,7 @@ The plan describes the current design and remaining work; accepted rationale and
 | [ADR-009](./adr/ADR-009-home-assistant-packages.md) | Group Easee configuration with Home Assistant packages |
 | [ADR-010](./adr/ADR-010-separate-schedule-minima.md) | Configure separate inside- and outside-schedule minima |
 | [ADR-011](./adr/ADR-011-explicit-vehicle-ac-ceilings.md) | Store explicit vehicle AC ceilings by supply and charger mode |
+| [ADR-020](./adr/ADR-020-combined-plan-adjustment.md) | Combine plan adjustment with a state-aware UI |
 
 ## Inputs and decisions to close
 
@@ -183,6 +188,9 @@ The plan describes the current design and remaining work; accepted rationale and
 | PV system | 9 kWp DC; 8 kW AC inverter; aggregate southwest/20-degree model; no historical data | Supplied and stored as Home Assistant profile helpers. |
 | Open-Meteo | Direct API; instantaneous GTI; 288 15-minute samples requested | Use returned samples as best effort; after loading in Home Assistant, record the actual horizon for `zone.home`. No native-resolution verification flag or status is required. |
 | ENGIE source freshness | Adapter rejects prices older than 48 hours | The user approved this as the maximum source age; the integration's actual reporting cadence is not assumed. |
+| P1 cumulative import/export | `sensor.p1_meter_power_import_energy_import` and `sensor.p1_meter_power_import_energy_export` supplied by the user | Implementation accepts Wh/kWh, samples every 15 minutes, checks reported freshness and monotonic counters, and invalidates gaps over 30 minutes. Confirm deployed units, update behavior, and entity IDs in Home Assistant. These are whole-home meters, not EV-specific meters. |
+| Accumulated EV cost | Estimate so far from P1 and charger readings, plus a remaining-plan estimate. | Implemented as a clearly approximate net-home-flow attribution and tariff-weighted estimate; counter resets, gaps, stale prices, and missing data invalidate the total. Home Assistant testing must confirm meter behavior; never present it as an exact EV bill. |
+| Combined plan controls | Adjust SoC and departure together, with forecast solar at the economy end; use sliders instead of Eco/Balance/Max choices. | Implemented: target SoC 0–100% by 1%; departure delay 0–72 hours by 15 minutes, later only. The planner rejects proposals outside validated tariff/solar coverage; default target mirrors the entered target and delay defaults to zero. |
 | Mode selector label | Existing internal `Default` mode | Decide before Step 4B whether the UI label becomes “Smart” while retaining the internal value, or the internal option is renamed. |
 | Solar-only forecast loss | Solar-only must never import grid energy | No open behavior decision: notify and retain no-grid control; never use a potentially grid-importing schedule fallback. |
 | Planner runtime | Home Assistant YAML preferred | Consider local Python only if YAML/Jinja cannot express and test the optimizer reliably; document any added setup. |
@@ -207,6 +215,8 @@ Before restoring, inspect the current worktree and compare it with the saved pat
 | C4 | Build and validate the 15-minute planner offline, without Easee writes. | R5, R7, R8 | C3 | Step 3 |
 | C5 | Integrate planning/session behavior with the live controller and existing modes. | R1, R3, R6, R8 | C1, C2, C4 | Step 4 |
 | C6 | Verify live operation, portability, and final documentation. | R2, R7, R8 | C5 | Step 5 |
+| C7 | Define and implement session cost estimates and combined feasible/partial/later plan previews. | R3, R5, R8, R9, R10 | C4; cost and slider contracts | Step 4A |
+| C8 | Add home-phone session notifications and state-aware dashboard interactions. | R3, R8, R9, R10, R11 | C7 | Step 4A |
 
 ### Step 1 — Port existing behavior to Home Assistant
 
@@ -398,10 +408,10 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 
 ### Step 4 — Staged planner integration
 
-**Status:** Step 4A implementation and local tests complete; Home Assistant validation and several days of history review pending; Step 4B not started; **Chunk:** C5
+**Status:** Step 4A's core planner is observable and has had initial session review. C7/C8 implementation and local tests are complete; Home Assistant validation and user acceptance remain pending. Step 4B has not started. **Chunks:** C5, C7, C8.
 **Phase boundary:** Step 4A starts from the accepted planner and records its results with real session, tariff, and forecast data while making no Easee writes. It ends only after Home Assistant validation and user acceptance of several days of history. Step 4B then connects the accepted plan to the existing controller and ends with live mode/session checks.
-**Requirements:** R1, R3, R6, R8.
-**Decision record:** [ADR-016 — Observe real planner output before live control](./adr/ADR-016-observe-planner-before-live-control.md).
+**Requirements:** R1, R3, R6, R8, R9, R10, R11.
+**Decision records:** [ADR-016 — Observe real planner output before live control](./adr/ADR-016-observe-planner-before-live-control.md); [ADR-020 — Combined plan adjustment and state-aware UI](./adr/ADR-020-combined-plan-adjustment.md).
 
 #### Step 4A — Observe real planner inputs and output
 
@@ -412,19 +422,41 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - Handle partial current intervals using only their available time; for allocations below the EV minimum-current rate, use the minimum settable current for a shorter planned active window.
 - Record the current slot's target current in `sensor.easee_smart_charging_plan` history, alongside the planned active window, full energy envelope, planner status, source timestamps, and input metadata.
 - Capture the charger session-energy counter when Smart is armed and count only energy delivered after that point; invalid or reset counters must fail closed.
+- Estimate a session's planned cost, estimated EV cost accumulated so far, and remaining cost, with transparent tariff, solar, and metering assumptions.
+- Send arm and Stop notifications to the same eligible phones at home as the existing mode prompt, including the relevant target and cost information.
+- For an unreachable request, offer explicit feasible alternatives and a dashboard preview where SoC and departure can be adjusted together before accepting a plan.
+- Make the session UI responsive to charger and session state rather than showing all controls and options at all times.
 - Keep the observer read-only; the existing live controller remains the sole Easee writer.
+
+**Requested Step 4A extension**
+
+- **Joint plan preview:** Keep the entered starting SoC, desired SoC, and original departure distinct from the proposed plan. Provide two jointly adjustable controls for planned SoC and departure; show the proposed SoC, date/time, feasibility, and estimated cost as either changes. The economy end uses forecast solar as the baseline, not a guarantee of grid-free charging. The user must explicitly accept a changed target or later departure; an impossible target is never presented as achievable.
+- **Choices:** Use the combined sliders instead of separate `Eco`, `Balance`, and `Max` notification actions. When a request is unreachable, notify the user and link to the dashboard, where changing either slider updates the proposed SoC, departure, feasibility, and cost before acceptance. A later full-charge proposal may use only the time the user permits and the available forecast.
+- **Reactive presentation:** When the charger is definitively disconnected, show neither Arm nor Stop. When connected, show Arm for an inactive session and Stop for an active session; show adjustment controls and alternatives only when relevant. An unavailable charger state must be explained and must not enable an unsafe Arm. Preserve a recovery path if an active session's charger state becomes unavailable.
+- **Costs:** Calculate the forward estimate from the proposed plan and maintain an estimated EV cost so far using the charger and supplied P1 cumulative import/export sensors. P1 measures the entire home, including household loads and the battery, so attribution to the EV is approximate. Distinguish forecast from accumulated estimates and grid expenditure from any forgone export income; do not claim an exact EV bill or include the Belgian capacity tariff without the necessary data.
+- **Unavailable and infeasible inputs:** Validate the plan before accepting an alternative; surface stale/missing tariff, forecast, meter, and counter data explicitly. Show unavailable options rather than inventing a price, assuming a missed meter interval was free, or promising that a more expensive plan can exceed vehicle/site limits. Recheck a chosen proposal before arming.
+- **Notifications:** Include vehicle, starting and proposed target SoC, departure, and available cost estimates in the arm notification; include session outcome and the available accumulated estimate on Stop. Link infeasibility notifications to the dashboard for the sliders, clear obsolete prompts as appropriate, and revalidate a proposal after inputs change.
+
+**Extension implementation and handoff**
+
+1. **C7 — Cost and preview contract (repository implementation complete).** The proposal uses a 0–100% target slider and a 0–72-hour later-only departure delay in 15-minute steps. The planner validates the selected departure against current tariff and solar coverage. Forward cost splits estimated PV-surplus energy (gross PV minus the static household base load) at export price from the remainder at import price. Accumulated cost uses charger-delivered deltas and clamps net whole-home P1 import-minus-export, less the base load for the sample interval, to the EV energy delta; the remaining EV energy is assigned the export opportunity value. P1 sources must report Wh or kWh; samples are taken every 15 minutes, and missing/stale readings, counter decreases, unavailable tariff data, or sample gaps over 30 minutes invalidate the total. This attribution is approximate and excludes the Belgian capacity tariff. **Exit:** focused tests pass and code surfaces infeasibility and invalid meter history without fabricating a total.
+2. **C8 — Interaction and notifications (repository implementation complete).** The combined preview remains separate from original inputs until Arm explicitly accepts it; Arm re-runs the planner and only proceeds on `ready`/`target_met`. The UI conditionally shows Arm/Stop, preserves Stop when charger state is unavailable during an active session, and sends arm/infeasibility/Stop notifications to home phones. **Exit:** local tests and YAML parsing pass; deployed state/notification behavior still requires Home Assistant inspection.
+3. **Home Assistant retest (pending).** Validate configuration, confirm exact P1 entities/units/update cadence, recipients, both controls, forecast/cost outputs, disconnected/unavailable recovery, and several realistic sessions. Record and fix any failures before requesting user acceptance; Step 4B remains blocked until accepted.
+
+**Extension checkpoints:** After C7, save the cost/preview contract, source assumptions, changed paths, tests, and remaining C8 work; after C8, save those outputs plus dashboard/notification changes and local validation. At each boundary inspect the worktree before restoring only phase-owned paths, rerun the relevant tests/configuration check, and roll back only the failed extension while preserving unrelated changes and the existing single-writer controller. Carry the saved contracts and evidence into Home Assistant retesting.
 
 **Triggers and output**
 - Evaluate at Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes.
 - The sensor state is the current interval's whole-amp target current in A (0 when the target is met); attributes include required current, target power, allocated AC energy, planned active duration/start/end, and the full plan.
 - The target current is the planned base setpoint for an allocated slot; the finer-grained live feedback may raise it when measured surplus is higher than forecast. Step 4A remains observational and does not issue this setpoint to Easee.
 - Replan with the latest forecast and measured charger-delivered energy. Actual PV-versus-forecast deviation is not an input to the Step 4A planner; live feedback handling remains a Step 4B responsibility.
-- Do not add a dashboard card or connect the observation result to an Easee write.
+- Show the requested end-user preview and cost without adding tariff/forecast diagnostic controls or connecting the observation result to an Easee write.
 
 **Pre-flight validation gate**
 - Confirm Step 3 planner tests pass and Home Assistant configuration validation succeeds after deployment.
 - Confirm the observer calls only the normalized tariff adapter and energy planner; no planner-to-Easee action is introduced.
 - Confirm the baseline live controller remains enabled as the only Easee writer.
+- The cost-attribution and slider contracts are implemented as recorded above; during deployment, verify the actual P1 source entities, units, report cadence, and availability. Do not treat whole-home energy as exact EV energy.
 - **On failure:** Leave planner output disconnected from live control, record failed checks/evidence, and remediate or mark Step 4A blocked.
 
 **Exit criteria — pending Home Assistant evidence**
@@ -432,6 +464,10 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - [ ] Tests and Home Assistant inspection verify the integer target current, estimated power, planned duration, and start/end window for full/partial allocations, partial current intervals, zero allocations, and allocations below the EV minimum-current threshold.
 - [ ] Home Assistant inspection confirms departure seconds are `00` and equally priced energy is spread across the available partial and full slots.
 - [ ] With an active session, tariff and forecast source metadata and per-slot target schedules reflect actual inputs; unavailable or invalid data produces explicit planner errors.
+- [ ] Combined SoC/time adjustment previews feasible alternatives and costs; changed goals require explicit user selection and obey the forecast and physical limits.
+- [ ] Accumulated EV cost is clearly estimated from available meter data, and resets, gaps, stale prices, and missing inputs do not produce a misleading total.
+- [ ] Home phones receive the requested arm/Stop notifications; session controls and alternatives are displayed only for relevant charger/session states.
+- [ ] Several additional Home Assistant sessions validate the combined preview, cost estimates, notifications, and reactive UI.
 - [ ] History refreshes at the expected cadence and records several days of results for user review.
 - [ ] The user accepts the observed history before Step 4B begins.
 - [ ] The observer makes no Easee writes and the baseline controller remains the sole writer.
@@ -559,7 +595,7 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 | Deployment preflight | Step 1 | Proves the server loads the accepted configuration and has one current controller. |
 | Step 2 — session/input adapters | Deployment preflight, explicit user authorization, and confirmed external inputs | Provides trusted session, tariff, and forecast data. |
 | Step 3 — offline planner | Step 2 | Provides validated input contracts for deterministic planning tests. |
-| Step 4A — planner observation | Step 1 baseline, deployment preflight, and Step 3 | Connects real inputs to planner history while leaving the accepted controller as the sole Easee writer. |
+| Step 4A — planner observation and interaction | Step 1 baseline, deployment preflight, Step 3, and resolved C7 cost/slider contracts | Provides read-only plans, estimated costs, notifications, and combined adjustment while leaving the accepted controller as the sole Easee writer. |
 | Step 4B — live integration | Accepted Step 4A history plus Step 1 baseline and deployment preflight | Adds planner-driven behavior after observation review while retaining the safe single-writer condition. |
 | Step 5 — operational verification | Step 4B | Verifies the integrated behavior, portability, and handoff. |
 
@@ -594,6 +630,9 @@ The requirement-to-phase mapping is in [Requirements traceability](#requirements
 - Step 4A history captures real session, tariff, and forecast inputs; energy accounting subtracts the counter baseline; invalid or reset counters fail closed; no Easee write is introduced.
 - Target already met, target feasible, target infeasible, and departure across local-time/DST boundaries.
 - Cheaper forecast solar and grid portions are prioritized, and equally priced energy is spread across available time.
+- Joint SoC/time changes update feasibility and cost together; unreachable choices remain explicit and respect charger, vehicle, and forecast bounds.
+- Cost accounting distinguishes forecast from accumulated EV estimates, handles tariff boundaries and P1/charger meter gaps or resets, and never claims whole-home P1 data is an exact EV meter.
+- Arm/Stop notifications reach eligible phones at home; connected, disconnected, unavailable, inactive, and active states show the appropriate session controls.
 - Smart uses grid fallback when needed; Solar-only does not.
 - Battery-neutral P1/home-battery control remains intact.
 - ENGIE time bands map correctly; missing/stale provider data triggers notification and scheduled fallback in Smart mode.
@@ -615,3 +654,4 @@ Use Home Assistant configuration validation and inspect fresh traces before and 
 | YAML/Jinja optimizer becomes too complex | Keep its interface stable and isolated; use a small tested local Python planner only if YAML is not maintainable/testable. |
 | Home-specific IDs leak into control logic | Centralize mappings and validate the second-home setup using only documented site settings. |
 | Target SoC estimate is inaccurate | Confirm usable capacity and limits, apply a configurable reserve/efficiency margin, and re-plan from measured delivered energy. |
+| P1 readings include non-EV loads and battery activity | Label accumulated EV costs as estimates; validate attribution and expose missing/reset meter data rather than presenting an exact bill. |

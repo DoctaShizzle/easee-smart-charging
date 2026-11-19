@@ -159,6 +159,8 @@ template:
           solar_only_max_a: "{{ states('sensor.easee_site_maximum_charger_current') }}"
           site_pv_capacity_kwp: "{{ 9 }}"
           site_pv_inverter_limit_kw: "{{ 8 }}"
+          # Constant household consumption that forecast PV must cover before any surplus reaches the EV.
+          site_household_base_load_w: "{{ 400 }}"
           # Estimates the share of charger-delivered AC energy stored in the EV battery (90% means 1 kWh delivered adds about 0.9 kWh to the car), not home-battery DC/AC efficiency.
           planner_ev_ac_to_battery_efficiency_percent: "{{ 90 }}"
           # Adds this many stored kWh above the requested EV target (unless already met), capped at 100% SoC; this is not a home-battery reserve.
@@ -238,6 +240,15 @@ template:
           {% set value = state_attr('sensor.easee_installation_defaults', 'site_pv_inverter_limit_kw') %}
           {{ is_number(value) and (value | float) > 0 }}
         state: "{{ state_attr('sensor.easee_installation_defaults', 'site_pv_inverter_limit_kw') | float(0) }}"
+
+      # Exposes the static YAML-configured constant household load used for solar-surplus and cost estimates.
+      - name: Easee Site Household Base Load
+        unique_id: easee_site_household_base_load
+        unit_of_measurement: W
+        availability: >
+          {% set value = state_attr('sensor.easee_installation_defaults', 'site_household_base_load_w') %}
+          {{ is_number(value) and (value | float) >= 0 }}
+        state: "{{ state_attr('sensor.easee_installation_defaults', 'site_household_base_load_w') | float(0) }}"
 
       # Exposes the estimated share of charger-delivered AC energy stored in the EV traction battery, excluding home-battery conversion losses.
       - name: Easee Planner EV AC-to-Battery Efficiency

@@ -48,6 +48,7 @@ An armed target session may use intervals outside the weekly schedule, consisten
 - [x] Define a stable request/result contract and validate stale, malformed, and incomplete inputs.
 - [x] Add static installer defaults and deterministic local tests for the energy envelope.
 - [x] Record that gross forecast PV is an opportunity-cost estimate, not guaranteed household surplus.
+- [x] Amendment (2026-11-19): subtract a static YAML household base load (`site_household_base_load_w`, 400 W) from gross PV before computing the solar fraction and solar energy, and from P1 net import in the accumulated session-cost estimate. Variable household load and battery behavior remain unmodeled.
 
 ## Metadata
 **Created:** 2026-11-16

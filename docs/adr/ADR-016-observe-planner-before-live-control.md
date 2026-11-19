@@ -1,7 +1,7 @@
 # ADR-016: Observe Real Planner Output Before Live Control
 
 ## Status
-Accepted
+Superseded in part by [ADR-020](ADR-020-combined-plan-adjustment.md) for user-facing plan and cost previews; the read-only and single-writer boundary remains accepted.
 
 ## Context
 Step 3 provides a deterministic planner, but its earlier Home Assistant call used synthetic inputs and did not verify the complete flow from the active session, tariff adapter, and solar forecast. Connecting it directly to the live controller would change charging behavior before the user had reviewed results based on real data. The existing controller must remain the sole Easee writer until that evidence is accepted.

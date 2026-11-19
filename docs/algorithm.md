@@ -105,6 +105,7 @@ The adapter normalizes irradiance intervals for the target planner; forecast val
 | `energy_reserve_kwh` | kWh battery | Extra EV battery-side target margin; must be non-negative and is capped at the EV's remaining capacity. It is not reserve capacity in the home's batteries. |
 | `pv_capacity_kwp` | kWp | Installed PV array capacity; must be positive. |
 | `pv_inverter_limit_kw` | kW | Maximum PV inverter output; must be positive. |
+| `household_base_load_kw` | kW | Constant household consumption that forecast PV covers before the EV; must be non-negative. |
 | `tariff` | Normalized mapping | Must be ready and available, use `EUR/kWh` and 15-minute intervals, and contain fresh source metadata and contiguous interval data through departure. |
 | `solar` | Normalized mapping | Must be available, use `W/m²` and 15-minute intervals, have a fresh source timestamp, and contain contiguous interval data covering the session. |
 
@@ -130,18 +131,18 @@ The normalized `solar` mapping has these relevant members:
 
 The initial installer-tunable assumptions are 90% EV AC-to-battery efficiency and a 1.0 kWh EV target-energy margin. At 90% efficiency, 1 kWh of measured AC delivery contributes an estimated 0.9 kWh to the car battery, so the planner divides the remaining battery-energy goal by 0.90 when calculating required AC energy. The 1.0 kWh margin is added to the battery energy needed to reach the requested SoC, allowing the plan to charge beyond that target by up to 1.0 kWh stored energy; it is capped at the EV battery's remaining capacity, so the plan never exceeds 100% SoC. If the target is already met at session start, the planner returns `target_met` without adding the margin. The margin must fit before departure; no separate time buffer is currently applied.
 
-For each overlapping tariff/solar interval, the planner estimates gross PV power as `min(pv_capacity_kwp × irradiance_w_m2 / 1000, pv_inverter_limit_kw)`, capped by the effective vehicle/site AC ceiling. When the injection price does not exceed the import price, it assigns the forecast PV energy within the slot to the injection price and the remaining slot capacity to the import price. Cheaper energy is allocated first.
+For each overlapping tariff/solar interval, the planner estimates gross PV power as `min(pv_capacity_kwp × irradiance_w_m2 / 1000, pv_inverter_limit_kw)` and EV-available surplus as `max(gross_pv_kw - household_base_load_kw, 0)`, capped by the effective vehicle/site AC ceiling. When the injection price does not exceed the import price, it assigns the forecast surplus energy within the slot to the injection price and the remaining slot capacity to the import price. Cheaper energy is allocated first.
 
-When several energy portions have the same price, the planner spreads the remaining energy over their available durations to reduce charging current. It keeps cheaper allocations intact, then uses adjacent whole-amp levels where possible and assigns additional energy to lower-PV slots first to reduce unnecessary short sunny charging windows. If the average is below the EV minimum, the plan uses that minimum for shorter windows. Partial first and last intervals use their actual available duration.
+When several energy portions have the same price, the planner spreads the remaining energy over their available durations to reduce charging current. It keeps cheaper allocations intact, then uses adjacent whole-amp levels where possible and assigns additional energy to lower-surplus slots first to reduce unnecessary short sunny charging windows. If the average is below the EV minimum, the plan uses that minimum for shorter windows. Partial first and last intervals use their actual available duration.
 
 If an injection price exceeds the import price, solar must still be consumed before grid energy in the same interval. The planner treats that interval as one portion at its full-power weighted price instead of incorrectly allocating its grid portion first; this is an approximation, not a guarantee of the cheapest possible schedule for inverted prices. For reference, the full-power score is:
 
 ```text
-solar_fraction = min(estimated_pv_kw / effective_max_ac_kw, 1)
+solar_fraction = min(estimated_pv_surplus_kw / effective_max_ac_kw, 1)
 effective_price = import_price × (1 - solar_fraction) + injection_price × solar_fraction
 ```
 
-The forecast represents gross generation, not household surplus, and the pricing portions assume the available slot duration rather than exact whole-amp active windows. Household load, home-battery behavior, and actual solar generation can therefore change the cost. The plan does not calculate the Belgian capacity tariff or guarantee a particular grid peak; the live P1 and aggregate home-battery controller remain authoritative for real-time power balance.
+The forecast surplus subtracts only the constant household base load; variable household demand, home-battery behavior, and actual solar generation can still change the cost, and the pricing portions assume the available slot duration rather than exact whole-amp active windows. The plan does not calculate the Belgian capacity tariff or guarantee a particular grid peak; the live P1 and aggregate home-battery controller remain authoritative for real-time power balance.
 
 For slot capacity and current calculations, the effective AC power ceiling is the lower of the configured vehicle ceiling and `floor(maximum_charging_current_a) × charging_phase_count × phase_voltage_v / 1000`. This keeps the energy envelope within the installed charger's settable whole-amp limit. For each allocated slot, the plan derives an integer current target and the active time needed at that setpoint:
 
@@ -197,9 +198,15 @@ Each `energy_envelope` entry contains:
 | `planned_charge_start_utc`, `planned_charge_end_utc` | UTC timestamps or null | Planned active window within this slot. Both are null when `allowed_energy_kwh` is zero. The end timestamp is formatted to whole seconds. |
 | `import_price_eur_per_kwh` | EUR/kWh | Normalized import price for the slot. |
 | `export_price_eur_per_kwh` | EUR/kWh | Normalized export/injection price used as solar's opportunity cost. |
-| `estimated_pv_power_kw` | kW | Forecast-derived PV power estimate, capped by the inverter limit. |
-| `estimated_solar_fraction` | Fraction, 0–1 | Estimated share of the vehicle's maximum AC charging power that PV could cover. |
+| `estimated_pv_power_kw` | kW | Forecast-derived gross PV power estimate, capped by the inverter limit. |
+| `estimated_pv_surplus_kw` | kW | `estimated_pv_power_kw` minus the household base load, floored at 0; used for the solar fraction and solar energy. |
+| `estimated_solar_fraction` | Fraction, 0–1 | Estimated share of the vehicle's maximum AC charging power that PV surplus could cover. |
 | `effective_price_eur_per_kwh` | EUR/kWh | Full-power weighted import/export price used for diagnostic ranking and as the interval price when injection exceeds import; it is not the actual cost of the selected target. |
+| `estimated_solar_energy_kwh` | kWh AC | Portion of the allocation the forecast assumes can be supplied by PV surplus; variable household load and battery behavior are not known. |
+| `estimated_grid_energy_kwh` | kWh AC | Remaining allocated energy after the PV-surplus estimate. |
+| `estimated_grid_cost_eur` | EUR | `estimated_grid_energy_kwh × import_price_eur_per_kwh`. |
+| `estimated_forgone_export_eur` | EUR | `estimated_solar_energy_kwh × export_price_eur_per_kwh`; this is an opportunity cost, not a grid bill. |
+| `estimated_net_cost_eur` | EUR | Sum of estimated grid expenditure and forgone export value. It is a forecast, not an all-in bill. |
 
 The Step 4A sensor state is the first/current slot's `target_current_a` in A (0 when the target is met). Its attributes retain the target current, allocated AC energy, estimated power, and planned active window for every slot. The target is the whole-amp limit that a future Smart controller should set for the planned slot; it is the baseline target that live surplus feedback may raise. Step 4A only records it and makes no Easee writes. The planner already handles partial interval time, partial energy allocations, and the EV minimum-current threshold by shortening the planned active window.
 
@@ -213,9 +220,30 @@ The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant
 
 The existing controller derives amperage from real-time P1 and home-battery power feedback; it does not yet consume the planner's target-current schedule. Step 4A recalculates from the latest forecast and measured charger-delivered energy, but does not compare actual PV generation with forecast. Step 4B must apply the plan's target current and active window, stop or replan using measured delivery rather than blindly relying on estimated duration, allow real-time surplus feedback to raise current above the planned target, and preserve the existing current limits.
 
+## Proposed plans and cost estimates
+
+The dashboard keeps the entered `input_number.easee_session_target_soc_percent` and `input_datetime.easee_session_departure` separate from the proposed values. The user can set `input_number.easee_session_proposed_target_soc_percent` (0–100%, 1% steps) and add a departure delay with `input_number.easee_session_departure_delay_minutes` (0–72 hours, 15-minute steps). The proposal sensor reevaluates when either control or relevant inputs change. The delay can only move the entered departure later; the planner fails closed when the requested time exceeds fresh tariff or solar coverage. Pressing Arm is explicit acceptance: the script re-runs the planner, accepts only `ready`/`target_met`, then copies the proposal into the session inputs. An infeasible or unavailable plan does not arm.
+
+The proposal's forward estimate sums the planner's per-slot grid expenditure and forgone export value. Its solar split uses forecast PV surplus above the household base load, capped by the planned allocation, and does not account for variable household consumption or home-battery behavior. The grid estimate is therefore not guaranteed, and the sum excludes the Belgian capacity tariff.
+
+`sensor.easee_session_estimated_cost` accumulates a separate, approximate session estimate from the charger session-energy counter and the P1 cumulative import/export counters. The implementation accepts P1 units of Wh or kWh, samples every 15 minutes, checks that meter updates are no older than 30 minutes, and applies fresh normalized tariff prices to each sampled interval. For each sample it estimates grid-supplied EV energy as:
+
+```text
+household_base_kwh = household_base_load_w / 1000 × sample_interval_hours
+estimated_grid_kwh = clamp(P1_import_delta_kwh - P1_export_delta_kwh - household_base_kwh,
+                           0, charger_delivered_delta_kwh)
+estimated_solar_kwh = charger_delivered_delta_kwh - estimated_grid_kwh
+estimated_cost = estimated_grid_kwh × sampled_import_price
+               + estimated_solar_kwh × sampled_export_price
+```
+
+This net-home-flow attribution is only a rough estimate: the base-load deduction removes the constant household share, but variable household demand and the home battery still affect P1, and charger-energy precision and provider tariff updates may not align with sample boundaries. An unavailable or negative base load also invalidates the estimate. Counter decreases, stale/missing readings or prices, unsupported units, and gaps over 30 minutes invalidate the running estimate; no missing interval is treated as free. A new session is required to restart tracking. The status helper and persistent notification explain unavailable estimates. Stop reports the estimate when valid and states that target attainment is not measured. Neither estimate is an exact EV bill.
+
 ## Session validation boundary
 
-The Start script validates the selected supported vehicle, PV capacity and inverter values, configured vehicle AC ceiling for the selected supply and charger mode, SoC range/order, future departure, and connected charger status. On success it records an active session and returns the mode to Default.
+The Start script validates the selected supported vehicle, PV capacity and inverter values, configured vehicle AC ceiling for the selected supply and charger mode, SoC range/order, future departure, and connected charger status. It re-evaluates the proposed plan immediately before acceptance and refuses to arm an infeasible or unavailable proposal. On success it records an active session and returns the mode to Default.
+
+Arm is shown only when the charger is confirmed connected and no Smart session is active. Stop is shown only for an active session and is hidden when the charger is definitively disconnected; if charger status becomes unavailable during an active session, Stop remains available for recovery. Arm and Stop notifications go to Mobile App devices whose trackers are home.
 
 ## Related documentation
 

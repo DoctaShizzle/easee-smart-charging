@@ -23,11 +23,17 @@ The hard schedule window for no-target operation and the strict Solar-only no-gr
 
 ## Planner observation
 
-While a Smart session is active, Home Assistant combines the session, vehicle/site settings, normalized tariff intervals, and solar forecast, then records the planner result in `sensor.easee_smart_charging_plan`. The sensor updates on session changes, forecast updates, and every 15 minutes; its A state is the current interval's planned whole-amp target current, while attributes contain status, inputs, source metadata, errors, and the full envelope with allocated kWh, target current, estimated power, and planned active window. For a small allocation below the EV start-current rate, the plan uses the start-current setpoint for a shorter duration. With no active session its `plan_status` is `no_session` and its state is unknown.
+While a Smart session is active, Home Assistant combines the session, vehicle/site settings, normalized tariff intervals, and solar forecast, then records the planner result in `sensor.easee_smart_charging_plan`. The sensor updates on session changes, forecast updates, and every 15 minutes; its A state is the current interval's planned whole-amp target current, while attributes contain status, inputs, source metadata, errors, and the full envelope with allocated kWh, target current, estimated power, planned active window, and forecast grid/export cost components. For a small allocation below the EV start-current rate, the plan uses the start-current setpoint for a shorter duration. With no active session its `plan_status` is `no_session` and its state is unknown.
 
 The planner spreads equally priced energy over available time to reduce the charging current, while retaining cheaper forecast solar and grid opportunities. Actual costs and grid peaks can differ from the forecast.
 
 This entity is read-only observation, not a charging control. The planned current and duration are estimates for the interval; the charger session-energy counter tracks actual delivered AC kWh since the session baseline, and planned energy is not counted as delivered. The planner uses the latest forecast but does not compare actual PV with forecast in Step 4A. Its history is available in Home Assistant and Developer Tools; it is not shown on the end-user dashboard and it does not write to Easee. The existing charging controller remains the sole Easee writer.
+
+## Proposed plans and cost estimates
+
+When a car is connected and no Smart session is active, the dashboard shows a proposed target-SoC slider and a departure-delay slider. Changing either updates `sensor.easee_smart_charging_proposal` with feasibility, proposed departure, and separate estimated grid cost and forgone export value. The delay is 0–72 hours in 15-minute steps and can only move the entered departure later; requests beyond the validated tariff/solar horizon are unavailable rather than treated as feasible. The entered target and departure remain unchanged until Arm is pressed. Arm revalidates the proposal and refuses to start unless it is feasible or already met.
+
+Forward cost is a forecast using PV surplus above the configured household base load, not a promise of grid-free charging or an exact bill. `sensor.easee_session_estimated_cost` shows the approximate accumulated session estimate and separates grid expenditure from forgone export value in its attributes. It uses charger-delivered energy and net changes in whole-home P1 import/export counters, minus the household base load for each sample. The estimate can still be affected by variable household demand and the home battery; it excludes the Belgian capacity tariff. The cost status helper and persistent notification identify unsupported meter units, unavailable/stale data, counter resets, or gaps longer than 30 minutes. In those cases the accumulated estimate becomes unavailable rather than silently treating missing energy as free. A new session is required to restart tracking.
 
 ## Charging schedule and settings
 
@@ -41,17 +47,19 @@ The three YAML-defined tariff schedules are separate from the weekly charging sc
 - A configured Shelly Pro 2 can toggle Solar only and Boost with its two buttons. Its two outputs indicate those modes; both outputs are off in Default.
 - When a car connects, Companion App phones whose device trackers are `home` receive Default, Boost, and Solar-only actions and a link to the dashboard session form. The first valid response is applied while the car remains connected. If no eligible phone is home, nobody responds within 24 hours, or the car disconnects first, the mode is unchanged.
 - Running the mode-choice automation manually sends a 10-minute test notification and does not change the mode. Old mode-choice notifications are cleared on Home Assistant startup.
+- Arm and Stop send session target and available cost details to the same eligible phones at home. An unreachable proposal sends a dashboard link; the sliders replace separate Eco/Balance/Max choices.
+- Arm is hidden unless the charger is confirmed connected and the session is inactive. Stop is shown only during an active session and hidden on a confirmed disconnect; if charger status becomes unavailable during an active session, Stop remains as a recovery action.
 
 ## Manual session form
 
-The Smart Charging Session form collects a vehicle, starting SoC, target SoC, and departure time.
+The Smart Charging Session form collects a vehicle, starting SoC, target SoC, and departure time. The proposal sliders can lower the target SoC or delay departure before accepting the plan.
 
-- Start rejects incomplete or invalid values, or a disconnected charger, with a persistent notification and does not arm a session.
-- A valid Start sets the session-active flag and returns the charging mode to Default. The entered values are saved with the session.
+- Start revalidates the current proposal against the planner. Incomplete values, a disconnected charger, an infeasible target, or unavailable planner inputs produce a notification and do not arm a session.
+- A feasible Start copies the selected proposal into the session target/departure helpers, sets the session-active flag, returns the charging mode to Default, and sends a phone notification with the target and forecast cost components.
 - Start snapshots the charger session-energy counter so the planner counts only energy delivered after the manual starting SoC was entered.
 - Departure is kept at minute precision, with seconds set to `00`; correcting seconds alone does not disarm a session.
 - The read-only `binary_sensor.easee_smart_session_active` reports whether a session is active.
-- Stop clears the session flag, resets start SoC to 0%, target SoC to 100%, and departure to the current local date/time, then returns the mode to Default. The departure is no longer in the future, so a new future departure must be entered before the next Start.
+- Stop samples and reports the available cost estimate, clears the session flag, resets start SoC to 0%, target SoC to 100%, and departure to the current local date/time, then returns the mode to Default. The departure is no longer in the future, so a new future departure must be entered before the next Start. Reaching the requested SoC is not measured by this integration.
 - The edit-invalidation automation disarms an active session when a watched input changes. Stop and start again after changing session values, site supply, charger mode, or the selected profile.
 - A stable disconnect also clears the session flags.
 
