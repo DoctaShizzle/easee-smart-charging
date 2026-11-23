@@ -501,7 +501,7 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 
 **Implementation (repository complete; Home Assistant sessions pending)**
 - `sensor.easee_smart_charging_control` turns the armed session's plan into one decision: `planned` (slot floor), `target_reached`, `infeasible`, `fallback`, or `inactive`. It reads only plans evaluated after the session started and within the last 20 minutes.
-- A `planned` slot floor applies until the slot's allocated AC energy has been measured since evaluation, then drops to 0 A. The controller's P1/home-battery feedback may still raise the current up to the solar cap. An invalid or reset charger counter returns to the schedule.
+- A `planned` slot floor applies until the slot's allocated AC energy has been estimated from integrated charger power since evaluation, then drops to 0 A. The controller's P1/home-battery feedback may still raise the current up to the solar cap. An invalid energy estimate or reset charger counter returns to the schedule.
 - The controller remains the only Easee writer. In Default mode it uses the Smart floor instead of the schedule floor, and holds 0 A once the target is reached. Boost and Solar only ignore the plan.
 - User decisions:
   - **Target reached:** a latch holds all Default charging, including solar surplus, at 0 A until the car is unplugged or Stop is pressed.
@@ -509,6 +509,8 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
   - **Departure passes:** an unreached session stops automatically, using the Stop notification and cost summary.
 - Phones at home are notified when the target is reached, becomes unreachable, or falls back to the schedule for 2 minutes. A fallback also raises a persistent notification, which clears once the plan is followed again.
 - The dashboard explains the control decision while a session is active.
+
+**2026-11-23 repository follow-up; Home Assistant validation pending:** The mapped charger counter was observed updating only every 15-30 minutes. Planning, slot control, and cost sampling now use a 10-second Home Assistant charger-power integral with a session-start baseline. Missing/stale power or a reset/unavailable counter invalidates tracking; the delayed counter is not used to correct the integral without a reliable measurement timestamp. Infeasible plans retain a maximum-delivery envelope and cost estimate; the infeasible floor uses the same rounded-up current as a full planned slot, bounded by the site maximum. Equal-price whole-amp ties favor later equal-surplus slots, but do not model or guarantee reduced ramping. The plan exposes the session arm time separately from evaluation time. Validate source reporting, integral accuracy, freshness/reset fallback, costs, and tariff-boundary ramps in Home Assistant before accepting Step 4B.
 
 **Exit criteria**
 - [ ] Traces verify the controller applies the planned setpoint/window and handles measured energy for full, partial, and zero allocations, including allocations below the EV minimum-current threshold.
@@ -571,7 +573,7 @@ User-provided Home Assistant runtime evidence: the raw forecast reports 288 samp
 - **On failure:** Do not report completion. Record the failed check/evidence, remediate or mark Step 5 blocked, and retain the last accepted controller.
 
 **Final cleanup and retention review**
-- `input_text.easee_session_energy_baseline_kwh` is operational session-accounting state, not a test helper. Keep it while the planner depends on the difference between the charger counter and the manually armed session; remove it only after a validated replacement provides the same post-arm energy measurement.
+- `input_text.easee_session_energy_baseline_kwh` is operational session-accounting state, not a test helper. Keep it while the planner depends on the difference between integrated charger energy and its manually armed baseline; remove it only after a validated replacement provides the same post-arm energy measurement.
 - `script.easee_evaluate_smart_session_plan` assembles real inputs and invokes the planner; it currently serves the history sensor and is not test-only. Retain or refactor it if Step 4B or ongoing monitoring uses it; otherwise remove it together with any now-unneeded observation sensor and update related tests/docs.
 - Keep deterministic planner and input-assembly tests for behavior that remains in production. Remove only demonstrably unused test scaffolding, temporary artifacts, or development-only UI.
 - Record which observation components are retained or removed and why; confirm no required behavior, documentation, tests, or single-writer guarantee is lost.

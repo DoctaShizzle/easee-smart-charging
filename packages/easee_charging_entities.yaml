@@ -1,6 +1,7 @@
 # Runtime charging/session helpers and stable wrappers for the configured source IDs live here.
 # Numeric wrappers become unavailable when a source is missing or invalid, preventing false zero readings.
 input_number:
+  # Session helpers have no `initial:` so Home Assistant restores an armed session after a restart.
   # Collects the manually entered starting state of charge for this session.
   easee_session_start_soc_percent:
     name: Easee Session Start SoC
@@ -14,7 +15,6 @@ input_number:
     name: Easee Session Target SoC
     min: 0
     max: 100
-    initial: 100
     step: 1
     unit_of_measurement: "%"
     mode: box
@@ -23,7 +23,6 @@ input_number:
     name: Easee Proposed Target SoC Value
     min: 0
     max: 100
-    initial: 100
     step: 1
     unit_of_measurement: "%"
     mode: slider
@@ -32,7 +31,6 @@ input_number:
     name: Easee Proposed Departure Delay Value
     min: 0
     max: 1440
-    initial: 0
     step: 60
     unit_of_measurement: min
     mode: slider
@@ -78,16 +76,14 @@ input_number:
     mode: box
 
 input_text:
-  # Captures the charger energy counter when the manually tracked Smart session starts.
+  # Captures the integrated charger energy when the manually tracked Smart session starts.
   easee_session_energy_baseline_kwh:
     name: Easee Session Energy Baseline
     max: 32
-    initial: not captured
   # Reports whether session meter-based cost sampling remains complete and usable.
   easee_session_cost_status:
     name: Easee Session Cost Tracking Status
     max: 100
-    initial: not started
 
 input_boolean:
   # Tracks one-time initialization of the adjustable amperage helpers.
@@ -97,27 +93,27 @@ input_boolean:
   # Tracks the explicitly started session; the live controller follows its plan in Default mode.
   easee_smart_session_active:
     name: Easee Smart Session Active
-    initial: false
     icon: mdi:car-clock
   # Latches a reached session target so charging stays paused until the car is unplugged or the session is stopped.
   easee_smart_session_target_reached:
     name: Easee Smart Session Target Reached
-    initial: false
     icon: mdi:battery-check
   # Indicates whether the current session has valid, continuous cost-meter samples.
   easee_session_cost_tracking_valid:
     name: Easee Session Cost Tracking Valid
-    initial: false
     icon: mdi:cash-clock
+  # Indicates whether the integrated charger energy since Start is still usable for planning.
+  easee_session_energy_tracking_valid:
+    name: Easee Session Energy Tracking Valid
 input_select:
   # Keep these option strings in sync with mode comparisons in the automation packages and Lovelace card.
+  # No `initial:` so the selected mode is restored after a restart; fresh installs start at Default.
   easee_charging_mode:
     name: Easee Charging Mode
     options:
       - Default
       - Boost
       - Solar only
-    initial: Default
     icon: mdi:ev-station
 input_datetime:
   # Collects the manually entered departure date and time for this session.
@@ -130,11 +126,26 @@ input_datetime:
     name: Easee Session Departure Reference
     has_date: true
     has_time: true
+  # Records when Start armed the session; unlike last_changed it survives restarts, so a pre-restart plan stays usable.
+  easee_session_started_at:
+    name: Easee Session Started At
+    has_date: true
+    has_time: true
   # Stores the last successfully sampled time for gap and counter-reset detection.
   easee_session_cost_last_sample:
     name: Easee Session Cost Last Sample
     has_date: true
     has_time: true
+
+sensor:
+  - platform: integration
+    source: sensor.easee_control_charger_power
+    name: Easee Charger Integrated Energy
+    unique_id: easee_charger_integrated_energy
+    method: left
+    round: 6
+    max_sub_interval:
+      seconds: 10
 
 template:
   - number:
@@ -204,7 +215,7 @@ template:
           {{ source not in ['', 'unknown', 'unavailable'] and states(source) not in ['unknown', 'unavailable'] }}
         state: "{{ states(states('input_text.easee_site_charger_status_entity')) }}"
 
-      # Converts mapped charger power to kW and rounds the dashboard value to two decimals.
+      # Converts mapped charger power to kW for live control and energy integration.
       - name: Easee Control Charger Power
         unique_id: easee_control_charger_power
         state_class: measurement
@@ -213,14 +224,14 @@ template:
         availability: >
           {% set source = states('input_text.easee_site_charger_power_entity') %}
           {% set unit = state_attr(source, 'unit_of_measurement') %}
-          {{ is_number(states(source)) and unit in ['W', 'kW'] }}
+          {{ is_number(states(source)) and states(source) | float >= 0 and unit in ['W', 'kW'] }}
         state: >
           {% set source = states('input_text.easee_site_charger_power_entity') %}
           {% set value = states(source) | float %}
           {% set unit = state_attr(source, 'unit_of_measurement') %}
-          {{ (value / 1000 if unit == 'W' else value) | round(2) }}
+          {{ (value / 1000 if unit == 'W' else value) | round(6) }}
 
-      # Converts mapped session energy to kWh and rounds the dashboard value to one decimal.
+      # Converts mapped session energy to kWh for dashboard display and plan diagnostics.
       - name: Easee Control Charger Session Energy
         unique_id: easee_control_charger_session_energy
         device_class: energy
@@ -228,12 +239,12 @@ template:
         availability: >
           {% set source = states('input_text.easee_site_charger_session_energy_entity') %}
           {% set unit = state_attr(source, 'unit_of_measurement') %}
-          {{ is_number(states(source)) and unit in ['Wh', 'kWh'] }}
+          {{ is_number(states(source)) and states(source) | float >= 0 and unit in ['Wh', 'kWh'] }}
         state: >
           {% set source = states('input_text.easee_site_charger_session_energy_entity') %}
           {% set value = states(source) | float %}
           {% set unit = state_attr(source, 'unit_of_measurement') %}
-          {{ (value / 1000 if unit == 'Wh' else value) | round(1) }}
+          {{ (value / 1000 if unit == 'Wh' else value) | round(6) }}
 
       # Exposes mapped P1 meter power in watts for the live controller.
       - name: Easee Control P1 Power

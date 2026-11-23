@@ -387,9 +387,6 @@ script:
                   {% set result.status = 'target_met' %}
                   {% set result.available = true %}
                   {% set result.unmet_battery_energy_kwh = 0 %}
-                {% elif required_ac_kwh > max_plannable_ac_kwh + 0.000001 %}
-                  {% set result.status = 'infeasible' %}
-                  {% set result.unmet_battery_energy_kwh = [0, remaining_battery_kwh - max_plannable_ac_kwh * efficiency] | max | round(6) %}
                 {% else %}
                   {# Find the marginal price at which the remaining AC energy is satisfied. #}
                   {% set energy_to_allocate = [required_ac_kwh, max_plannable_ac_kwh] | min %}
@@ -475,7 +472,7 @@ script:
                     }] %}
                   {% endfor %}
                   {% set upgrades = namespace(remaining=[0, energy_to_allocate - balancing.energy] | max, items=[]) %}
-                  {% for allocation in balancing.items | sort(attribute='details.estimated_pv_surplus_kw') %}
+                  {% for allocation in balancing.items | sort(attribute='details.start_utc', reverse=true) | sort(attribute='details.estimated_pv_surplus_kw') %}
                     {% set extra_kwh = [allocation.get('extra_kwh'), upgrades.remaining] | min %}
                     {% set upgrades.remaining = [0, upgrades.remaining - extra_kwh] | max %}
                     {% set upgrades.items = upgrades.items + [{
@@ -534,9 +531,10 @@ script:
                         if allowed_energy_kwh > 0 else none
                     })] %}
                   {% endfor %}
-                  {% set result.status = 'ready' %}
-                  {% set result.available = true %}
-                  {% set result.unmet_battery_energy_kwh = 0 %}
+                  {% set result.status = 'infeasible' if required_ac_kwh > max_plannable_ac_kwh + 0.000001 else 'ready' %}
+                  {% set result.available = result.status == 'ready' %}
+                  {% set result.unmet_battery_energy_kwh = [0, remaining_battery_kwh - max_plannable_ac_kwh * efficiency] | max | round(6)
+                    if result.status == 'infeasible' else 0 %}
                   {% set result.energy_envelope = allocator.items | sort(attribute='start_utc') %}
                 {% endif %}
               {% endif %}
@@ -653,13 +651,14 @@ script:
                     {{ supply_counts.get(states('input_select.easee_site_charger_mode'))
                       if supply_counts is mapping else none }}
                   measured_ac_energy_delivered_kwh: >-
-                    {% set current = states('sensor.easee_control_charger_session_energy') %}
+                    {% set current = states('sensor.easee_charger_integrated_energy') %}
                     {% set baseline = states('input_text.easee_session_energy_baseline_kwh') %}
                     {% if not is_state('input_boolean.easee_smart_session_active', 'on') and
                           (allow_inactive | default(false) == true) %}
                       0
-                    {% elif is_number(current) and is_number(baseline) and current | float >= baseline | float %}
-                      {{ (current | float - baseline | float) | round(2) }}
+                    {% elif is_state('input_boolean.easee_session_energy_tracking_valid', 'on') and
+                          is_number(current) and is_number(baseline) and current | float >= baseline | float %}
+                      {{ (current | float - baseline | float) | round(6) }}
                     {% else %}
                       {{ -1 }}
                     {% endif %}
@@ -712,6 +711,7 @@ script:
                         'target_soc_percent': target_soc_percent | default(states('input_number.easee_session_target_soc_percent')),
                         'departure_utc': as_timestamp(session_departure, 0) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
                         'charger_session_energy_kwh': states('sensor.easee_control_charger_session_energy'),
+                        'integrated_energy_kwh': states('sensor.easee_charger_integrated_energy'),
                         'session_energy_baseline_kwh': states('input_text.easee_session_energy_baseline_kwh'),
                         'measured_ac_energy_delivered_kwh': measured_ac_energy_delivered_kwh | float(-1),
                         'maximum_ac_power_kw': states('sensor.easee_selected_vehicle_maximum_ac_power'),
@@ -830,7 +830,7 @@ template:
         state: >-
           {% set plan = planner_observation.get('plan', {}) %}
           {% set envelope = plan.get('energy_envelope', []) %}
-          {% if plan.get('status') == 'ready' and
+          {% if plan.get('status') in ['ready', 'infeasible'] and
                 envelope is sequence and
                 envelope is not string and
                 envelope | length > 0 %}
@@ -844,6 +844,14 @@ template:
           plan_status: "{{ planner_observation.get('status', 'unavailable') }}"
           plan_available: "{{ planner_observation.get('available', false) }}"
           evaluated_at_utc: "{{ planner_observation.get('evaluated_at_utc') }}"
+          session_started_at_utc: >-
+            {% if is_state('input_boolean.easee_smart_session_active', 'on') and
+                  as_timestamp(states('input_datetime.easee_session_started_at'), 0) > 0 %}
+              {{ as_timestamp(states('input_datetime.easee_session_started_at')) |
+                 timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
           inputs: "{{ planner_observation.get('inputs', {}) }}"
           tariff_status: "{{ planner_observation.get('tariff', {}).get('status') }}"
           tariff_generated_at_utc: "{{ planner_observation.get('tariff', {}).get('generated_at_utc') }}"
@@ -859,21 +867,21 @@ template:
             {% set plan = planner_observation.get('plan', {}) %}
             {% set envelope = plan.get('energy_envelope', []) %}
             {{ envelope | sum(attribute='estimated_grid_cost_eur') | round(2)
-               if plan.get('status') in ['ready', 'target_met'] else none }}
+               if plan.get('status') in ['ready', 'infeasible', 'target_met'] else none }}
           estimated_forgone_export_eur: >-
             {% set plan = planner_observation.get('plan', {}) %}
             {% set envelope = plan.get('energy_envelope', []) %}
             {{ envelope | sum(attribute='estimated_forgone_export_eur') | round(2)
-               if plan.get('status') in ['ready', 'target_met'] else none }}
+               if plan.get('status') in ['ready', 'infeasible', 'target_met'] else none }}
           estimated_total_cost_eur: >-
             {% set plan = planner_observation.get('plan', {}) %}
             {% set envelope = plan.get('energy_envelope', []) %}
             {{ envelope | sum(attribute='estimated_net_cost_eur') | round(2)
-               if plan.get('status') in ['ready', 'target_met'] else none }}
+               if plan.get('status') in ['ready', 'infeasible', 'target_met'] else none }}
           target_current_a: >-
             {% set plan = planner_observation.get('plan', {}) %}
             {% set envelope = plan.get('energy_envelope', []) %}
-            {% if plan.get('status') == 'ready' and envelope is sequence and
+            {% if plan.get('status') in ['ready', 'infeasible'] and envelope is sequence and
                   envelope is not string and envelope | length > 0 %}
               {{ envelope[0].get('target_current_a') }}
             {% elif plan.get('status') == 'target_met' %}
@@ -884,7 +892,7 @@ template:
           planned_active_duration_seconds: >-
             {% set plan = planner_observation.get('plan', {}) %}
             {% set envelope = plan.get('energy_envelope', []) %}
-            {% if plan.get('status') == 'ready' and envelope is sequence and
+            {% if plan.get('status') in ['ready', 'infeasible'] and envelope is sequence and
                   envelope is not string and envelope | length > 0 %}
               {{ envelope[0].get('planned_active_duration_seconds') }}
             {% elif plan.get('status') == 'target_met' %}
@@ -895,7 +903,7 @@ template:
           planned_charge_start_utc: >-
             {% set plan = planner_observation.get('plan', {}) %}
             {% set envelope = plan.get('energy_envelope', []) %}
-            {% if plan.get('status') == 'ready' and envelope is sequence and
+            {% if plan.get('status') in ['ready', 'infeasible'] and envelope is sequence and
                   envelope is not string and envelope | length > 0 %}
               {{ envelope[0].get('planned_charge_start_utc') }}
             {% else %}
@@ -904,7 +912,7 @@ template:
           planned_charge_end_utc: >-
             {% set plan = planner_observation.get('plan', {}) %}
             {% set envelope = plan.get('energy_envelope', []) %}
-            {% if plan.get('status') == 'ready' and envelope is sequence and
+            {% if plan.get('status') in ['ready', 'infeasible'] and envelope is sequence and
                   envelope is not string and envelope | length > 0 %}
               {{ envelope[0].get('planned_charge_end_utc') }}
             {% else %}

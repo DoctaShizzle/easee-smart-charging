@@ -233,12 +233,12 @@ automation:
       - trigger: state
         entity_id: sensor.easee_control_charger_status
         for: "00:00:10"
-    # Reset only after the resulting charger state is no longer active.
+    # Reset only on a reported inactive status; unknown/unavailable (e.g. while Easee loads after a restart) keeps the restored mode.
     conditions:
       - condition: template
         value_template: >
           {{ states('sensor.easee_control_charger_status') not in
-             ['ready_to_charge', 'awaiting_start', 'charging', 'completed'] }}
+             ['ready_to_charge', 'awaiting_start', 'charging', 'completed', 'unknown', 'unavailable'] }}
     actions:
       # Restore the local mode and current helper before attempting the device-level reset.
       - action: input_select.select_option

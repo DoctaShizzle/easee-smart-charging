@@ -848,7 +848,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             places=5,
         )
 
-    def test_infeasible_target_returns_no_partial_envelope(self) -> None:
+    def test_infeasible_target_returns_best_effort_envelope(self) -> None:
         request = _make_request(
             duration_slots=4,
             usable_capacity_kwh=58,
@@ -862,9 +862,33 @@ class EaseeChargingPlannerTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "infeasible")
         self.assertFalse(result["available"])
-        self.assertEqual(result["energy_envelope"], [])
+        self.assertEqual(len(result["energy_envelope"]), 4)
+        self.assertAlmostEqual(
+            sum(slot["allowed_energy_kwh"] for slot in result["energy_envelope"]), 7
+        )
+        self.assertTrue(all(slot["target_current_a"] == 31 for slot in result["energy_envelope"]))
         self.assertAlmostEqual(result["max_plannable_ac_energy_kwh"], 7)
         self.assertGreater(result["unmet_battery_energy_kwh"], 0)
+
+    def test_delayed_counter_does_not_hide_delivered_energy_at_tariff_boundary(self) -> None:
+        request = _make_request(
+            now_utc="2026-11-23T21:00:00Z",
+            duration_slots=30,
+            usable_capacity_kwh=68,
+            start_soc_percent=16,
+            target_soc_percent=100,
+            measured_ac_energy_delivered_kwh=10.8,
+            maximum_ac_power_kw=7,
+            charging_efficiency_percent=90,
+            energy_reserve_kwh=1,
+        )
+        stale = self._plan(request)
+        request["measured_ac_energy_delivered_kwh"] += 0.17
+        integrated = self._plan(request)
+
+        self.assertEqual(stale["status"], "infeasible")
+        self.assertAlmostEqual(stale["unmet_battery_energy_kwh"], 0.15)
+        self.assertEqual(integrated["status"], "ready")
 
     def test_energy_reserve_must_fit_before_departure(self) -> None:
         request = _make_request(
@@ -963,6 +987,20 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         for slot, expected in zip(slots, (0.345, 0.69, 0.345)):
             self.assertAlmostEqual(slot["allowed_energy_kwh"], expected, places=5)
             self.assertEqual(slot["target_current_a"], 12)
+
+    def test_equal_price_whole_amp_upgrades_favor_later_slots(self) -> None:
+        request = _make_request(
+            duration_slots=4,
+            usable_capacity_kwh=10,
+            target_soc_percent=20,
+            maximum_ac_power_kw=4,
+            charging_efficiency_percent=100,
+        )
+
+        slots = self._plan(request)["energy_envelope"]
+
+        self.assertAlmostEqual(sum(slot["allowed_energy_kwh"] for slot in slots), 2)
+        self.assertLess(slots[0]["allowed_energy_kwh"], slots[-1]["allowed_energy_kwh"])
 
     def test_equal_price_small_allocations_keep_the_ev_minimum_current(self) -> None:
         request = _make_request(
@@ -1137,6 +1175,8 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         }
         state_values = {
             "sensor.easee_control_charger_session_energy": "2.7",
+            "sensor.easee_charger_integrated_energy": "2.7",
+            "input_boolean.easee_session_energy_tracking_valid": "on",
             "input_text.easee_session_energy_baseline_kwh": "2.0",
             "input_select.easee_session_vehicle": "VW ID.3",
             "sensor.easee_site_electrical_system": "3x220 V",
@@ -1300,7 +1340,24 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             "planned_slot_setpoint",
         )
 
-        state_values["sensor.easee_control_charger_session_energy"] = "1.5"
+        state_values["sensor.easee_charger_integrated_energy"] = "2.866667"
+        integrated_energy = float(
+            self.measured_energy_template.render(
+                states=states,
+                is_state=lambda entity, state: states(entity) == state,
+                allow_inactive=False,
+            ).strip()
+        )
+        self.assertAlmostEqual(integrated_energy, 0.866667)
+        self.assertEqual(state_values["sensor.easee_control_charger_session_energy"], "2.7")
+        state_values["input_boolean.easee_session_energy_tracking_valid"] = "off"
+        self.assertEqual(float(self.measured_energy_template.render(
+            states=states,
+            is_state=lambda entity, state: states(entity) == state,
+            allow_inactive=False,
+        ).strip()), -1)
+        state_values["input_boolean.easee_session_energy_tracking_valid"] = "on"
+        state_values["sensor.easee_charger_integrated_energy"] = "1.5"
         reset_counter_energy = float(
             self.measured_energy_template.render(
                 states=states,
@@ -1366,6 +1423,31 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         self.assertEqual(missing_baseline.strip(), "not captured")
         self.assertEqual(baseline_reset["data"]["value"], "not captured")
 
+    def test_energy_tracking_latches_only_on_integral_reset(self) -> None:
+        logic = yaml.safe_load(
+            (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(encoding="utf-8")
+        )
+        automation = next(
+            item for item in logic["automation"]
+            if item["id"] == "easee_validate_session_energy_tracking"
+        )
+        condition = automation["conditions"][-1]["value_template"]
+        template = Environment(undefined=StrictUndefined).from_string(condition)
+
+        def invalidates(integral: str = "15.2", baseline: str = "5.0") -> str:
+            values = {
+                "sensor.easee_charger_integrated_energy": integral,
+                "input_text.easee_session_energy_baseline_kwh": baseline,
+            }
+            return template.render(states=values.__getitem__, is_number=_is_number).strip()
+
+        watched = [trigger["entity_id"] for trigger in automation["triggers"]]
+        self.assertEqual(watched, ["sensor.easee_charger_integrated_energy"])
+        self.assertEqual(invalidates(), "False")
+        self.assertEqual(invalidates(integral="unavailable"), "False")
+        self.assertEqual(invalidates(integral="4.9"), "True")
+        self.assertEqual(invalidates(baseline="not captured"), "True")
+
     def test_observation_sensor_updates_periodically_without_a_controller_write(self) -> None:
         template_config = self.package["template"][0]
         sensor = template_config["sensor"][0]
@@ -1380,6 +1462,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             "sensor.easee_smart_charging_plan",
         )
         self.assertIn("energy_envelope", sensor["attributes"])
+        self.assertIn("session_started_at_utc", sensor["attributes"])
         observer_actions = [
             step.get("action") for step in self.observation_sequence if "action" in step
         ]
@@ -1549,6 +1632,103 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             with self.subTest(status=status):
                 self.assertIsNone(render(status, slots))
 
+    def test_armed_session_survives_home_assistant_restart(self) -> None:
+        entities = yaml.safe_load(
+            (ROOT / "packages" / "easee_charging_entities.yaml").read_text(encoding="utf-8")
+        )
+        installation = yaml.safe_load(
+            (ROOT / "packages" / "easee_installation_inputs.yaml").read_text(encoding="utf-8")
+        )
+        logic = yaml.safe_load(
+            (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(encoding="utf-8")
+        )
+        # `initial:` overrides the restored state on every restart and would end the session.
+        for domain, key in (
+            ("input_boolean", "easee_smart_session_active"),
+            ("input_boolean", "easee_smart_session_target_reached"),
+            ("input_boolean", "easee_session_energy_tracking_valid"),
+            ("input_boolean", "easee_session_cost_tracking_valid"),
+            ("input_text", "easee_session_energy_baseline_kwh"),
+            ("input_number", "easee_session_target_soc_percent"),
+            ("input_datetime", "easee_session_started_at"),
+        ):
+            with self.subTest(helper=key):
+                self.assertNotIn("initial", entities[domain][key])
+        for key in ("easee_session_vehicle", "easee_site_charger_mode"):
+            with self.subTest(helper=key):
+                self.assertNotIn("initial", installation["input_select"][key])
+        self.assertNotIn("initial", entities["input_select"]["easee_charging_mode"])
+
+        controller = yaml.safe_load(
+            (ROOT / "packages" / "easee_charging_controller_automations.yaml").read_text(encoding="utf-8")
+        )
+        reset = next(
+            item for item in controller["automation"]
+            if item["id"] == "easee_reset_charging_on_disconnect"
+        )
+        resets = Environment(undefined=StrictUndefined).from_string(
+            reset["conditions"][0]["value_template"]
+        )
+        for charger_status, expected in (("disconnected", "True"), ("unavailable", "False"), ("unknown", "False")):
+            with self.subTest(mode_reset_on=charger_status):
+                self.assertEqual(resets.render(states=lambda entity: charger_status).strip(), expected)
+
+        def sequences(node: Any) -> Any:
+            if isinstance(node, list):
+                yield node
+                for item in node:
+                    yield from sequences(item)
+            elif isinstance(node, dict):
+                for value in node.values():
+                    yield from sequences(value)
+
+        def target(step: Any) -> Any:
+            return step.get("target", {}).get("entity_id") if isinstance(step, dict) else None
+
+        arm = next(
+            steps for steps in sequences(logic["script"]["easee_start_smart_session"])
+            if "input_datetime.easee_session_started_at" in map(target, steps)
+        )
+        targets = list(map(target, arm))
+        self.assertLess(
+            targets.index("input_datetime.easee_session_started_at"),
+            targets.index("input_boolean.easee_smart_session_active"),
+        )
+
+        automations = {item["id"]: item for item in logic["automation"]}
+        disarm = Environment(undefined=StrictUndefined).from_string(
+            automations["easee_disarm_session_on_input_change"]["conditions"][1]["value_template"]
+        )
+        state = lambda value: type("State", (), {"state": value})()
+        for entity_id, before, after, expected in (
+            ("input_select.easee_session_vehicle", "VW ID.3", "unavailable", "False"),
+            ("sensor.easee_selected_vehicle_profile", "unknown", "VW ID.3", "False"),
+            ("input_select.easee_session_vehicle", "VW ID.3", "Renault e-Expert", "True"),
+            ("input_datetime.easee_session_departure", "2026-11-19 07:00:00", "2026-11-19 07:00:30", "False"),
+            ("input_datetime.easee_session_departure", "2026-11-19 07:00:00", "2026-11-19 08:00:00", "True"),
+        ):
+            trigger = {"entity_id": entity_id, "from_state": state(before), "to_state": state(after)}
+            with self.subTest(entity_id=entity_id, before=before, after=after):
+                self.assertEqual(disarm.render(trigger=trigger).strip(), expected)
+
+        departure = automations["easee_stop_smart_session_at_departure"]
+        self.assertIn({"trigger": "homeassistant", "event": "start"}, departure["triggers"])
+        passed = Environment(undefined=StrictUndefined).from_string(
+            departure["conditions"][2]["value_template"]
+        )
+        now = datetime(2026, 11, 19, 8, 0, tzinfo=timezone.utc)
+        for departure_at, expected in (
+            ("2026-11-19T07:00:00+00:00", "True"),
+            ("2026-11-19T09:00:00+00:00", "False"),
+        ):
+            with self.subTest(departure_at=departure_at):
+                rendered = passed.render(
+                    states=lambda entity: departure_at,
+                    as_timestamp=_as_timestamp,
+                    now=lambda: now.isoformat(),
+                ).strip()
+                self.assertEqual(rendered, expected)
+
     def test_disconnect_notifies_only_for_an_active_unplugged_session(self) -> None:
         logic = yaml.safe_load(
             (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(
@@ -1560,6 +1740,19 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             if item["id"] == "easee_clear_smart_session_on_disconnect"
         )
         self.assertEqual(automation["triggers"][0]["for"], "00:00:10")
+        self.assertEqual(automation["triggers"][1], {"trigger": "homeassistant", "event": "start"})
+        clears = Environment(undefined=StrictUndefined).from_string(
+            automation["conditions"][0]["value_template"]
+        )
+        for charger_status, expected in (
+            ("disconnected", "True"),
+            ("unavailable", "False"),
+            ("unknown", "False"),
+            ("charging", "False"),
+        ):
+            with self.subTest(clear_on=charger_status):
+                rendered = clears.render(states=lambda entity: charger_status).strip()
+                self.assertEqual(rendered, expected)
         branch, disarm = automation["actions"]
         for charger_status, active, expected in (
             ("disconnected", "on", True),
@@ -1855,6 +2048,52 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             stop_card["conditions"],
         )
 
+    def test_session_inputs_are_read_only_when_armed(self) -> None:
+        dashboard = yaml.safe_load((ROOT / "ui.yaml").read_text(encoding="utf-8"))
+        session_card = next(
+            card
+            for card in dashboard["cards"][1]["card"]["cards"]
+            if card.get("title") == "Smart Charging Session"
+        )
+        vehicle = "input_select.easee_session_vehicle"
+        active = "input_boolean.easee_smart_session_active"
+        fields = (
+            vehicle,
+            "input_number.easee_session_start_soc_percent",
+            "input_number.easee_session_target_soc_percent",
+            "input_datetime.easee_session_departure",
+        )
+
+        def visible_rows(entity: str, session: str, selected_vehicle: str) -> list[dict[str, Any]]:
+            states = {active: session, vehicle: selected_vehicle}
+            return [
+                entry["row"]
+                for entry in session_card["entities"]
+                if entry.get("type") == "conditional"
+                and entry["row"].get("entity") == entity
+                and all(
+                    states[condition["entity"]] == condition["state"]
+                    if "state" in condition
+                    else states[condition["entity"]] != condition["state_not"]
+                    for condition in entry["conditions"]
+                )
+            ]
+
+        for field in fields:
+            for session in ("off", "on", "unavailable"):
+                with self.subTest(field=field, session=session):
+                    rows = visible_rows(field, session, "VW ID.3")
+                    self.assertEqual(len(rows), 1)
+                    if session == "off":
+                        self.assertNotEqual(rows[0].get("type"), "simple-entity")
+                    else:
+                        self.assertEqual(rows[0]["type"], "simple-entity")
+                        for action in ("tap_action", "hold_action", "double_tap_action"):
+                            self.assertEqual(rows[0][action], {"action": "none"})
+            if field != vehicle:
+                self.assertEqual(visible_rows(field, "off", "Select vehicle"), [])
+                self.assertEqual(visible_rows(field, "on", "Select vehicle"), [])
+
     def test_departure_slider_updates_display_without_compounding_or_feedback(self) -> None:
         logic = yaml.safe_load(
             (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(encoding="utf-8")
@@ -2002,23 +2241,17 @@ class EaseeChargingPlannerTests(unittest.TestCase):
             def __call__(self, entity: str) -> Any:
                 return self.get(entity, "unknown")
 
-            def __getattr__(self, domain: str) -> Any:
-                return type("Domain", (), {
-                    entity.split(".", 1)[1]: type("State", (), {"last_changed": changed})
-                    for entity, changed in self["_last_changed"].items()
-                    if entity.startswith(domain + ".")
-                })
-
         def render(plan: dict[str, Any], **overrides: Any) -> dict[str, Any]:
             states = States({
                 session_entity: "on",
                 "input_boolean.easee_smart_session_target_reached": "off",
                 "input_datetime.easee_session_departure": "2026-11-19T18:00:00+00:00",
                 "input_text.easee_session_energy_baseline_kwh": "5.0",
-                "sensor.easee_control_charger_session_energy": "7.5",
+                "sensor.easee_charger_integrated_energy": "7.5",
+                "input_boolean.easee_session_energy_tracking_valid": "on",
                 "sensor.easee_site_maximum_charger_current": "16",
                 "sensor.easee_selected_vehicle_maximum_ac_power": "11",
-                "_last_changed": {session_entity: "2026-11-19T11:50:00.500000+00:00"},
+                "input_datetime.easee_session_started_at": "2026-11-19T11:50:00+00:00",
             })
             states.update(overrides)
             output = template.render(
@@ -2036,7 +2269,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         ready = {
             "plan_status": "ready",
             "evaluated_at_utc": "2026-11-19T11:55:00Z",
-            "inputs": {"measured_ac_energy_delivered_kwh": 2.0, "charging_phase_count": 3},
+            "inputs": {"measured_ac_energy_delivered_kwh": 2.0, "charging_phase_count": 3, "phase_voltage_v": 230},
             "energy_envelope": [
                 {"start_utc": "2026-11-19T11:55:00Z", "end_utc": "2026-11-19T12:15:00Z",
                  "allowed_energy_kwh": 1.0, "target_current_a": 10},
@@ -2046,15 +2279,17 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         }
         # The slot floor holds until the slot's allocated energy has been delivered since evaluation.
         self.assertEqual((render(ready)["state"], render(ready)["floor_a"]), ("planned", 10))
-        delivered = render(ready, **{"sensor.easee_control_charger_session_energy": "8.0"})
+        delivered = render(ready, **{"sensor.easee_charger_integrated_energy": "8.0"})
         self.assertEqual((delivered["state"], delivered["floor_a"]), ("planned", 0))
-        reset = render(ready, **{"sensor.easee_control_charger_session_energy": "4.0"})
+        reset = render(ready, **{"sensor.easee_charger_integrated_energy": "4.0"})
         self.assertEqual(reset["state"], "fallback")
 
         latched = render(ready, **{"input_boolean.easee_smart_session_target_reached": "on"})
         self.assertEqual((latched["state"], latched["floor_a"]), ("target_reached", 0))
         target_met = {**ready, "plan_status": "target_met", "energy_envelope": []}
         self.assertEqual(render(target_met)["state"], "target_reached")
+        invalid_energy = render(target_met, **{"input_boolean.easee_session_energy_tracking_valid": "off"})
+        self.assertEqual(invalid_energy["state"], "fallback")
         # A target_met plan from before this session started must not pause the new session.
         earlier = {**target_met, "evaluated_at_utc": "2026-11-19T11:49:00Z"}
         self.assertEqual(render(earlier)["state"], "fallback")
@@ -2063,9 +2298,14 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         self.assertEqual(render(same_second)["state"], "target_reached")
 
         infeasible = {**ready, "plan_status": "infeasible"}
-        self.assertEqual(render(infeasible)["floor_a"], 15)
+        self.assertEqual(render(infeasible)["floor_a"], 16)
         single_phase = {**infeasible, "inputs": {**ready["inputs"], "charging_phase_count": 1}}
         self.assertEqual(render(single_phase)["floor_a"], 16)
+        peugeot = render(single_phase, **{
+            "sensor.easee_site_maximum_charger_current": "32",
+            "sensor.easee_selected_vehicle_maximum_ac_power": "7",
+        })
+        self.assertEqual(peugeot["floor_a"], 31)
 
         stale = render({**ready, "evaluated_at_utc": "2026-11-19T11:30:00Z"})
         self.assertEqual((stale["state"], stale["floor_a"]), ("fallback", None))

@@ -197,7 +197,8 @@ template:
           - input_boolean.easee_smart_session_target_reached
           - input_datetime.easee_session_departure
           - sensor.easee_smart_charging_plan
-          - sensor.easee_control_charger_session_energy
+          - sensor.easee_charger_integrated_energy
+          - input_boolean.easee_session_energy_tracking_valid
     variables:
       # Decides planned floor, target reached, infeasible maximum, or schedule fallback from the latest plan and measured energy.
       smart_control: >-
@@ -211,7 +212,8 @@ template:
         {% set evaluated_ts = as_timestamp(state_attr(entity, 'evaluated_at_utc'), 0) %}
         {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) %}
         {# Plans evaluated before this session started belong to an earlier session; evaluated_at_utc has whole-second precision. #}
-        {% set session_started_ts = as_timestamp(states.input_boolean.easee_smart_session_active.last_changed, 0) %}
+        {# The stored start time survives restarts, unlike the session flag's last_changed. #}
+        {% set session_started_ts = as_timestamp(states('input_datetime.easee_session_started_at'), 0) %}
         {% set plan_current = evaluated_ts > 0 and evaluated_ts + 1 >= session_started_ts and now_ts - evaluated_ts <= 1200 %}
         {% set result = namespace(state='fallback', floor_a=none, reason=none,
                                   slot_end_utc=none, slot_allocated_kwh=none, slot_delivered_kwh=none) %}
@@ -219,11 +221,14 @@ template:
           {% set result.state = 'inactive' %}
         {# A reached target stays latched until the car is unplugged or the session is stopped. #}
         {% elif is_state('input_boolean.easee_smart_session_target_reached', 'on') or
-                 (status == 'target_met' and plan_current) %}
+                 (status == 'target_met' and plan_current and
+                  is_state('input_boolean.easee_session_energy_tracking_valid', 'on')) %}
           {% set result.state = 'target_reached' %}
           {% set result.floor_a = 0 %}
         {% elif departure_ts <= now_ts %}
           {% set result.reason = 'departure passed' %}
+        {% elif not is_state('input_boolean.easee_session_energy_tracking_valid', 'on') %}
+          {% set result.reason = 'charger energy estimate unavailable' %}
         {% elif not plan_current %}
           {% set result.reason = 'waiting for a plan evaluated in the last 20 minutes' %}
         {% elif status == 'infeasible' %}
@@ -231,13 +236,14 @@ template:
           {% set site_max_a = states('sensor.easee_site_maximum_charger_current') | float(0) %}
           {% set vehicle_kw = states('sensor.easee_selected_vehicle_maximum_ac_power') | float(0) %}
           {% set phases = inputs.get('charging_phase_count') | int(0) %}
-          {% set vehicle_a = (vehicle_kw * 1000 / (phases * 230)) | round(0, 'floor') | int
-             if phases > 0 and vehicle_kw > 0 else site_max_a %}
-          {% if site_max_a > 0 %}
+          {% set voltage = inputs.get('phase_voltage_v') | float(0) %}
+          {% set vehicle_a = (vehicle_kw * 1000 / (phases * voltage)) | round(9) | round(0, 'ceil') | int
+             if phases > 0 and voltage > 0 and vehicle_kw > 0 else 0 %}
+          {% if site_max_a > 0 and vehicle_a > 0 %}
             {% set result.state = 'infeasible' %}
-            {% set result.floor_a = [site_max_a, vehicle_a] | min | int %}
+            {% set result.floor_a = [site_max_a | round(0, 'floor') | int, vehicle_a] | min %}
           {% else %}
-            {% set result.reason = 'site maximum current unavailable' %}
+            {% set result.reason = 'vehicle or site current limit unavailable' %}
           {% endif %}
         {% elif status == 'ready' %}
           {% set slot = namespace(index=-1, item={}) %}
@@ -249,7 +255,7 @@ template:
               {% set slot.item = item %}
             {% endif %}
           {% endfor %}
-          {% set current = states('sensor.easee_control_charger_session_energy') %}
+          {% set current = states('sensor.easee_charger_integrated_energy') %}
           {% set baseline = states('input_text.easee_session_energy_baseline_kwh') %}
           {% set delivered_at_plan = inputs.get('measured_ac_energy_delivered_kwh') %}
           {% if slot.index < 0 %}
@@ -302,17 +308,17 @@ script:
     alias: Easee Update Session Cost Estimate
     description: >-
       Accumulates a read-only estimated EV cost from charger energy, net P1
-      import/export, and fresh tariff intervals. It invalidates the estimate
-      rather than filling meter gaps or counter resets.
+      import/export, and fresh tariff intervals. Briefly missing data is skipped and
+      covered by the next sample; gaps over 45 minutes and counter decreases
+      invalidate the estimate rather than filling them.
     mode: single
     sequence:
       - variables:
           p1_import_entity: sensor.p1_meter_power_import_energy_import
           p1_export_entity: sensor.p1_meter_power_import_energy_export
-          charger_energy_entity: "{{ states('input_text.easee_site_charger_session_energy_entity') }}"
           sample_now_ts: "{{ as_timestamp(now()) | int }}"
           previous_sample_ts: "{{ as_timestamp(states('input_datetime.easee_session_cost_last_sample'), 0) | int }}"
-          current_charger_kwh: "{{ states('sensor.easee_control_charger_session_energy') | float(-1) }}"
+          current_charger_kwh: "{{ states('sensor.easee_charger_integrated_energy') | float(-1) }}"
           household_base_load_w: "{{ states('sensor.easee_site_household_base_load') | float(-1) }}"
           current_import_kwh: >-
             {% set value = states(p1_import_entity) %}
@@ -335,12 +341,11 @@ script:
               - condition: template
                 value_template: >-
                   {{ is_state('input_boolean.easee_session_cost_tracking_valid', 'on') and
+                    is_state('input_boolean.easee_session_energy_tracking_valid', 'on') and
                      current_charger_kwh | float(-1) >= 0 and
                      household_base_load_w | float(-1) >= 0 and
                      current_import_kwh | float(-1) >= 0 and
                      current_export_kwh | float(-1) >= 0 and
-                     charger_energy_entity not in ['', 'unknown', 'unavailable'] and
-                     has_value(charger_energy_entity) and
                      as_timestamp(states[p1_import_entity].last_reported,
                        as_timestamp(states[p1_import_entity].last_updated, 0)) > 0 and
                      as_timestamp(states[p1_export_entity].last_reported,
@@ -355,15 +360,8 @@ script:
                      sample_now_ts | int -
                        as_timestamp(states[p1_export_entity].last_reported,
                          as_timestamp(states[p1_export_entity].last_updated, 0)) <= 1800 and
-                     as_timestamp(states[charger_energy_entity].last_reported,
-                       as_timestamp(states[charger_energy_entity].last_updated, 0)) > 0 and
-                     as_timestamp(states[charger_energy_entity].last_reported,
-                       as_timestamp(states[charger_energy_entity].last_updated, 0)) <= sample_now_ts | int and
-                     sample_now_ts | int -
-                       as_timestamp(states[charger_energy_entity].last_reported,
-                         as_timestamp(states[charger_energy_entity].last_updated, 0)) <= 1800 and
                      sample_now_ts | int > previous_sample_ts | int and
-                     sample_now_ts | int - previous_sample_ts | int <= 1800 and
+                     sample_now_ts | int - previous_sample_ts | int <= 2700 and
                      current_charger_kwh | float >= states('input_number.easee_session_cost_last_charger_kwh') | float(0) and
                      current_import_kwh | float >= states('input_number.easee_session_cost_last_p1_import_kwh') | float(0) and
                      current_export_kwh | float >= states('input_number.easee_session_cost_last_p1_export_kwh') | float(0) }}
@@ -478,13 +476,26 @@ script:
                             data:
                               reason: tariff interval or meter delta is invalid
                 default:
-                  - action: script.easee_invalidate_session_cost_estimate
-                    data:
-                      reason: tariff data is unavailable or stale
+                  - stop: Tariff data is not ready; the next sample covers this interval
+          # Skips a sample while meter data is briefly missing (e.g. after a restart); the next sample covers the gap.
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {% set last_charger = states('input_number.easee_session_cost_last_charger_kwh') | float(0) %}
+                  {% set last_import = states('input_number.easee_session_cost_last_p1_import_kwh') | float(0) %}
+                  {% set last_export = states('input_number.easee_session_cost_last_p1_export_kwh') | float(0) %}
+                  {{ is_state('input_boolean.easee_session_energy_tracking_valid', 'on') and
+                     sample_now_ts | int > previous_sample_ts | int and
+                     sample_now_ts | int - previous_sample_ts | int <= 2700 and
+                     (current_charger_kwh | float < 0 or current_charger_kwh | float >= last_charger) and
+                     (current_import_kwh | float < 0 or current_import_kwh | float >= last_import) and
+                     (current_export_kwh | float < 0 or current_export_kwh | float >= last_export) }}
+            sequence:
+              - stop: Meter data is not ready; the next sample covers this interval
         default:
           - action: script.easee_invalidate_session_cost_estimate
             data:
-              reason: meter gap, unavailable reading, or counter reset
+              reason: no usable meter or tariff sample for over 45 minutes, or a meter counter decreased
 
   # Marks a session cost estimate unusable and reports the specific failure without inventing a value.
   easee_invalidate_session_cost_estimate:
@@ -522,7 +533,7 @@ script:
     sequence:
       - variables:
           vehicle: "{{ states('input_select.easee_session_vehicle') }}"
-          charger_energy_entity: "{{ states('input_text.easee_site_charger_session_energy_entity') }}"
+          charger_power_entity: "{{ states('input_text.easee_site_charger_power_entity') }}"
           start_soc: "{{ states('input_number.easee_session_start_soc_percent') | float(-1) }}"
           target_soc: "{{ states('input_number.easee_session_proposed_target_soc_percent') | float(-1) }}"
           departure_ts: >-
@@ -541,6 +552,12 @@ script:
                     is_number(states('sensor.easee_site_pv_inverter_limit')) and
                     (states('sensor.easee_site_pv_inverter_limit') | float) > 0 and
                     is_number(states('sensor.easee_selected_vehicle_maximum_ac_power')) and
+                    is_number(states('sensor.easee_charger_integrated_energy')) and
+                    is_number(states('sensor.easee_control_charger_power')) and
+                    charger_power_entity not in ['', 'unknown', 'unavailable'] and
+                    states[charger_power_entity] is not none and
+                    0 <= as_timestamp(now()) - as_timestamp(states[charger_power_entity].last_reported,
+                      as_timestamp(states[charger_power_entity].last_updated, 0)) <= 60 and
                     start_soc >= 0 and start_soc < 100 and
                     target_soc > start_soc and target_soc <= 100 and
                     departure_ts > as_timestamp(now()) and
@@ -576,9 +593,12 @@ script:
                           entity_id: input_text.easee_session_energy_baseline_kwh
                         data:
                           value: >-
-                            {{ states('sensor.easee_control_charger_session_energy')
-                               if is_number(states('sensor.easee_control_charger_session_energy'))
+                            {{ states('sensor.easee_charger_integrated_energy')
+                               if is_number(states('sensor.easee_charger_integrated_energy'))
                                else 'not captured' }}
+                      - action: input_boolean.turn_on
+                        target:
+                          entity_id: input_boolean.easee_session_energy_tracking_valid
                       - action: input_number.set_value
                         target:
                           entity_id:
@@ -592,10 +612,7 @@ script:
                                 value_template: >-
                                   {% set import_entity = 'sensor.p1_meter_power_import_energy_import' %}
                                   {% set export_entity = 'sensor.p1_meter_power_import_energy_export' %}
-                                  {{ charger_energy_entity not in ['', 'unknown', 'unavailable'] and
-                                     has_value(charger_energy_entity) and
-                                     is_number(states('sensor.easee_control_charger_session_energy')) and
-                                     is_number(states(import_entity)) and
+                                  {{ is_number(states(import_entity)) and
                                      is_number(states(export_entity)) and
                                      as_timestamp(states[import_entity].last_reported,
                                        as_timestamp(states[import_entity].last_updated, 0)) > 0 and
@@ -605,13 +622,6 @@ script:
                                        as_timestamp(states[import_entity].last_updated, 0)) <= as_timestamp(now()) and
                                      as_timestamp(states[export_entity].last_reported,
                                        as_timestamp(states[export_entity].last_updated, 0)) <= as_timestamp(now()) and
-                                     as_timestamp(states[charger_energy_entity].last_reported,
-                                       as_timestamp(states[charger_energy_entity].last_updated, 0)) > 0 and
-                                     as_timestamp(states[charger_energy_entity].last_reported,
-                                       as_timestamp(states[charger_energy_entity].last_updated, 0)) <= as_timestamp(now()) and
-                                     as_timestamp(now()) -
-                                       as_timestamp(states[charger_energy_entity].last_reported,
-                                         as_timestamp(states[charger_energy_entity].last_updated, 0)) <= 1800 and
                                      as_timestamp(now()) -
                                        as_timestamp(states[import_entity].last_reported,
                                          as_timestamp(states[import_entity].last_updated, 0)) <= 1800 and
@@ -633,7 +643,7 @@ script:
                                 target:
                                   entity_id: input_number.easee_session_cost_last_charger_kwh
                                 data:
-                                  value: "{{ states('sensor.easee_control_charger_session_energy') }}"
+                                  value: "{{ states('sensor.easee_charger_integrated_energy') }}"
                               - action: input_number.set_value
                                 target:
                                   entity_id: input_number.easee_session_cost_last_p1_import_kwh
@@ -664,6 +674,11 @@ script:
                               entity_id: input_text.easee_session_cost_status
                             data:
                               value: "unavailable: P1 cumulative energy sensors must report Wh or kWh"
+                      - action: input_datetime.set_datetime
+                        target:
+                          entity_id: input_datetime.easee_session_started_at
+                        data:
+                          datetime: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
                       - action: input_boolean.turn_on
                         target:
                           entity_id: input_boolean.easee_smart_session_active
@@ -751,7 +766,8 @@ script:
               title: Easee smart session was not started
               message: >-
                 Select a supported vehicle, enter a valid start SoC and future
-                departure, connect the vehicle, and choose a feasible proposal.
+                departure, connect the vehicle, choose a feasible proposal, and
+                check that charger power and energy readings are available and current.
                 No session was armed.
 
   # Reports the sampled session estimate to phones at home when a session ends.
@@ -820,6 +836,9 @@ script:
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.easee_smart_session_active
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.easee_session_energy_tracking_valid
       - choose:
           - conditions:
               - condition: state
@@ -857,13 +876,52 @@ script:
       - action: script.easee_mode_default
 
 automation:
-  # Removes an obsolete arm/infeasibility prompt after Home Assistant restarts.
+  # Latches tracking off only when the session integral drops below its Start baseline, i.e. the integral itself was reset.
+  # Easee session-counter resets, quiet power reports, and transient unavailable readings do not invalidate the estimate.
+  - id: easee_validate_session_energy_tracking
+    alias: "Easee: validate session energy tracking"
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: state
+        entity_id: sensor.easee_charger_integrated_energy
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.easee_session_energy_tracking_valid
+        state: "on"
+      - condition: template
+        value_template: >-
+          {% set integral = states('sensor.easee_charger_integrated_energy') %}
+          {% set baseline = states('input_text.easee_session_energy_baseline_kwh') %}
+          {{ is_number(integral) and
+             (not is_number(baseline) or integral | float < baseline | float) }}
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.easee_session_energy_tracking_valid
+      - if:
+          - condition: state
+            entity_id: input_boolean.easee_session_cost_tracking_valid
+            state: "on"
+        then:
+          - action: script.easee_invalidate_session_cost_estimate
+            data:
+              reason: charger energy integral was reset during the session
+
+  # Removes obsolete arm/infeasibility prompts after a restart when no session survived; an active session keeps its notices.
   - id: easee_clear_smart_session_notifications
     alias: "Easee: clear stale smart-session notifications"
     mode: single
     triggers:
       - trigger: homeassistant
         event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "off"
     variables:
       home_notify_services: >-
         {% set ns = namespace(services=[]) %}
@@ -1122,15 +1180,20 @@ automation:
         state: "on"
       - condition: template
         value_template: >-
-          {{ trigger.entity_id != 'input_datetime.easee_session_departure' or
-             trigger.from_state is none or trigger.to_state is none or
-             trigger.from_state.state[:16] != trigger.to_state.state[:16] }}
+          {# Startup and reload transitions through unknown/unavailable are not edits. #}
+          {{ trigger.from_state is not none and trigger.to_state is not none and
+             trigger.from_state.state not in ['unknown', 'unavailable'] and
+             trigger.to_state.state not in ['unknown', 'unavailable'] and
+             (trigger.entity_id != 'input_datetime.easee_session_departure' or
+              trigger.from_state.state[:16] != trigger.to_state.state[:16]) }}
     actions:
       - action: input_boolean.turn_off
         target:
           entity_id: input_boolean.easee_smart_session_active
 
-  # Reports an active session on confirmed unplug and clears session state after any stable inactive status.
+  # Reports an active session on confirmed unplug and clears session state after a stable, reported inactive status.
+  # Unknown/unavailable status (Easee loading after a restart or a cloud outage) keeps the session; an unplug during
+  # downtime is caught by the start trigger or when the status reports again.
   - id: easee_clear_smart_session_on_disconnect
     alias: "Easee: clear smart session after disconnect"
     description: >-
@@ -1141,11 +1204,13 @@ automation:
       - trigger: state
         entity_id: sensor.easee_control_charger_status
         for: "00:00:10"
+      - trigger: homeassistant
+        event: start
     conditions:
       - condition: template
         value_template: >
           {{ states('sensor.easee_control_charger_status') not in
-             ['ready_to_charge', 'awaiting_start', 'charging', 'completed'] }}
+             ['ready_to_charge', 'awaiting_start', 'charging', 'completed', 'unknown', 'unavailable'] }}
     actions:
       - if:
           - condition: state
@@ -1180,7 +1245,7 @@ automation:
         data:
           notification_id: easee_smart_plan_fallback
 
-  # Ends a session that is still pursuing its target when the departure time arrives.
+  # Ends a session that is still pursuing its target when the departure time arrives, including a departure missed during a restart.
   - id: easee_stop_smart_session_at_departure
     alias: "Easee: stop smart session at departure"
     description: >-
@@ -1190,6 +1255,8 @@ automation:
     triggers:
       - trigger: time
         at: input_datetime.easee_session_departure
+      - trigger: homeassistant
+        event: start
     conditions:
       - condition: state
         entity_id: input_boolean.easee_smart_session_active
@@ -1197,6 +1264,9 @@ automation:
       - condition: state
         entity_id: input_boolean.easee_smart_session_target_reached
         state: "off"
+      - condition: template
+        value_template: >-
+          {{ as_timestamp(states('input_datetime.easee_session_departure'), 0) <= as_timestamp(now()) }}
       - condition: template
         value_template: "{{ not is_state('sensor.easee_smart_charging_control', 'target_reached') }}"
     actions:

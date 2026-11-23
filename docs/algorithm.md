@@ -40,7 +40,7 @@ When the applicable floor is below 6 A:
 
 The controller writes the resulting limit through `easee.set_circuit_dynamic_limit` only when it differs from the last value sent (`input_number.easee_circuit_limit_sent`), on startup, settings, or charger-status triggers, and on the first cycle of every 5th minute (`refresh_interval_min`). The refresh restores the limit if a charger restart has reset Easee's dynamic circuit current. The calculated limit is always saved as the next setpoint. If a required value fails validation, the controller emits a persistent notification and performs no new limit write.
 
-After the charger remains outside the active states for 10 seconds, the disconnect-reset automation returns the mode to Default and sets the local setpoint to 0 A. When the charger device ID is available, it also sends a 0 A limit to Easee and records that limit as sent.
+After the charger reports an inactive status for 10 seconds, the disconnect-reset automation returns the mode to Default and sets the local setpoint to 0 A. An unknown or unavailable status does not count, so the mode restored after a Home Assistant restart is kept while the Easee integration loads. When the charger device ID is available, it also sends a 0 A limit to Easee and records that limit as sent.
 
 Selecting Default through its mode script sets the local setpoint helper to 6 A before the next controller cycle.
 
@@ -97,7 +97,7 @@ The planner trims calculation whitespace before returning its mapping so multi-d
 | `usable_capacity_kwh` | kWh | Usable EV battery capacity; must be positive. |
 | `start_soc_percent` | % | Manually recorded session starting SoC; must be 0–100%. |
 | `target_soc_percent` | % | Requested departure SoC; must be 0–100%. If already met, the planner returns `target_met`. |
-| `measured_ac_energy_delivered_kwh` | kWh AC | Charger-delivered energy since Smart was armed. The session-start counter baseline excludes pre-arm energy; planned energy is never counted as delivered. Must be non-negative. |
+| `measured_ac_energy_delivered_kwh` | kWh AC | Estimated charger-delivered energy since Smart was armed, from integrated charger power. Planned energy is never counted as delivered. Must be non-negative. |
 | `maximum_ac_power_kw` | kW AC | Configured AC power ceiling for the selected vehicle, site supply, and Easee charger mode; must be positive. |
 | `charging_phase_count` | Phases | Number of active charging phases from the selected vehicle/supply/mode profile; must be 1, 2, or 3. Automatic mode uses the highest supported phase count for that combination. |
 | `phase_voltage_v` | V | Nominal per-phase voltage used for AC power/current conversion; currently 230 V, matching the live controller. |
@@ -135,7 +135,7 @@ The initial installer-tunable assumptions are 90% EV AC-to-battery efficiency an
 
 For each overlapping tariff/solar interval, the planner estimates gross PV power as `min(pv_capacity_kwp × irradiance_w_m2 / 1000, pv_inverter_limit_kw)` and EV-available surplus as `max(gross_pv_kw - household_base_load_kw, 0)`, capped by the effective vehicle/site AC ceiling. When the injection price does not exceed the import price, it assigns the forecast surplus energy within the slot to the injection price and the remaining slot capacity to the import price. Cheaper energy is allocated first.
 
-When several energy portions have the same price, the planner spreads the remaining energy over their available durations to reduce charging current. It keeps cheaper allocations intact, then uses adjacent whole-amp levels where possible and assigns additional energy to lower-surplus slots first to reduce unnecessary short sunny charging windows. If the average is below the EV minimum, the plan uses that minimum for shorter windows. Partial first and last intervals use their actual available duration.
+When several energy portions have the same price, the planner spreads the remaining energy over their available durations to reduce charging current. It keeps cheaper allocations intact, then uses adjacent whole-amp levels where possible and assigns additional energy to lower-surplus slots first to reduce unnecessary short sunny charging windows. When surplus is equal, later slots receive whole-amp upgrades first. This tie-break does not model ramping or guarantee fewer transitions. If the average is below the EV minimum, the plan uses that minimum for shorter windows. Partial first and last intervals use their actual available duration.
 
 If an injection price exceeds the import price, solar must still be consumed before grid energy in the same interval. The planner treats that interval as one portion at its full-power weighted price instead of incorrectly allocating its grid portion first; this is an approximation, not a guarantee of the cheapest possible schedule for inverted prices. For reference, the full-power score is:
 
@@ -180,7 +180,7 @@ The `script.easee_plan_charging_energy` response contains all of the following f
 | `required_ac_energy_kwh` | kWh AC | AC energy still required to supply the remaining battery-side goal at the configured efficiency. |
 | `max_plannable_ac_energy_kwh` | kWh AC | Sum of the maximum AC energy available across the tariff intervals before departure, including partial intervals and the site-current cap. |
 | `unmet_battery_energy_kwh` | kWh battery | Battery-side target energy that cannot fit in the available horizon; zero when the target is met or feasible. |
-| `energy_envelope` | Array | Chronologically ordered interval allocations for `ready`; empty when there is no allocation (`target_met`, `infeasible`, or `unavailable`). |
+| `energy_envelope` | Array | Chronologically ordered interval allocations for `ready` and maximum-delivery best effort for `infeasible`; empty for `target_met` or `unavailable`. |
 | `errors` | Array of strings | Empty when the inputs are valid; contains explicit validation/source errors when the planner is `unavailable`. |
 
 Each `energy_envelope` entry contains:
@@ -214,27 +214,27 @@ The Step 4A sensor state is the first/current slot's `target_current_a` in A (0 
 
 ## Planner observation
 
-`script.easee_evaluate_smart_session_plan` assembles an active session from the manual session helpers and selected vehicle profile, reads the installed site limits, invokes the normalized tariff adapter, and passes the normalized solar-forecast sensor attributes into the planner. At Smart-session Start, the mapped charger session-energy counter is saved in `input_text.easee_session_energy_baseline_kwh`; the planner receives the current counter minus that baseline. An unavailable or decreasing counter is invalid, so pre-arm energy is never silently counted against the manual starting SoC.
+`script.easee_evaluate_smart_session_plan` assembles an active session from the manual session helpers and selected vehicle profile, reads the installed site limits, invokes the normalized tariff adapter, and passes the normalized solar-forecast sensor attributes into the planner. Home Assistant's integral sensor `sensor.easee_charger_integrated_energy` integrates charger power using the left rule and updates at least every 10 seconds while its source is valid. Start captures its value in `input_text.easee_session_energy_baseline_kwh`; subsequent differences estimate energy since arming. This estimate has sampling and integration error and can include up to one update interval around the baseline. The Easee session counter is not used: it resets with Easee's own sessions and its measurement timestamp is not known, so applying it would double-count or misattribute energy. Easee counter resets, an unchanged power reading that is not re-reported, and a transient unavailable reading do not end tracking; while power is unavailable the integral pauses, so energy in that gap is not counted. Only an integral below the captured baseline (the integral sensor itself was reset) latches tracking unavailable until a new session. The controller then falls back to the weekly schedule and the accumulated cost becomes unavailable.
 
 The session departure helper is normalized to the selected local minute, with seconds `00`, after edits and restoration. Start validation, planner observation, and the tariff adapter's default departure also use that minute; an explicitly supplied tariff-adapter end time retains its seconds. Stop resets the helper to the current local minute.
 
-The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes. Its state is the first/current interval's planned whole-amp target (0 when the target is met); its attributes preserve the planner status, source timestamps and metadata, input snapshot, errors, and complete energy/current/window envelope. The sensor is for Home Assistant history and Developer Tools, is not added to Lovelace, and does not issue or trigger an Easee write; the live controller consumes it only through the Smart-session control decision below.
+The trigger-based `sensor.easee_smart_charging_plan` evaluates on Home Assistant startup, session start/stop, normalized forecast updates, and every 15 minutes. Its state is the first/current interval's planned whole-amp target (0 when the target is met); its attributes preserve the session start time, planner status, source timestamps and metadata, input snapshot, errors, and complete energy/current/window envelope. Infeasible plans retain a best-effort envelope and cost estimate without becoming eligible for Arm. The sensor is for Home Assistant history and Developer Tools and does not issue or trigger an Easee write; the live controller consumes it only through the Smart-session control decision below.
 
 Step 4A recalculates from the latest forecast and measured charger-delivered energy, but does not compare actual PV generation with forecast; the 15-minute replan with measured energy corrects for that deviation.
 
 ## Smart-session control
 
-`sensor.easee_smart_charging_control` reevaluates every minute and whenever the session, target latch, departure, plan, or charger session energy changes. It accepts only a plan evaluated after the session started and within the last 20 minutes, and produces one decision in its state with `floor_a`, `reason`, and current-slot energy attributes:
+`sensor.easee_smart_charging_control` reevaluates every minute and whenever the session, target latch, departure, plan, integrated energy, or energy validity changes. It accepts only a plan evaluated after the session started (as recorded in `input_datetime.easee_session_started_at`, which survives restarts) and within the last 20 minutes, and produces one decision in its state with `floor_a`, `reason`, and current-slot energy attributes:
 
 | State | Condition | Default-mode effect |
 |---|---|---|
 | `inactive` | No Smart session | Schedule floor, as before |
 | `target_reached` | Latched target, or a current `target_met` plan | 0 A, including solar surplus, until unplug or Stop |
 | `planned` | Current `ready` plan with a slot covering now | Slot `target_current_a` as the floor until the slot's allocation is measured, then 0 A |
-| `infeasible` | Current `infeasible` plan | Floor at the vehicle ceiling (`floor(kW × 1000 / (phases × 230 V))`), capped at the site maximum |
+| `infeasible` | Current `infeasible` plan | Floor at `ceil(kW × 1000 / (phases × voltage))`, capped at the site maximum, matching the planner's full-slot current |
 | `fallback` | Missing, stale, earlier-session, or unavailable plan; invalid/reset energy counter; no covering slot; departure passed | Schedule floor; the target is not guaranteed |
 
-For the first envelope slot, which starts at the plan's evaluation time, delivered energy is `session counter − baseline − measured_ac_energy_delivered_kwh` from the plan inputs. A later slot can apply only briefly before the next quarter-hour replan, so its allocation is used as-is. The controller keeps its feedback, ramp, solar cap, and EV-minimum hysteresis: measured surplus can raise the current above the floor, and a floor of 0 A leaves surplus-only charging. Boost and Solar only ignore the Smart decision.
+For the first envelope slot, which starts at the plan's evaluation time, delivered energy is `integrated energy − baseline − measured_ac_energy_delivered_kwh` from the plan inputs. A later slot can apply only briefly before the next quarter-hour replan, so its allocation is used as-is. The controller keeps its feedback, ramp, solar cap, and EV-minimum hysteresis: measured surplus can raise the current above the floor, and a floor of 0 A leaves surplus-only charging. Boost and Solar only ignore the Smart decision. A rounded-up current limit may permit power slightly above the configured kW profile; actual power is limited by the vehicle and installation, not by this rounded conversion.
 
 Notifications and lifecycle automations:
 
@@ -253,7 +253,7 @@ The proposal sensor reevaluates when either control or relevant inputs change: t
 
 The proposal's forward estimate sums the planner's per-slot grid expenditure and forgone export value. Its solar split uses forecast PV surplus above the household base load, capped by the planned allocation, and does not account for variable household consumption or home-battery behavior. The grid estimate is therefore not guaranteed, and the sum excludes the Belgian capacity tariff.
 
-`sensor.easee_session_estimated_cost` accumulates a separate, approximate session estimate from the charger session-energy counter and the P1 cumulative import/export counters. The implementation accepts P1 units of Wh or kWh, samples every 15 minutes, checks that meter updates are no older than 30 minutes, and applies fresh normalized tariff prices to each sampled interval. For each sample it estimates grid-supplied EV energy as:
+`sensor.easee_session_estimated_cost` accumulates a separate, approximate session estimate from integrated charger power and the P1 cumulative import/export counters. The implementation accepts P1 units of Wh or kWh, samples every 15 minutes, checks that P1 meter updates are no older than 30 minutes, and applies fresh normalized tariff prices to each sampled interval. For each sample it estimates grid-supplied EV energy as:
 
 ```text
 household_base_kwh = household_base_load_w / 1000 × sample_interval_hours
@@ -264,7 +264,7 @@ estimated_cost = estimated_grid_kwh × sampled_import_price
                + estimated_solar_kwh × sampled_export_price
 ```
 
-This net-home-flow attribution is only a rough estimate: the base-load deduction removes the constant household share, but variable household demand and the home battery still affect P1, and charger-energy precision and provider tariff updates may not align with sample boundaries. An unavailable or negative base load also invalidates the estimate. Counter decreases, stale/missing readings or prices, unsupported units, and gaps over 30 minutes invalidate the running estimate; no missing interval is treated as free. A new session is required to restart tracking. The status helper and persistent notification explain unavailable estimates. Stop reports the estimate when valid and states that target attainment is not measured. Neither estimate is an exact EV bill.
+This net-home-flow attribution is only a rough estimate: the base-load deduction removes the constant household share, but variable household demand and the home battery still affect P1, and charger-energy precision and provider tariff updates may not align with sample boundaries. An unavailable or negative base load also invalidates the estimate. Counter decreases, unsupported units, and no usable meter and tariff sample for over 45 minutes invalidate the running estimate; a briefly missing or stale reading or price only skips that sample, and the next valid sample covers the whole interval. No missing interval is treated as free. A new session is required to restart tracking. The status helper and persistent notification explain unavailable estimates. Stop reports the estimate when valid and states that target attainment is not measured. Neither estimate is an exact EV bill.
 
 ## Session validation boundary
 

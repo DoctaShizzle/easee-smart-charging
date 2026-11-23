@@ -116,23 +116,21 @@ input_text:
     initial: switch.shellypro2_ec62609eaa2c_output_1
 
 input_select:
-  # Tracks the Easee charging mode used for the vehicle ceiling lookup; it does not change the charger setting.
+  # Tracks the Easee charging mode used for the vehicle ceiling lookup; it does not change the charger setting and survives restarts.
   easee_site_charger_mode:
     name: Easee Site Charger Mode
     options:
       - "1-phase"
       - "Automatic"
       - "3-phase"
-    initial: "1-phase"
     icon: mdi:ev-station
-  # Lists supported vehicles beside their editable static profile facts.
+  # Lists supported vehicles beside their editable static profile facts; no `initial:` so the selection survives restarts.
   easee_session_vehicle:
     name: Easee Session Vehicle
     options:
       - Select vehicle
       - "VW ID.3"
       - "Peugeot e-Expert"
-    initial: Select vehicle
     icon: mdi:car-electric
 
 template:
