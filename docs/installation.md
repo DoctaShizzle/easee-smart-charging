@@ -56,7 +56,7 @@ PV capacity, inverter limit, household base load, and planner assumptions are YA
 | `site_pv_inverter_limit_kw` | 8 kW | `sensor.easee_site_pv_inverter_limit` |
 | `site_household_base_load_w` | 400 W | `sensor.easee_site_household_base_load` |
 | `planner_ev_ac_to_battery_efficiency_percent` | 90% initial estimate | `sensor.easee_planner_charging_efficiency` |
-| `planner_ev_target_energy_margin_kwh` | 1 kWh initial estimate | `sensor.easee_planner_energy_reserve` |
+| `planner_ev_target_energy_margin_kwh` | 0 kWh | `sensor.easee_planner_energy_reserve` |
 
 The efficiency estimates how much of the AC energy delivered to the car is stored in the EV traction battery after onboard-charger and vehicle charging losses; it is not home-battery DC/AC conversion efficiency. At 90%, each 1 kWh measured at the charger contributes an estimated 0.9 kWh to the car battery.
 
