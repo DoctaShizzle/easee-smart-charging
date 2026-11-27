@@ -31,6 +31,13 @@ def visible(card, states):
 
 
 class PointCardTests(unittest.TestCase):
+    def test_priority_selector_requires_multiple_enabled_points(self):
+        overview = yaml.safe_load((ROOT / "ui_overview.yaml").read_text(encoding="utf-8"))
+        for count, expected in [("unavailable",False), ("0",False), ("1",False), ("2",True), ("3",True)]:
+            states = {"sensor.easee_point_readings": count}
+            rows = [r for row in overview["entities"] if isinstance(row,dict) for r in visible(row,states)]
+            self.assertEqual(any(r.get("entity")=="select.easee_charger_priority" for r in rows),expected)
+
     def test_idle_alert_is_empty_and_active_metrics_follow_plan_and_mode(self):
         card = yaml.safe_load((ROOT / "ui_primary.yaml").read_text(encoding="utf-8"))
         alert = next(c for c in card["cards"] if c["type"]=="markdown")

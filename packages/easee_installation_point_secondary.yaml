@@ -75,7 +75,7 @@ template:
   - binary_sensor:
       - name: Easee Secondary Connected
         unique_id: easee_secondary_connected
-        device_class: plug
+        icon: mdi:ev-plug-type2
         availability: "{{ has_value('sensor.easee_secondary_status') }}"
         state: "{{ states('sensor.easee_secondary_status') in ['charging','completed','ready_to_charge','awaiting_start'] }}"
   - select:

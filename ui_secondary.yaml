@@ -15,7 +15,7 @@ cards:
       - type: conditional
         conditions: [{condition: state, entity: sensor.easee_secondary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
         row: {entity: sensor.easee_secondary_charger_session_energy, name: Session Energy}
-      - {entity: sensor.easee_secondary_commanded_limit, name: Last current command}
+      - {entity: sensor.easee_secondary_commanded_limit, name: Dynamic Current}
       - type: conditional
         conditions: [{condition: numeric_state, entity: sensor.easee_point_readings, above: 1}]
         row: {type: attribute, entity: sensor.easee_secondary_commanded_limit, attribute: reported_limit, name: Reported charger limit, suffix: " A"}
@@ -37,7 +37,7 @@ cards:
       {% if not is_state('input_select.easee_circuit_reconciliation','running') %}
       <ha-alert alert-type="warning">Waiting for the charging controller.</ha-alert>
       {% elif reasons.get(key) %}
-      <ha-alert alert-type="info">{{ 'Priority charger. ' if priority == key else '' }}{{ reasons[key] | e }}</ha-alert>
+      <ha-alert alert-type="info">{{ 'Priority charger. ' if priority == key and states('sensor.easee_point_readings')|int(0) > 1 else '' }}{{ reasons[key] | e }}</ha-alert>
       {% endif %}
       {% if feedback.startswith('Not armed') %}
       <ha-alert alert-type="warning">{{ feedback | e }}</ha-alert>
@@ -264,5 +264,5 @@ cards:
     hours_to_show: 6
     entities:
       - {entity: sensor.easee_secondary_power, name: Charger Power}
-      - {entity: sensor.easee_secondary_commanded_limit, name: Last current command}
+      - {entity: sensor.easee_secondary_commanded_limit, name: Dynamic Current}
       - {entity: input_select.easee_secondary_mode, name: Mode}

@@ -3,8 +3,9 @@ type: entities
 title: Shared charging circuit
 show_header_toggle: false
 entities:
-  - entity: select.easee_charger_priority
-    name: Charger priority
+  - type: conditional
+    conditions: [{condition: numeric_state, entity: sensor.easee_point_readings, above: 1}]
+    row: {entity: select.easee_charger_priority, name: Charger priority}
   - entity: input_number.easee_circuit_setpoint_a
     type: simple-entity
     name: Requested circuit limit
