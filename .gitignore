@@ -28,6 +28,7 @@ logs/
 *.log
 
 # Temporary files
+__pycache__/
 *.tmp
 *.temp
 *.swp
