@@ -136,6 +136,26 @@ class WriterFixture:
 
 
 class WriterSequenceTests(unittest.TestCase):
+    def test_idle_sources_and_confirmed_caps_do_not_expire_but_p1_still_does(self):
+        for count in (1, 2):
+            w = self.fixture(count)
+            for p in w.points:
+                w.set(p["status_entity"], "disconnected")
+            w.tick()
+            for p in w.points:
+                w.set(p["limit_entity"], 0)
+            w.tick()
+            w.t = 2400  # Five-minute refresh after a long quiet period.
+            w.set("sensor.grid", 0)
+            primary = w.points[0]["device_id"]
+            self.assertEqual(w.tick(), [(primary, 0)])
+            self.assertEqual(w("input_select.easee_circuit_reconciliation"), "running")
+            w.t += 10
+            self.assertEqual(w.tick(), [])
+            w.t += 61
+            w.tick()
+            self.assertEqual(w("input_select.easee_circuit_reconciliation"), "confirming")
+
     def fixture(self, count):
         return WriterFixture([dict(key=k, device_id="ab"[i]*32,max_a=32,
                                    **{field:"sensor."+k+"_"+field for field in

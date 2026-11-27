@@ -2,6 +2,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from jinja2 import Environment
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,11 +12,18 @@ def visible(card, states):
     if card.get("type") == "conditional":
         for condition in card["conditions"]:
             value = states.get(condition["entity"], "unknown")
+            if condition.get("condition") == "numeric_state":
+                try:
+                    if float(value) > condition["above"]:
+                        continue
+                except ValueError:
+                    pass
+                return
             wanted = condition.get("state", condition.get("state_not"))
             matches = value in wanted if isinstance(wanted, list) else value == wanted
             if matches != ("state" in condition):
                 return
-        yield from visible(card["card"], states)
+        yield from visible(card.get("card", card.get("row")), states)
     else:
         yield card
         for child in card.get("cards", []):
@@ -23,6 +31,57 @@ def visible(card, states):
 
 
 class PointCardTests(unittest.TestCase):
+    def test_idle_alert_is_empty_and_active_metrics_follow_plan_and_mode(self):
+        card = yaml.safe_load((ROOT / "ui_primary.yaml").read_text(encoding="utf-8"))
+        alert = next(c for c in card["cards"] if c["type"]=="markdown")
+        idle = {"sensor.easee_primary_status":"disconnected","input_text.easee_primary_feedback":"Disconnected."}
+        self.assertFalse(alert["show_empty"])
+        self.assertEqual(Environment().from_string(alert["content"]).render(
+            states=lambda e:idle.get(e,"unknown"),state_attr=lambda *_:None), "")
+        for mode,plan,total,peak in [("Default","ready",True,True),("Default","infeasible",True,False),
+                                     ("Default","unavailable",False,False),("Solar only","ready",False,False)]:
+            states = {"input_select.easee_primary_mode":mode,"sensor.easee_primary_status":"charging",
+                      "sensor.easee_primary_smart_status":plan,"input_boolean.easee_primary_active":"on"}
+            cards = list(visible(card,states))
+            names = {r.get("name") for c in cards if c["type"]=="entities"
+                     for row in c["entities"] for r in visible(row,states)}
+            self.assertEqual("Remaining total" in names,total)
+            self.assertEqual("Estimated peak EV grid power" in names,peak)
+            self.assertEqual("Estimated session cost" in names,mode=="Default")
+            self.assertTrue(any(c.get("name")=="Stop Smart Session" for c in cards))
+
+    def test_point_visibility_and_proposal_alerts(self):
+        for key in ("primary","secondary"):
+            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            stem = f"easee_{key}_"
+            for status,mode,vehicle,proposal,color in [
+                ("disconnected","Default","EV","ready",None), ("charging","Boost","EV","ready",None),
+                ("charging","Default","Select vehicle","ready",None), ("charging","Default","unavailable","ready",None),
+                ("charging","Default","EV","ready","success"), ("charging","Default","EV","target_met","success"),
+                ("charging","Default","EV","departure_passed","error"), ("charging","Default","EV","infeasible","error"),
+                ("charging","Default","EV","unavailable","warning")]:
+                states = {f"sensor.{stem}status":status, f"input_select.{stem}mode":mode,
+                          f"select.{stem}vehicle":vehicle, f"sensor.{stem}proposal":proposal,
+                          f"input_boolean.{stem}active":"off"}
+                cards = list(visible(card,states))
+                rows = [r for c in cards if c["type"]=="entities" for row in c["entities"]
+                        for r in visible(row,states)]
+                names = {r.get("name") for r in rows}
+                self.assertEqual("Power" in names,status=="charging")
+                self.assertEqual("Vehicle" in names,status=="charging" and mode=="Default")
+                self.assertEqual("Starting SoC" in names,color is not None)
+                self.assertEqual("Forecast total" in names,color=="success")
+                self.assertNotIn("Estimated session cost",names)
+                alerts = [c for c in cards if c["type"]=="markdown"]
+                for c in alerts:
+                    self.assertTrue(c["text_only"])
+                    self.assertIn("<ha-alert",c["content"])
+                if color:
+                    c = next(c for c in alerts if f"sensor.{stem}proposal" in c["content"])
+                    text = Environment().from_string(c["content"]).render(
+                        states=lambda e: states.get(e,"unknown"),state_attr=lambda *_:None)
+                    self.assertIn(f'alert-type="{color}"', text)
+
     def test_only_selected_mode_has_checkmark_and_each_button_targets_its_point(self):
         for key in ("primary", "secondary"):
             card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))

@@ -32,7 +32,6 @@ script:
             {% set eff = states('sensor.easee_planner_charging_efficiency') | float(-1) / 100 %}
             {% set margin = states('sensor.easee_planner_energy_reserve') | float(-1) %}
             {% set site_cap = states('sensor.easee_site_maximum_charger_current') | float(-1) %}
-            {% set age_limit = state_attr(registry, 'charger_max_age_s') | default(300, true) | float(-1) %}
             {% set coverage = as_timestamp(state_attr(forecast, 'forecast_end_utc'), 0) %}
             {% if not installation_ok %}
               {% set ns.errors = ['Shared installation, circuit limits or priority unavailable'] %}
@@ -82,9 +81,8 @@ script:
                 {% set connection = p.get('status_entity', '') %}
                 {% set connected = connection and states(connection) in
                      ['ready_to_charge','awaiting_start','charging','completed'] %}
-                {% set connected_ts = as_timestamp(states[connection].last_reported, 0) if connected else 0 %}
-                {% if not connected or not (0 <= evaluated_ts + 1 - connected_ts <= age_limit + 1) %}
-                  {% set error = 'Connection unconfirmed or stale' %}
+                {% if not connected %}
+                  {% set error = 'Connection unconfirmed' %}
                 {% elif is_state(connection, 'completed') %}
                   {% set status = 'completed' %}
                   {% set error = 'Charger reports completed; target SoC is not confirmed' %}

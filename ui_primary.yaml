@@ -6,62 +6,44 @@ cards:
     title: Primary Charging Station
     show_header_toggle: false
     entities:
+      - {entity: binary_sensor.easee_primary_connected, name: Charger connected}
       - {entity: sensor.easee_primary_status, name: Charger Status}
-      - {entity: sensor.easee_primary_power, name: Power}
-      - {entity: sensor.easee_primary_charger_session_energy, name: Session Energy}
+      - {type: simple-entity, entity: input_select.easee_primary_mode, name: Mode, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+      - type: conditional
+        conditions: [{condition: state, entity: sensor.easee_primary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
+        row: {entity: sensor.easee_primary_power, name: Power}
+      - type: conditional
+        conditions: [{condition: state, entity: sensor.easee_primary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
+        row: {entity: sensor.easee_primary_charger_session_energy, name: Session Energy}
       - {entity: sensor.easee_primary_commanded_limit, name: Last current command}
-      - {entity: sensor.easee_primary_delivered_kwh, name: Energy since Smart session start}
-      - {entity: sensor.easee_primary_estimated_cost, name: Estimated session cost}
+      - type: conditional
+        conditions: [{condition: numeric_state, entity: sensor.easee_point_readings, above: 1}]
+        row: {type: attribute, entity: sensor.easee_primary_commanded_limit, attribute: reported_limit, name: Reported charger limit, suffix: " A"}
   - type: markdown
+    text_only: true
+    show_empty: false
     content: >-
+      {% filter trim %}
       {% set key = 'primary' %}
       {% set stem = 'easee_' ~ key ~ '_' %}
       {% set priority = states('select.easee_charger_priority') %}
       {% set p = (state_attr('sensor.easee_circuit_installation','points') or []) | selectattr('key','eq',key) | first | default({}) %}
-      {% set plan = (state_attr('sensor.easee_shared_plan','points') or {}).get(key,{}) %}
       {% set status = states('sensor.' ~ stem ~ 'status') %}
-      {% set active = is_state('input_boolean.' ~ stem ~ 'active','on') %}
       {% set reasons = state_attr('sensor.easee_shared_distribution','reasons') or {} %}
-      {% set profiles = state_attr('sensor.easee_installation_defaults','vehicle_profiles') %}
-      {% set profiles = profiles | from_json({}) if profiles is string else profiles %}
-      {% set car = states('select.' ~ stem ~ 'vehicle') %}
-      {% set powers = (profiles or {}).get(car,{}).get('max_ac_power_kw_by_supply_and_charger_mode',{}) %}
-      {% set ceiling = powers.get(states('sensor.easee_site_electrical_system'),{}).get(states('input_select.' ~ stem ~ 'phase_mode')) %}
-      {% if priority == key %}★ Priority charger{% endif %}
-
-      {% if car not in ['Select vehicle','unknown','unavailable'] %}
-      {{ car }} AC ceiling: {{ (ceiling ~ ' kW') if is_number(ceiling) else 'not confirmed for this phase mode' }}.
-      {% endif %}
-
-      {% if p and (state_attr('sensor.easee_circuit_installation','points') or []) | count > 1 %}
-      Point cap: last command **{{ states('input_number.' ~ stem ~ 'cap_sent') }} A**;
-      Easee last reported **{{ states(p.limit_entity) ~ ' A' if has_value(p.limit_entity) else 'unavailable' }}**.
-      {% endif %}
-
-      {% if active %}
-      {{ states('select.' ~ stem ~ 'vehicle') }}: {{ states('input_number.' ~ stem ~ 'start_soc') }}%
-      → {{ states('input_number.' ~ stem ~ 'target_soc') }}% by {{ states('input_datetime.' ~ stem ~ 'departure') }}.
-      {% endif %}
-
-      {% if status in ['charging','completed','ready_to_charge','awaiting_start'] %}
-      {{ reasons.get(key,'Waiting for the first allocation.') if is_state('input_select.easee_circuit_reconciliation','running') else 'Waiting for the charging controller.' }}
-      {% endif %}
-
       {% set feedback = states('input_text.' ~ stem ~ 'feedback') %}
-      {% if feedback not in ['Disconnected.','unknown','unavailable'] %}{{ feedback }}{% endif %}
-
-      {% if active and plan.get('status') in ['ready','target_met','infeasible'] and is_number(plan.get('cost_eur')) %}
-      Estimated remaining plan: **{{ plan.cost_eur | round(2) }} EUR**.
-      {% if is_number(plan.get('grid_cost_eur')) and is_number(plan.get('solar_cost_eur')) %}
-      Grid cost: {{ plan.grid_cost_eur|round(2) }} EUR; forgone export value: {{ plan.solar_cost_eur|round(2) }} EUR.
+      {% if p and status in ['unknown','unavailable'] %}
+      <ha-alert alert-type="warning">Charger status unavailable. Arming is disabled.</ha-alert>
+      {% elif status in ['charging','completed','ready_to_charge','awaiting_start'] %}
+      {% if not is_state('input_select.easee_circuit_reconciliation','running') %}
+      <ha-alert alert-type="warning">Waiting for the charging controller.</ha-alert>
+      {% elif reasons.get(key) %}
+      <ha-alert alert-type="info">{{ 'Priority charger. ' if priority == key else '' }}{{ reasons[key] | e }}</ha-alert>
+      {% endif %}
+      {% if feedback.startswith('Not armed') %}
+      <ha-alert alert-type="warning">{{ feedback | e }}</ha-alert>
       {% endif %}
       {% endif %}
-      {% if active and plan.get('status')=='infeasible' and is_number(plan.get('unmet_kwh')) %}
-      Best effort: {{ plan.unmet_kwh|round(2) }} kWh AC short of the request.
-      {% endif %}
-      {% if active and plan.get('status') in ['ready','target_met'] and is_number(plan.get('peak_grid_kw')) %}
-      Estimated peak EV grid power: **{{ plan.peak_grid_kw | round(2) }} kW**.
-      {% endif %}
+      {% endfilter %}
   - type: horizontal-stack
     cards:
       - type: vertical-stack
@@ -117,6 +99,7 @@ cards:
       - condition: state
         entity: sensor.easee_primary_status
         state: [charging, completed, ready_to_charge, awaiting_start]
+      - {condition: state, entity: input_select.easee_primary_mode, state: Default}
       - condition: state
         entity: input_boolean.easee_primary_active
         state: "off"
@@ -127,35 +110,61 @@ cards:
           title: Smart Charging Session
           show_header_toggle: false
           entities:
+            - {type: simple-entity, entity: input_boolean.easee_primary_active, name: Smart session active, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
             - {entity: select.easee_primary_vehicle, name: Vehicle}
-            - {entity: input_select.easee_primary_phase_mode, name: Charger phase mode}
-            - {entity: input_number.easee_primary_start_soc, name: Starting SoC}
-            - {entity: input_number.easee_primary_target_soc, name: Proposed target SoC}
-            - {entity: input_datetime.easee_primary_departure, name: Departure}
-            - {entity: input_number.easee_primary_departure_delay, name: Delay departure by}
-        - type: markdown
-          content: >-
-            {% set e = 'sensor.easee_primary_proposal' %}
-            **Proposed plan: {{ 'Departure in the past' if is_state(e,'departure_passed') else states(e) }}.** {{ state_attr(e,'reason') or '' }}
-            {% if states(e) in ['ready','target_met'] %}
-              {% if is_number(state_attr(e,'cost_eur')) %} Estimated cost: {{ state_attr(e,'cost_eur')|round(2) }} EUR.{% endif %}
-              {% if is_number(state_attr(e,'grid_cost_eur')) and is_number(state_attr(e,'solar_cost_eur')) %}
-                Grid cost: {{ state_attr(e,'grid_cost_eur')|round(2) }} EUR; forgone export value: {{ state_attr(e,'solar_cost_eur')|round(2) }} EUR.
-              {% endif %}
-              {% if is_number(state_attr(e,'peak_grid_kw')) %} Estimated peak EV grid power: {{ state_attr(e,'peak_grid_kw')|round(2) }} kW.{% endif %}
-            {% endif %}
+        - type: conditional
+          conditions:
+            - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
+          card:
+            type: entities
+            show_header_toggle: false
+            entities:
+              - {entity: input_select.easee_primary_phase_mode, name: Charger phase mode}
+              - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: Vehicle AC ceiling, suffix: " kW"}
+              - {entity: input_number.easee_primary_start_soc, name: Starting SoC}
+              - {entity: input_number.easee_primary_target_soc, name: Proposed target SoC}
+              - {entity: input_datetime.easee_primary_departure, name: Departure}
+              - {entity: input_number.easee_primary_departure_delay, name: Delay departure by}
+        - type: conditional
+          conditions:
+            - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
+            - {condition: state, entity: sensor.easee_primary_proposal, state: [ready, target_met]}
+          card:
+            type: entities
+            title: Proposed plan
+            show_header_toggle: false
+            entities:
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: grid_cost_eur, name: Estimated grid cost, prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: solar_cost_eur, name: Estimated forgone export value, prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: cost_eur, name: Forecast total, prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: peak_grid_kw, name: Estimated peak EV grid power, suffix: " kW"}
+        - type: conditional
+          conditions:
+            - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
+          card:
+            type: markdown
+            text_only: true
+            content: >-
+              {% set e = 'sensor.easee_primary_proposal' %}
+              {% set s = states(e) %}
+              {% set color = {'ready':'success','target_met':'success','infeasible':'error','departure_passed':'error'}.get(s,'warning') %}
+              {% set label = {'ready':'Plan ready','target_met':'Target already met','infeasible':'Target not reachable','departure_passed':'Departure in the past','completed':'Charger reports completed'}.get(s,'Plan unavailable') %}
+              <ha-alert alert-type="{{ color }}">{{ label }}{% if color!='success' and state_attr(e,'reason') %}: {{ state_attr(e,'reason') | e }}{% endif %}</ha-alert>
         - type: horizontal-stack
           cards:
-            - type: button
-              name: Preview
-              icon: mdi:calendar-search
-              tap_action:
-                action: perform-action
-                perform_action: script.easee_point_session
-                data: {key: primary, operation: preview}
+            - type: conditional
+              conditions: [{condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}]
+              card:
+                type: button
+                name: Preview
+                icon: mdi:calendar-search
+                tap_action:
+                  action: perform-action
+                  perform_action: script.easee_point_session
+                  data: {key: primary, operation: preview}
             - type: conditional
               conditions:
-                - {condition: state, entity: select.easee_primary_vehicle, state_not: Select vehicle}
+                - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
                 - {condition: state, entity: sensor.easee_primary_proposal, state: [ready, target_met]}
               card:
                 type: button
@@ -167,6 +176,8 @@ cards:
                   data: {key: primary, operation: arm}
   - type: conditional
     conditions:
+      - {condition: state, entity: input_select.easee_primary_mode, state: Default}
+      - {condition: state, entity: sensor.easee_primary_status, state_not: disconnected}
       - condition: state
         entity: input_boolean.easee_primary_active
         state: "on"
@@ -180,6 +191,61 @@ cards:
       entities:
         - {entity: input_number.easee_primary_target_soc, name: Target SoC}
         - {entity: input_datetime.easee_primary_departure, name: Departure}
+  - type: conditional
+    conditions:
+      - {condition: state, entity: input_boolean.easee_primary_active, state: "on"}
+      - {condition: state, entity: input_select.easee_primary_mode, state: Default}
+      - {condition: state, entity: sensor.easee_primary_status, state_not: disconnected}
+    card:
+      type: vertical-stack
+      cards:
+        - type: entities
+          title: Active session
+          show_header_toggle: false
+          entities:
+            - {type: simple-entity, entity: input_boolean.easee_primary_active, name: Smart session active, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle, name: Vehicle}
+            - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: Vehicle AC ceiling, suffix: " kW"}
+            - {type: attribute, entity: sensor.easee_primary_status, attribute: start_soc, name: Starting SoC, suffix: "%"}
+            - type: conditional
+              conditions: [{condition: state, entity: input_boolean.easee_primary_target_reached, state: "on"}]
+              row: {type: simple-entity, entity: input_number.easee_primary_target_soc, name: Target SoC, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - type: conditional
+              conditions: [{condition: state, entity: input_boolean.easee_primary_target_reached, state: "on"}]
+              row: {type: simple-entity, entity: input_datetime.easee_primary_departure, name: Departure, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {entity: sensor.easee_primary_delivered_kwh, name: Energy since Smart session start}
+            - {entity: sensor.easee_primary_estimated_cost, name: Estimated session cost}
+            - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_tracking, name: Cost tracking}
+        - type: conditional
+          conditions: [{condition: state, entity: sensor.easee_primary_smart_status, state: [ready, target_met, infeasible]}]
+          card:
+            type: entities
+            title: Remaining plan
+            entities:
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: grid_cost_eur, name: Remaining grid cost, prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: solar_cost_eur, name: Remaining forgone export value, prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_eur, name: Remaining total, prefix: "€ "}
+              - type: conditional
+                conditions: [{condition: state, entity: sensor.easee_primary_smart_status, state: [ready, target_met]}]
+                row: {type: attribute, entity: sensor.easee_primary_smart_status, attribute: peak_grid_kw, name: Estimated peak EV grid power, suffix: " kW"}
+        - type: markdown
+          text_only: true
+          content: >-
+            {% set s = states('sensor.easee_primary_smart_status') %}
+            {% set plan = (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}) %}
+            {% if is_state('input_boolean.easee_primary_target_reached','on') or s=='target_met' %}
+            <ha-alert alert-type="success">Target reached. Default holds until Stop or unplug.</ha-alert>
+            {% elif s=='ready' %}
+            <ha-alert alert-type="success">Smart plan ready. Charging follows the planned windows.</ha-alert>
+            {% elif s=='infeasible' %}
+            <ha-alert alert-type="warning">Best effort: target not reachable by departure.{% if is_number(plan.get('unmet_kwh')) %} Shortfall: {{ plan.unmet_kwh|round(2) }} kWh AC.{% endif %}</ha-alert>
+            {% elif s=='completed' %}
+            <ha-alert alert-type="info">Charger reports completed; target SoC is not confirmed.</ha-alert>
+            {% elif s=='unavailable' %}
+            <ha-alert alert-type="warning">Smart plan unavailable. Default falls back to the weekly schedule when live control is ready.{% if plan.get('errors') %} {{ plan.errors[0] | e }}{% endif %}</ha-alert>
+            {% else %}
+            <ha-alert alert-type="info">Waiting for the current session plan.</ha-alert>
+            {% endif %}
   - type: conditional
     conditions:
       - condition: state

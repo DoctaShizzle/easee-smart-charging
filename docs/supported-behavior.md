@@ -37,7 +37,7 @@ A disconnect must persist for **10 seconds** before the session is cleared. Char
 | `target_met` | The estimated target has been reached. Default holds this point at zero, even with surplus and after departure, until Stop or unplug. |
 | `completed` | Easee reports the car has finished drawing power. This is **not** confirmation that it reached the entered SoC. |
 | `infeasible` | A request that was feasible at Arm can become unreachable. The point now requests its available maximum until departure, subject to circuit sharing. Adjust the target or departure if appropriate. |
-| `unavailable` | Without a usable plan, Default falls back to the weekly schedule; the target is not guaranteed. This differs from stale **live control** readings, which block increases rather than authorizing scheduled current. |
+| `unavailable` | Without a usable plan, Default falls back to the weekly schedule; the target is not guaranteed. Invalid live readings or an overdue P1 report block increases. An unchanged battery or charger reading alone does not. |
 | `overridden` | The session remains armed but Boost or Solar only governs this point. |
 
 ### When the plan changes and how to inspect it

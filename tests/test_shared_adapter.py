@@ -240,15 +240,15 @@ class SharedAdapterTest(unittest.TestCase):
         self.assertEqual(result["points"]["secondary"]["session_id"], 0)
 
     def test_bad_profile_connection_measurement_or_long_departure_is_local(self):
-        for reason in ["profile", "disconnected", "stale status", "untrusted energy", "departure"]:
+        for reason in ["profile", "disconnected", "unavailable status", "untrusted energy", "departure"]:
             with self.subTest(reason=reason):
                 self.setUp()
                 if reason == "profile":
                     self.states["input_select.easee_primary_phase_mode"] = "unconfirmed"
                 elif reason == "disconnected":
                     self.states["sensor.primary_status"] = "disconnected"
-                elif reason == "stale status":
-                    self.states.timestamps["sensor.primary_status"] = NOW - 301
+                elif reason == "unavailable status":
+                    self.states["sensor.primary_status"] = "unavailable"
                 elif reason == "untrusted energy":
                     self.states["sensor.easee_primary_delivered_kwh"] = "unavailable"
                 else:
@@ -261,6 +261,7 @@ class SharedAdapterTest(unittest.TestCase):
                 self.assertEqual(len(self.calls[-1][1]["points"]), 1)
 
     def test_validated_session_measurement_survives_slow_counter_updates(self):
+        self.states.timestamps["sensor.primary_status"] = NOW - 804
         self.states.timestamps["sensor.primary_meter"] = NOW - 1600
         point = self.evaluate()["points"]["primary"]
         self.assertEqual(point["status"], "ready")

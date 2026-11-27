@@ -156,7 +156,6 @@ automation:
           phase: "{{ states('input_select.easee_circuit_reconciliation') }}"
           ts: "{{ as_timestamp(now()) }}"
           meter_age: "{{ state_attr(site,'meter_max_age_s') | int(0) }}"
-          charger_age: "{{ state_attr(site,'charger_max_age_s') | int(0) }}"
           config_error: >-
             {% set ns = namespace(errors=[]) %}
             {% if points is not sequence or points is string or points is mapping or points | count == 0 or
@@ -180,7 +179,7 @@ automation:
                 {% endif %}
               {% endfor %}
               {% if primary not in points | map(attribute='device_id') | list or
-                    not (1 <= minimum <= budget <= 32) or not (0 < meter_age <= charger_age) %}
+                    not (1 <= minimum <= budget <= 32) or meter_age <= 0 %}
                 {% set ns.errors = ns.errors + ['Invalid primary, circuit limits or freshness settings'] %}
               {% endif %}
               {{ ns.errors | join('; ') }}
@@ -218,8 +217,8 @@ automation:
             {% endif %}
             {% for e in ([p1,battery] if use_battery else [p1]) %}
               {% if not is_number(states(e)) or state_attr(e,'unit_of_measurement') != 'W' or
-                    not (0 <= ts-as_timestamp(states[e].last_reported,0) <= meter_age) %}
-                {% set ns.errors = ns.errors + ['Missing or stale household meter: ' ~ e] %}
+                    (e==p1 and not (0 <= ts-as_timestamp(states[e].last_reported,0) <= meter_age)) %}
+                {% set ns.errors = ns.errors + [('Invalid or stale P1 meter: ' if e==p1 else 'Invalid battery power: ') ~ e] %}
               {% endif %}
             {% endfor %}
             {% if priority not in ['Balanced'] + (points | map(attribute='key') | list) or
@@ -247,8 +246,8 @@ automation:
               {% set watts = raw | float(0) * (1000 if unit=='kW' else 1) %}
               {% set effective = states(p.limit_entity) | float(-1) %}
               {% set reported = as_timestamp(states[p.limit_entity].last_reported,0) if has_value(p.limit_entity) else 0 %}
-              {% set fresh = 0 <= effective <= 32 and device_id(p.limit_entity)==p.device_id and
-                   state_attr(p.limit_entity,'unit_of_measurement')=='A' and 0 <= ts-reported <= charger_age %}
+              {% set valid_limit = 0 <= effective <= 32 and device_id(p.limit_entity)==p.device_id and
+                   state_attr(p.limit_entity,'unit_of_measurement')=='A' and 0 < reported <= ts %}
               {% set sent = states('input_number.' ~ prefix ~ 'cap_sent') | float(-1) %}
               {% set stamp = 'input_datetime.' ~ prefix ~ 'cap_requested_at' %}
               {% set asked = as_timestamp(states[stamp].last_updated,0) if has_value(stamp) else 0 %}
@@ -257,15 +256,13 @@ automation:
               {% set funding_ts = as_timestamp(states[history].last_changed,0) if has_value(history) else ts %}
               {% set changed = as_timestamp(states['input_select.' ~ prefix ~ 'mode'].last_changed,0)
                                if has_value('input_select.' ~ prefix ~ 'mode') else ts %}
-              {% if point_limits and not fresh %}
-                {% set ns.errors = ns.errors + [p.key ~ ': enable and map a fresh Easee dynamic CHARGER limit (A): ' ~ p.limit_entity] %}
+              {% if point_limits and not valid_limit %}
+                {% set ns.errors = ns.errors + [p.key ~ ': check the Easee dynamic CHARGER limit (A): ' ~ p.limit_entity] %}
               {% endif %}
               {% if status not in ['disconnected','completed','charging','ready_to_charge','awaiting_start'] or
-                    not (0 <= ts-as_timestamp(states[p.status_entity].last_reported,0) <= charger_age)
-                    or not is_number(raw) or watts < 0 or unit not in ['W','kW'] or
-                    not (0 <= ts-as_timestamp(states[p.power_entity].last_reported,0) <= charger_age) or
+                    not is_number(raw) or watts < 0 or unit not in ['W','kW'] or
                     mode not in ['Default','Boost','Solar only'] or active not in ['on','off'] or prior < 0 or sent < 0 %}
-                {% set ns.errors = ns.errors + [p.key ~ ': invalid or stale status, power or point helpers'] %}
+                {% set ns.errors = ns.errors + [p.key ~ ': invalid status, power or point helpers'] %}
               {% endif %}
               {% set decision = plan.get(p.key,{}) if plan is mapping else {} %}
               {% set delivered = states('sensor.' ~ prefix ~ 'delivered_kwh') | float(-1) %}
@@ -329,7 +326,7 @@ automation:
                   surplus_metered=status=='charging' and mode in ['Default','Solar only'] and wpa>0 and has_value(p1) and has_value(p.power_entity) and
                     [as_timestamp(states[p.power_entity].last_reported,0),as_timestamp(states[p1].last_reported,0)] | min >=
                     [asked,funding_ts,changed,as_timestamp(states[p.status_entity].last_changed,0)] | max,
-                  effective=effective, sent=sent, fresh=fresh, confirmed=fresh and reported>=asked and effective==sent,
+                  effective=effective, sent=sent, confirmed=valid_limit and reported>=asked and effective==sent,
                   asked=asked, device_id=p.device_id)] %}
             {% endfor %}
             {{ dict(rows=ns.rows,errors=ns.errors) }}
@@ -344,7 +341,8 @@ automation:
               title: Easee shared charging held
               message: >-
                 {{ snapshot.errors | join('; ') if snapshot.errors else 'Confirming independent zero-amp limits' }}.
-                No increases until all points report fresh holds. A cloud failure does not stop existing draw.
+                {{ 'Waiting for valid inputs and confirmed charger limits.' if point_limits else 'Waiting for valid inputs.' }}
+                A cloud failure does not stop existing draw.
           - if: >-
               {{ phase=='confirming' and not snapshot.errors and (not point_limits or (
                  snapshot.rows | rejectattr('confirmed') | list | count==0 and
@@ -443,7 +441,7 @@ automation:
           sequence:
             - variables:
                 p: "{{ repeat.item }}"
-            - if: "{{ point_limits and (allocation.caps[p.key] != p.sent or refresh) }}"
+            - if: "{{ point_limits and allocation.caps[p.key] != p.sent }}"
               then:
                 - action: script.easee_record_point_command
                   data: {point: "{{ p }}", amps: "{{ allocation.caps[p.key] }}"}

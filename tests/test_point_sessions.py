@@ -45,6 +45,15 @@ class States(dict):
 
 
 class SessionTests(unittest.TestCase):
+    def test_idle_status_and_display_power_survive_report_silence(self):
+        self.set("sensor.primary_s","disconnected")
+        self.set("sensor.primary_w",0,unit_of_measurement="kW")
+        self.t += 804
+        self.tick()
+        reading = self.readings()["primary"]
+        self.assertEqual((reading["status"],reading["power_w"]), ("disconnected",0))
+        self.assertIsNone(reading["delivered"])
+
     def setUp(self):
         self.t = 10000.25
         self.states = States()

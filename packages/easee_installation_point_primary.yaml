@@ -72,6 +72,12 @@ input_text:
     name: Primary session feedback
     max: 255
 template:
+  - binary_sensor:
+      - name: Easee Primary Connected
+        unique_id: easee_primary_connected
+        device_class: plug
+        availability: "{{ has_value('sensor.easee_primary_status') }}"
+        state: "{{ states('sensor.easee_primary_status') in ['charging','completed','ready_to_charge','awaiting_start'] }}"
   - select:
       - name: Easee Primary Vehicle
         unique_id: easee_primary_vehicle
@@ -98,9 +104,22 @@ template:
              p.get('session_id')==as_timestamp(states.input_boolean.easee_primary_active.last_changed,0) else 'inactive' }}
         attributes:
           session_id: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}).get('session_id') }}"
+          grid_cost_eur: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}).get('grid_cost_eur') | round(2,default=none) }}"
+          solar_cost_eur: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}).get('solar_cost_eur') | round(2,default=none) }}"
+          cost_eur: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}).get('cost_eur') | round(2,default=none) }}"
+          peak_grid_kw: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}).get('peak_grid_kw') | round(2,default=none) }}"
+          cost_tracking: "{{ 'Tracking' if has_value('sensor.easee_primary_estimated_cost') else 'Estimate unavailable' }}"
       - name: Easee Primary Status
         unique_id: easee_primary_status
         state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('primary', {}).get('status', 'unknown') }}"
+        attributes:
+          vehicle: "{{ states('select.easee_primary_vehicle') }}"
+          start_soc: "{{ states('input_number.easee_primary_start_soc') }}"
+          vehicle_ceiling_kw: >-
+            {% set profiles = state_attr('sensor.easee_installation_defaults','vehicle_profiles') %}
+            {% set profiles = profiles | from_json({}) if profiles is string else profiles %}
+            {{ (profiles or {}).get(states('select.easee_primary_vehicle'),{}).get('max_ac_power_kw_by_supply_and_charger_mode',{})
+               .get(states('sensor.easee_site_electrical_system'),{}).get(states('input_select.easee_primary_phase_mode')) }}
       - name: Easee Primary Power
         unique_id: easee_primary_power
         unit_of_measurement: W
@@ -118,6 +137,10 @@ template:
           {% set points = state_attr('sensor.easee_circuit_installation','points') or [] %}
           {% set cmd = 'input_number.easee_circuit_limit_sent' if points|length==1 else 'input_number.easee_primary_cap_sent' %}
           {{ states(cmd)|float(none) if 'primary' in points|map(attribute='key')|list else none }}
+        attributes:
+          reported_limit: >-
+            {% set p = (state_attr('sensor.easee_circuit_installation','points') or []) | selectattr('key','eq','primary') | first | default({}) %}
+            {{ states(p.limit_entity)|float(none) if p else none }}
       - name: Easee Primary Delivered kWh
         unique_id: easee_primary_delivered_kwh
         unit_of_measurement: kWh
@@ -138,10 +161,10 @@ template:
         unique_id: easee_primary_proposal
         state: "{{ trigger.event.data.point.get('status','unavailable') }}"
         attributes:
-          cost_eur: "{{ trigger.event.data.point.get('cost_eur') }}"
-          grid_cost_eur: "{{ trigger.event.data.point.get('grid_cost_eur') }}"
-          solar_cost_eur: "{{ trigger.event.data.point.get('solar_cost_eur') }}"
-          peak_grid_kw: "{{ 0 if trigger.event.data.point.get('status')=='target_met' else trigger.event.data.point.get('peak_grid_kw') }}"
+          cost_eur: "{{ trigger.event.data.point.get('cost_eur') | round(2,default=none) }}"
+          grid_cost_eur: "{{ trigger.event.data.point.get('grid_cost_eur') | round(2,default=none) }}"
+          solar_cost_eur: "{{ trigger.event.data.point.get('solar_cost_eur') | round(2,default=none) }}"
+          peak_grid_kw: "{{ 0 if trigger.event.data.point.get('status')=='target_met' else trigger.event.data.point.get('peak_grid_kw') | round(2,default=none) }}"
           reason: "{{ (trigger.event.data.point.get('errors') or []) | first | default('') }}"
 automation:
   - id: easee_primary_smart_warning
