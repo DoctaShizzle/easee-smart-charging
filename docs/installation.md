@@ -69,6 +69,10 @@ To equip a point, copy Primary's `shelly` block into **that point**, set `enable
 3. If Secondary is installed, add another Manual card and paste [ui_secondary.yaml](../ui_secondary.yaml). For a new point, start from Primary and replace **both entity IDs and script arguments** using the key replacement above. Do not paste the overview inside each point card.
 4. After restarting, verify each card's status and mode correspond to its physical connector. Changing Secondary's mode must not change Primary's card. There is no installer-time or runtime card generator.
 
+Existing Manual cards keep the YAML you pasted. To pick up dashboard changes, edit each card, replace its YAML and save; updating the packages alone does not update those cards.
+
+**Priority** lists `Balanced` plus the enabled point keys, whether or not a car is plugged in. Pasting a Secondary card does not enable the point. **Charging controller status** is read-only: `cold` means not initialized or blocked by configuration, `confirming` means current increases are held pending valid inputs (and confirmed 0 A charger limits for a multi-point installation), and `running` means normal allocation is enabled. It is not a measurement of current or a guarantee a car is drawing power.
+
 ## 5. Commission before unattended use
 
 With one connected, unarmed point, change the target and verify its proposed cost and peak refresh without arming it. Move the departure slider forward and back to zero: the original departure should return. Run **Easee: test phone mode choices (no charging changes)** with a registered phone at home and check for the persistent reply result. If a configured Shelly indicator is unavailable for 30 seconds, check the named switch in the persistent warning and verify the warning clears after recovery. No Shelly is required for a dashboard-only point.

@@ -2,6 +2,16 @@
 # with the other registry key for other charging points. It uses only built-in Lovelace cards.
 type: vertical-stack
 cards:
+  - type: entities
+    title: Primary Charging Station
+    show_header_toggle: false
+    entities:
+      - {entity: sensor.easee_primary_status, name: Charger Status}
+      - {entity: sensor.easee_primary_power, name: Power}
+      - {entity: sensor.easee_primary_charger_session_energy, name: Session Energy}
+      - {entity: sensor.easee_primary_commanded_limit, name: Dynamic Current (last command)}
+      - {entity: sensor.easee_primary_delivered_kwh, name: Energy since Smart session start}
+      - {entity: sensor.easee_primary_estimated_cost, name: Accumulated cost (estimate)}
   - type: markdown
     content: >-
       {% set key = 'primary' %}
@@ -18,9 +28,7 @@ cards:
       {% set car = states('select.' ~ stem ~ 'vehicle') %}
       {% set powers = (profiles or {}).get(car,{}).get('max_ac_power_kw_by_supply_and_charger_mode',{}) %}
       {% set ceiling = powers.get(states('sensor.easee_site_electrical_system'),{}).get(states('input_select.' ~ stem ~ 'phase_mode')) %}
-      ### {{ p.get('name',key) }}{{ ' ★ Priority' if priority == key else '' }}
-
-      **{{ mode }}** · {{ status }} · Smart {{ plan.get('status','unavailable') if active else 'not armed' }}.
+      **{{ p.get('name',key) }}{{ ' ★ Priority' if priority == key else '' }}** · Mode: {{ mode }} · Smart: {{ plan.get('status','unavailable') if active else 'not armed' }}.
 
       {% if car not in ['Select vehicle','unknown','unavailable'] %}
       {{ car }} AC ceiling: {{ (ceiling ~ ' kW') if is_number(ceiling) else 'not confirmed for this phase mode' }}.
@@ -58,19 +66,6 @@ cards:
       {% if active and plan.get('status') in ['ready','target_met'] and is_number(plan.get('peak_grid_kw')) %}
       Estimated peak EV grid power: **{{ plan.peak_grid_kw | round(2) }} kW**.
       {% endif %}
-  - type: entities
-    show_header_toggle: false
-    entities:
-      - entity: sensor.easee_primary_power
-        name: Charger power
-      - entity: sensor.easee_primary_charger_session_energy
-        name: Charger session energy
-      - entity: sensor.easee_primary_commanded_limit
-        name: Last commanded limit (not a measurement)
-      - entity: sensor.easee_primary_delivered_kwh
-        name: Measured AC since Arm
-      - entity: sensor.easee_primary_estimated_cost
-        name: Estimated cost (shared household meter, not a bill)
   - type: horizontal-stack
     cards:
       - type: button
@@ -109,14 +104,15 @@ cards:
       type: vertical-stack
       cards:
         - type: entities
+          title: Smart Charging Session
           show_header_toggle: false
           entities:
-            - select.easee_primary_vehicle
-            - input_select.easee_primary_phase_mode
-            - input_number.easee_primary_start_soc
-            - input_number.easee_primary_target_soc
-            - input_datetime.easee_primary_departure
-            - input_number.easee_primary_departure_delay
+            - {entity: select.easee_primary_vehicle, name: Vehicle}
+            - {entity: input_select.easee_primary_phase_mode, name: Charger phase mode}
+            - {entity: input_number.easee_primary_start_soc, name: Starting SoC}
+            - {entity: input_number.easee_primary_target_soc, name: Proposed target SoC}
+            - {entity: input_datetime.easee_primary_departure, name: Departure}
+            - {entity: input_number.easee_primary_departure_delay, name: Delay departure by}
         - type: markdown
           content: >-
             {% set e = 'sensor.easee_primary_proposal' %}
@@ -143,7 +139,7 @@ cards:
                 - {condition: state, entity: sensor.easee_primary_proposal, state: [ready, target_met]}
               card:
                 type: button
-                name: Arm Smart
+                name: Arm Proposed Smart Session
                 icon: mdi:car-clock
                 tap_action:
                   action: perform-action
@@ -162,8 +158,8 @@ cards:
       title: Adjust the armed target or departure
       show_header_toggle: false
       entities:
-        - input_number.easee_primary_target_soc
-        - input_datetime.easee_primary_departure
+        - {entity: input_number.easee_primary_target_soc, name: Target SoC}
+        - {entity: input_datetime.easee_primary_departure, name: Departure}
   - type: conditional
     conditions:
       - condition: state
@@ -171,16 +167,16 @@ cards:
         state: "on"
     card:
       type: button
-      name: Stop Smart
+      name: Stop Smart Session
       icon: mdi:stop-circle-outline
       tap_action:
         action: perform-action
         perform_action: script.easee_point_session
         data: {key: primary, operation: stop}
   - type: history-graph
-    title: Charging power, last command and mode
+    title: Easee – power & mode
     hours_to_show: 6
     entities:
-      - sensor.easee_primary_power
-      - sensor.easee_primary_commanded_limit
-      - input_select.easee_primary_mode
+      - {entity: sensor.easee_primary_power, name: Charger Power}
+      - {entity: sensor.easee_primary_commanded_limit, name: Dynamic Current (last command)}
+      - {entity: input_select.easee_primary_mode, name: Mode}

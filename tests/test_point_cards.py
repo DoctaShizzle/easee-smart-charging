@@ -23,6 +23,16 @@ def visible(card, states):
 
 
 class PointCardTests(unittest.TestCase):
+    def test_station_and_shared_overview_use_native_card_headers(self):
+        overview = yaml.safe_load((ROOT / "ui_overview.yaml").read_text(encoding="utf-8"))
+        self.assertNotIn("script.easee_test_mode_notification", str(overview))
+        for key in ("primary", "secondary"):
+            point = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            station = point["cards"][0]
+            self.assertEqual(station["type"], overview["type"])
+            self.assertIn(key.title(), station["title"])
+            self.assertIn(f"sensor.easee_{key}_status", [r.get("entity") for r in station["entities"]])
+
     def test_mode_arm_stop_and_edit_controls_follow_point_state(self):
         for key in ("primary", "secondary"):
             card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
@@ -50,7 +60,8 @@ class PointCardTests(unittest.TestCase):
                     ops = {a["data"]["operation"] for a in actions if a["data"].get("key") == key}
                     self.assertEqual("arm" in ops, arm)
                     self.assertEqual("stop" in ops, stop)
-                    inputs = [e for c in cards if c["type"] == "entities" for e in c["entities"] if isinstance(e, str)]
+                    inputs = [e if isinstance(e, str) else e.get("entity")
+                              for c in cards if c["type"] == "entities" for e in c["entities"]]
                     self.assertEqual(f"input_number.{stem}target_soc" in inputs, editable)
                     self.assertEqual(f"input_datetime.{stem}departure" in inputs, editable)
                     if active:

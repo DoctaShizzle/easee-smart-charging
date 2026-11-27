@@ -19,7 +19,7 @@ entities:
     double_tap_action: {action: none}
   - entity: input_select.easee_circuit_reconciliation
     type: simple-entity
-    name: Limit confirmation
+    name: Charging controller status
     tap_action: {action: none}
     hold_action: {action: none}
     double_tap_action: {action: none}
@@ -37,9 +37,3 @@ entities:
   - sensor.easee_site_pv_capacity
   - sensor.easee_site_pv_inverter_limit
   - sensor.easee_site_household_base_load
-  - type: button
-    name: Test phone mode choices (no charging changes)
-    action_name: Test
-    tap_action:
-      action: perform-action
-      perform_action: script.easee_test_mode_notification
