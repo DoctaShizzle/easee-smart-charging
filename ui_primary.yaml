@@ -263,7 +263,6 @@ cards:
     hours_to_show: 6
     entities:
       - {entity: sensor.easee_primary_power, name: Charger Power}
-      - {entity: sensor.easee_primary_commanded_limit, name: Dynamic Current}
       - {entity: input_select.easee_primary_mode, name: Mode}
   - type: entities
     title: Settings

@@ -114,6 +114,8 @@ class PointCardTests(unittest.TestCase):
             self.assertIn(f"sensor.easee_{key}_status", [r.get("entity") for r in station["entities"]])
             graph, settings = point["cards"][-2:]
             self.assertEqual(graph["type"], "history-graph")
+            self.assertEqual([row["entity"] for row in graph["entities"]],
+                             [f"sensor.easee_{key}_power", f"input_select.easee_{key}_mode"])
             self.assertEqual((settings["type"], settings["title"]), ("entities", "Settings"))
             self.assertIn(f"input_select.easee_{key}_phase_mode", [r.get("entity") for r in settings["entities"]])
 
