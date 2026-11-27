@@ -27,11 +27,16 @@ entities:
   - sensor.easee_shared_plan
   - schedule.easee_charging_schedule
   - sensor.easee_current_tariff
-  - input_number.easee_inside_schedule_min_a
-  - input_number.easee_outside_schedule_min_a
-  - input_number.easee_boost_max_a
-  - input_number.easee_solar_max_a
-  - input_number.easee_solar_only_max_a
+  - entity: input_number.easee_inside_schedule_min_a
+    tap_action: {action: none}
+  - entity: input_number.easee_outside_schedule_min_a
+    tap_action: {action: none}
+  - entity: input_number.easee_boost_max_a
+    tap_action: {action: none}
+  - entity: input_number.easee_solar_max_a
+    tap_action: {action: none}
+  - entity: input_number.easee_solar_only_max_a
+    tap_action: {action: none}
   - type: section
     label: Installed site
   - sensor.easee_site_electrical_system
