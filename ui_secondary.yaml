@@ -8,6 +8,7 @@ cards:
     entities:
       - {entity: binary_sensor.easee_secondary_connected, name: Charger connected}
       - {entity: sensor.easee_secondary_status, name: Charger Status}
+      - {entity: input_select.easee_secondary_phase_mode, name: Charger phase mode}
       - {type: simple-entity, entity: input_select.easee_secondary_mode, name: Mode, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
       - type: conditional
         conditions: [{condition: state, entity: sensor.easee_secondary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
@@ -119,7 +120,6 @@ cards:
             type: entities
             show_header_toggle: false
             entities:
-              - {entity: input_select.easee_secondary_phase_mode, name: Charger phase mode}
               - {type: attribute, entity: sensor.easee_secondary_status, attribute: vehicle_ceiling_kw, name: Vehicle AC ceiling, suffix: " kW"}
               - {entity: input_number.easee_secondary_start_soc, name: Starting SoC}
               - {entity: input_number.easee_secondary_target_soc, name: Proposed target SoC}
