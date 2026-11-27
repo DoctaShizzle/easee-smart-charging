@@ -64,6 +64,15 @@ To equip a point, copy Primary's `shelly` block into **that point**, set `enable
 
 ## 4. Install the dashboard (manual, stock Lovelace)
 
+**EV Charging tab with charger subviews (desktop and mobile).** Use [ui_ev_charging.yaml](../ui_ev_charging.yaml) at the **dashboard** level, not in a Manual card or the editor for a single view.
+
+1. In **Edit dashboard → ⋮ → Raw configuration editor**, copy your current configuration as a backup. Under the existing `views:` key, replace your existing `path: ev-charging` view with the template's three list entries (or append them if the tab is new). Keep unrelated views and don't paste a second `views:` key.
+2. Match the four navigation URLs to your dashboard. For example, if the tab URL is `/dashboard-home/ev-charging`, replace `/lovelace/` with `/dashboard-home/` in both `navigation_path` and both `back_path` values. Save.
+3. On **EV Charging**, edit the placeholder **card** below the charger buttons. In its code editor, replace all its YAML with [ui_overview.yaml](../ui_overview.yaml). Then open **Primary** and replace its placeholder with [ui_primary.yaml](../ui_primary.yaml); repeat for **Secondary** with [ui_secondary.yaml](../ui_secondary.yaml).
+4. Exit edit mode and check that each button opens the corresponding charger and the back arrow returns to **EV Charging**. Both buttons stay visible before onboarding; opening Secondary does not enable its hardware. To add another charger later, copy a button and a subview, give them a matching unique path, and paste that point's card.
+
+**Alternative: individual cards on an existing view.**
+
 1. **Edit dashboard → Add card → Manual**. Paste [ui_overview.yaml](../ui_overview.yaml) **once**. It owns the persistent priority selection and circuit settings.
 2. Add another **Manual** card and paste [ui_primary.yaml](../ui_primary.yaml).
 3. If Secondary is installed, add another Manual card and paste [ui_secondary.yaml](../ui_secondary.yaml). For a new point, start from Primary and replace **both entity IDs and script arguments** using the key replacement above. Do not paste the overview inside each point card.
