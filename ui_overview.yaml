@@ -8,13 +8,7 @@ entities:
     row: {entity: select.easee_charger_priority, name: Charger priority}
   - entity: input_number.easee_circuit_setpoint_a
     type: simple-entity
-    name: Requested circuit limit
-    tap_action: {action: none}
-    hold_action: {action: none}
-    double_tap_action: {action: none}
-  - entity: input_number.easee_circuit_limit_sent
-    type: simple-entity
-    name: Last circuit command
+    name: Dynamic circuit limit
     tap_action: {action: none}
     hold_action: {action: none}
     double_tap_action: {action: none}

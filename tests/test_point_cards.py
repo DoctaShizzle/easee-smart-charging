@@ -112,7 +112,10 @@ class PointCardTests(unittest.TestCase):
             self.assertEqual(station["type"], overview["type"])
             self.assertIn(key.title(), station["title"])
             self.assertIn(f"sensor.easee_{key}_status", [r.get("entity") for r in station["entities"]])
-            self.assertIn(f"input_select.easee_{key}_phase_mode", [r.get("entity") for r in station["entities"]])
+            graph, settings = point["cards"][-2:]
+            self.assertEqual(graph["type"], "history-graph")
+            self.assertEqual((settings["type"], settings["title"]), ("entities", "Settings"))
+            self.assertIn(f"input_select.easee_{key}_phase_mode", [r.get("entity") for r in settings["entities"]])
 
     def test_mode_arm_stop_and_edit_controls_follow_point_state(self):
         for key in ("primary", "secondary"):

@@ -8,7 +8,6 @@ cards:
     entities:
       - {entity: binary_sensor.easee_primary_connected, name: Charger connected}
       - {entity: sensor.easee_primary_status, name: Charger Status}
-      - {entity: input_select.easee_primary_phase_mode, name: Charger phase mode}
       - {type: simple-entity, entity: input_select.easee_primary_mode, name: Mode, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
       - type: conditional
         conditions: [{condition: state, entity: sensor.easee_primary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
@@ -266,3 +265,8 @@ cards:
       - {entity: sensor.easee_primary_power, name: Charger Power}
       - {entity: sensor.easee_primary_commanded_limit, name: Dynamic Current}
       - {entity: input_select.easee_primary_mode, name: Mode}
+  - type: entities
+    title: Settings
+    show_header_toggle: false
+    entities:
+      - {entity: input_select.easee_primary_phase_mode, name: Charger phase mode}
