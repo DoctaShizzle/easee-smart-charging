@@ -1176,6 +1176,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         state_values = {
             "sensor.easee_control_charger_session_energy": "2.7",
             "sensor.easee_charger_integrated_energy": "2.7",
+            "sensor.easee_session_estimated_battery_energy": "0.63",
             "input_boolean.easee_session_energy_tracking_valid": "on",
             "input_text.easee_session_energy_baseline_kwh": "2.0",
             "input_select.easee_session_vehicle": "VW ID.3",
@@ -1341,6 +1342,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         )
 
         state_values["sensor.easee_charger_integrated_energy"] = "2.866667"
+        state_values["sensor.easee_session_estimated_battery_energy"] = "0.7800003"
         integrated_energy = float(
             self.measured_energy_template.render(
                 states=states,
@@ -1358,6 +1360,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         ).strip()), -1)
         state_values["input_boolean.easee_session_energy_tracking_valid"] = "on"
         state_values["sensor.easee_charger_integrated_energy"] = "1.5"
+        state_values["sensor.easee_session_estimated_battery_energy"] = "unavailable"
         reset_counter_energy = float(
             self.measured_energy_template.render(
                 states=states,
@@ -1422,6 +1425,22 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         self.assertEqual(numeric_baseline.strip(), "2.7")
         self.assertEqual(missing_baseline.strip(), "not captured")
         self.assertEqual(baseline_reset["data"]["value"], "not captured")
+        checkpoint_index = next(
+            index for index, step in enumerate(flattened_start)
+            if step.get("action") == "input_text.set_value" and
+            step.get("target", {}).get("entity_id") == "input_text.easee_session_energy_checkpoint"
+        )
+        self.assertLess(checkpoint_index, session_arm_index)
+        environment = NativeEnvironment(undefined=StrictUndefined)
+        environment.filters["to_json"] = json.dumps
+        captured = environment.from_string(flattened_start[checkpoint_index]["data"]).render(
+            states=lambda entity: "2.7", is_number=_is_number, start_soc=15,
+            proposed_plan={"inputs": {"usable_capacity_kwh": 58}},
+        )
+        checkpoint = json.loads(captured["value"])
+        self.assertEqual(checkpoint["battery_kwh"], 0)
+        self.assertEqual(checkpoint["integrated_kwh"], 2.7)
+        self.assertEqual(checkpoint["counter_kwh"], 2.7)
 
     def test_energy_tracking_latches_only_on_integral_reset(self) -> None:
         logic = yaml.safe_load(
@@ -1451,7 +1470,14 @@ class EaseeChargingPlannerTests(unittest.TestCase):
     def test_observation_sensor_updates_periodically_without_a_controller_write(self) -> None:
         template_config = self.package["template"][0]
         sensor = template_config["sensor"][0]
-        triggers = template_config["triggers"]
+        evaluation = next(a for a in self.package["automation"] if a["id"] == "easee_evaluate_smart_charging_plan")
+        triggers = evaluation["triggers"]
+        self.assertEqual(evaluation["mode"], "queued")
+        self.assertIn(
+            {"trigger": "state", "entity_id": "sensor.easee_session_estimated_battery_energy",
+             "attribute": "checkpoint", "id": "energy_correction"},
+            triggers,
+        )
 
         self.assertIn(
             {"trigger": "time_pattern", "minutes": "/15", "id": "quarter_hour"},
@@ -2248,6 +2274,7 @@ class EaseeChargingPlannerTests(unittest.TestCase):
                 "input_datetime.easee_session_departure": "2026-11-19T18:00:00+00:00",
                 "input_text.easee_session_energy_baseline_kwh": "5.0",
                 "sensor.easee_charger_integrated_energy": "7.5",
+                "sensor.easee_session_estimated_battery_energy": "2.25",
                 "input_boolean.easee_session_energy_tracking_valid": "on",
                 "sensor.easee_site_maximum_charger_current": "16",
                 "sensor.easee_selected_vehicle_maximum_ac_power": "11",
@@ -2269,7 +2296,8 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         ready = {
             "plan_status": "ready",
             "evaluated_at_utc": "2026-11-19T11:55:00Z",
-            "inputs": {"measured_ac_energy_delivered_kwh": 2.0, "charging_phase_count": 3, "phase_voltage_v": 230},
+            "inputs": {"measured_ac_energy_delivered_kwh": 2.0, "charging_efficiency_percent": 90,
+                       "charging_phase_count": 3, "phase_voltage_v": 230},
             "energy_envelope": [
                 {"start_utc": "2026-11-19T11:55:00Z", "end_utc": "2026-11-19T12:15:00Z",
                  "allowed_energy_kwh": 1.0, "target_current_a": 10},
@@ -2279,9 +2307,9 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         }
         # The slot floor holds until the slot's allocated energy has been delivered since evaluation.
         self.assertEqual((render(ready)["state"], render(ready)["floor_a"]), ("planned", 10))
-        delivered = render(ready, **{"sensor.easee_charger_integrated_energy": "8.0"})
+        delivered = render(ready, **{"sensor.easee_session_estimated_battery_energy": "2.7"})
         self.assertEqual((delivered["state"], delivered["floor_a"]), ("planned", 0))
-        reset = render(ready, **{"sensor.easee_charger_integrated_energy": "4.0"})
+        reset = render(ready, **{"sensor.easee_session_estimated_battery_energy": "unavailable"})
         self.assertEqual(reset["state"], "fallback")
 
         latched = render(ready, **{"input_boolean.easee_smart_session_target_reached": "on"})
@@ -2296,6 +2324,12 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         # The planner timestamp is truncated to whole seconds, so the arm second still counts as current.
         same_second = {**target_met, "evaluated_at_utc": "2026-11-19T11:50:00Z"}
         self.assertEqual(render(same_second)["state"], "target_reached")
+
+        # A correction reaching the battery goal pauses even before the plan has been reevaluated.
+        corrected_goal = {**ready, "target_battery_energy_kwh": 2.25}
+        self.assertEqual((render(corrected_goal)["state"], render(corrected_goal)["floor_a"]), ("target_reached", 0))
+        self.assertEqual(render({**corrected_goal, "plan_status": "infeasible"})["state"], "target_reached")
+        self.assertEqual(render({**corrected_goal, "evaluated_at_utc": "2026-11-19T11:49:00Z"})["state"], "fallback")
 
         infeasible = {**ready, "plan_status": "infeasible"}
         self.assertEqual(render(infeasible)["floor_a"], 16)
@@ -2312,6 +2346,152 @@ class EaseeChargingPlannerTests(unittest.TestCase):
         departed = render(ready, **{"input_datetime.easee_session_departure": "2026-11-19T11:59:00+00:00"})
         self.assertEqual(departed["reason"], "departure passed")
         self.assertEqual(render(ready, **{session_entity: "off"})["state"], "inactive")
+
+    def test_counter_updates_reconcile_battery_energy(self) -> None:
+        entities = yaml.safe_load(
+            (ROOT / "packages" / "easee_charging_entities.yaml").read_text(encoding="utf-8")
+        )
+        logic = yaml.safe_load(
+            (ROOT / "packages" / "easee_smart_charging_logic.yaml").read_text(encoding="utf-8")
+        )
+        correction = next(a for a in logic["automation"] if a["id"] == "easee_reconcile_session_energy")
+        battery_sensor = next(
+            s for block in entities["template"] for s in block.get("sensor", [])
+            if s["unique_id"] == "easee_session_estimated_battery_energy"
+        )
+        checkpoint_id = "input_text.easee_session_energy_checkpoint"
+        values = {
+            "input_boolean.easee_smart_session_active": "on",
+            "input_boolean.easee_session_energy_tracking_valid": "on",
+            "input_datetime.easee_session_started_at": "2026-11-24T09:36:01+01:00",
+            "input_text.easee_session_energy_baseline_kwh": "10",
+            "sensor.easee_planner_charging_efficiency": "90",
+            "sensor.easee_charger_integrated_energy": "10",
+            "sensor.easee_control_charger_session_energy": "2.7",
+            checkpoint_id: json.dumps({
+                "battery_kwh": 0, "integrated_kwh": 10, "counter_kwh": 2.7,
+                "start_soc_percent": 15, "usable_capacity_kwh": 58, "last_correction_kwh": 0,
+            }),
+        }
+        environment = NativeEnvironment(undefined=StrictUndefined)
+
+        def from_json(value: str, default: Any = None) -> Any:
+            try:
+                return json.loads(value)
+            except json.JSONDecodeError:
+                return default
+
+        environment.filters.update(from_json=from_json, to_json=json.dumps, combine=_combine)
+        environment.globals.update(
+            states=lambda entity: values.get(entity, "unknown"),
+            is_state=lambda entity, state: values.get(entity) == state,
+            is_number=_is_number, as_timestamp=_as_timestamp,
+        )
+
+        def render(source: str, **variables: Any) -> Any:
+            result = environment.from_string(source).render(**variables)
+            if isinstance(result, str) and result.strip() in {"True", "False", "None"}:
+                return ast.literal_eval(result.strip())
+            return result
+
+        def matches(conditions: list[dict[str, Any]], variables: dict[str, Any]) -> bool:
+            return all(
+                values.get(c["entity_id"]) == c["state"] if c["condition"] == "state"
+                else bool(render(c["value_template"], **variables))
+                for c in conditions
+            )
+
+        def update(counter: str, integral: str, trigger_id: str = "counter") -> dict[str, Any]:
+            values["sensor.easee_control_charger_session_energy"] = counter
+            values["sensor.easee_charger_integrated_energy"] = integral
+            variables: dict[str, Any] = {"trigger": {
+                "id": trigger_id,
+                "to_state": {"state": counter, "last_updated": "2026-11-24T10:00:00+01:00"},
+            }}
+            for key, template in correction["variables"].items():
+                variables[key] = render(template, **variables)
+            if not matches(correction["conditions"], variables):
+                return from_json(values[checkpoint_id])
+            for action in correction["actions"]:
+                if "condition" in action:
+                    if not matches([action], variables):
+                        break
+                elif "variables" in action:
+                    for key, template in action["variables"].items():
+                        variables[key] = render(template, **variables)
+                elif "if" in action:
+                    if matches(action["if"], variables):
+                        stop = action["then"][0]
+                        if stop.get("error"):
+                            raise ValueError(stop["stop"])
+                        break
+                else:
+                    data = render(action["data"], **variables)
+                    self.assertIsInstance(data["value"], str)
+                    self.assertLessEqual(len(data["value"]), entities["input_text"]["easee_session_energy_checkpoint"]["max"])
+                    values[checkpoint_id] = data["value"]
+            return from_json(values[checkpoint_id])
+
+        def energy() -> float:
+            self.assertTrue(render(battery_sensor["availability"]))
+            return float(render(battery_sensor["state"]))
+
+        self.assertAlmostEqual(update("4.24", "12")["battery_kwh"], 1.54)
+        self.assertAlmostEqual(energy(), 1.54)
+        values["sensor.easee_charger_integrated_energy"] = "13"
+        self.assertAlmostEqual(energy(), 2.44)
+        self.assertAlmostEqual(update("5", "13")["battery_kwh"], 2.30)
+        self.assertAlmostEqual(update("0", "13.5")["battery_kwh"], 2.75)
+        self.assertAlmostEqual(update("0.6", "14")["battery_kwh"], 3.35)
+        saved = values[checkpoint_id]
+        update("0.6", "14.5", trigger_id="startup")
+        self.assertEqual(values[checkpoint_id], saved)
+        self.assertAlmostEqual(energy(), 3.80)
+        update("unavailable", "15")
+        self.assertEqual(values[checkpoint_id], saved)
+        self.assertAlmostEqual(energy(), 4.25)
+        self.assertAlmostEqual(update("0.7", "15", trigger_id="startup")["battery_kwh"], 3.45)
+        values[checkpoint_id] = saved
+        values["input_datetime.easee_session_started_at"] = "2026-11-24T11:00:00+01:00"
+        update("0.8", "15")
+        self.assertEqual(values[checkpoint_id], saved)
+        values["input_datetime.easee_session_started_at"] = "2026-11-24T09:36:01+01:00"
+        values["sensor.easee_charger_integrated_energy"] = "unavailable"
+        self.assertFalse(render(battery_sensor["availability"]))
+        values["sensor.easee_charger_integrated_energy"] = "15"
+        self.assertAlmostEqual(energy(), 4.25)
+        values["input_boolean.easee_smart_session_active"] = "off"
+        self.assertIsNone(render(battery_sensor["attributes"]["estimated_soc_percent"]))
+        values["input_boolean.easee_smart_session_active"] = "on"
+
+        # A first report without a counter baseline preserves the power estimate instead of counting old energy.
+        values[checkpoint_id] = json.dumps({
+            "battery_kwh": 0, "integrated_kwh": 10, "counter_kwh": None,
+            "start_soc_percent": 15, "usable_capacity_kwh": 58, "last_correction_kwh": 0,
+        })
+        self.assertAlmostEqual(update("88", "11")["battery_kwh"], 0.9)
+        self.assertAlmostEqual(update("89", "12")["battery_kwh"], 1.9)
+        values["sensor.easee_charger_integrated_energy"] = "9"
+        self.assertFalse(render(battery_sensor["availability"]))
+        values[checkpoint_id] = "not captured"
+        self.assertFalse(render(battery_sensor["availability"]))
+        with self.assertRaisesRegex(ValueError, "checkpoint"):
+            update("90", "12")
+
+        # Normalizing a corrected battery reading for the AC planner must not apply efficiency a second time.
+        values[checkpoint_id] = saved
+        update("40.75", "58.333333")
+        values["sensor.easee_session_estimated_battery_energy"] = str(energy())
+        self.assertEqual(float(render(battery_sensor["attributes"]["estimated_soc_percent"])), 90)
+        measured = float(self.measured_energy_template.render(
+            states=lambda entity: values.get(entity, "unknown"),
+            is_state=lambda entity, state: values.get(entity) == state,
+        ).strip())
+        request = _make_request(usable_capacity_kwh=58, start_soc_percent=15, target_soc_percent=90)
+        request["measured_ac_energy_delivered_kwh"] = measured
+        self.assertEqual(self._plan(request)["status"], "target_met")
+        cost_source = logic["script"]["easee_update_session_cost_estimate"]["sequence"][0]["variables"]["current_charger_kwh"]
+        self.assertEqual(float(render(cost_source)), 58.333333)
 
     def test_controller_uses_smart_floor_only_in_default_mode(self) -> None:
         controller = yaml.safe_load(

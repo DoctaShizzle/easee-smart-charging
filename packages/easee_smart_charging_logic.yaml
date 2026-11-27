@@ -197,7 +197,7 @@ template:
           - input_boolean.easee_smart_session_target_reached
           - input_datetime.easee_session_departure
           - sensor.easee_smart_charging_plan
-          - sensor.easee_charger_integrated_energy
+          - sensor.easee_session_estimated_battery_energy
           - input_boolean.easee_session_energy_tracking_valid
     variables:
       # Decides planned floor, target reached, infeasible maximum, or schedule fallback from the latest plan and measured energy.
@@ -207,6 +207,8 @@ template:
         {% set status = state_attr(entity, 'plan_status') %}
         {% set inputs = state_attr(entity, 'inputs') %}
         {% set inputs = inputs if inputs is mapping else {} %}
+        {% set battery_energy = states('sensor.easee_session_estimated_battery_energy') %}
+        {% set battery_goal = state_attr(entity, 'target_battery_energy_kwh') %}
         {% set envelope = state_attr(entity, 'energy_envelope') %}
         {% set envelope = envelope if envelope is sequence and envelope is not string else [] %}
         {% set evaluated_ts = as_timestamp(state_attr(entity, 'evaluated_at_utc'), 0) %}
@@ -221,14 +223,19 @@ template:
           {% set result.state = 'inactive' %}
         {# A reached target stays latched until the car is unplugged or the session is stopped. #}
         {% elif is_state('input_boolean.easee_smart_session_target_reached', 'on') or
-                 (status == 'target_met' and plan_current and
-                  is_state('input_boolean.easee_session_energy_tracking_valid', 'on')) %}
+                 (plan_current and is_state('input_boolean.easee_session_energy_tracking_valid', 'on') and
+                  (status == 'target_met' or
+                   (status in ['ready', 'infeasible'] and is_number(battery_energy) and
+                    is_number(battery_goal) and battery_goal | float >= 0 and
+                    battery_energy | float >= battery_goal | float))) %}
           {% set result.state = 'target_reached' %}
           {% set result.floor_a = 0 %}
         {% elif departure_ts <= now_ts %}
           {% set result.reason = 'departure passed' %}
         {% elif not is_state('input_boolean.easee_session_energy_tracking_valid', 'on') %}
           {% set result.reason = 'charger energy estimate unavailable' %}
+        {% elif not is_number(battery_energy) %}
+          {% set result.reason = 'session battery energy estimate unavailable' %}
         {% elif not plan_current %}
           {% set result.reason = 'waiting for a plan evaluated in the last 20 minutes' %}
         {% elif status == 'infeasible' %}
@@ -255,18 +262,17 @@ template:
               {% set slot.item = item %}
             {% endif %}
           {% endfor %}
-          {% set current = states('sensor.easee_charger_integrated_energy') %}
-          {% set baseline = states('input_text.easee_session_energy_baseline_kwh') %}
+          {% set efficiency = inputs.get('charging_efficiency_percent') | float(0) / 100 %}
           {% set delivered_at_plan = inputs.get('measured_ac_energy_delivered_kwh') %}
           {% if slot.index < 0 %}
             {% set result.reason = 'no planned slot covers the current time' %}
-          {% elif not (is_number(current) and is_number(baseline) and is_number(delivered_at_plan) and
-                       current | float >= baseline | float and delivered_at_plan | float >= 0) %}
-            {% set result.reason = 'charger energy counter unavailable or reset' %}
+          {% elif not (0 < efficiency <= 1 and is_number(delivered_at_plan) and
+                       delivered_at_plan | float >= 0 and battery_energy | float >= 0) %}
+            {% set result.reason = 'session battery energy or charging efficiency unavailable' %}
           {% else %}
             {% set allocated_kwh = slot.item.get('allowed_energy_kwh') | float(0) %}
             {# Energy since the plan was evaluated belongs to its first slot; a later slot only applies briefly before the next replan. #}
-            {% set delivered_kwh = [0, current | float - baseline | float - delivered_at_plan | float] | max
+            {% set delivered_kwh = [0, battery_energy | float / efficiency - delivered_at_plan | float] | max
                if slot.index == 0 else 0 %}
             {% set result.state = 'planned' %}
             {% set result.floor_a = slot.item.get('target_current_a') | int(0)
@@ -594,6 +600,20 @@ script:
                       - action: input_boolean.turn_on
                         target:
                           entity_id: input_boolean.easee_session_energy_tracking_valid
+                      # Starts a new correction checkpoint without counting any pre-Arm Easee energy.
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.easee_session_energy_checkpoint
+                        data: >-
+                          {{ {'value': {
+                            'battery_kwh': 0,
+                            'integrated_kwh': states('input_text.easee_session_energy_baseline_kwh') | float,
+                            'counter_kwh': states('sensor.easee_control_charger_session_energy') | float
+                              if is_number(states('sensor.easee_control_charger_session_energy')) else none,
+                            'start_soc_percent': start_soc,
+                            'usable_capacity_kwh': proposed_plan.get('inputs', {}).get('usable_capacity_kwh'),
+                            'last_correction_kwh': 0
+                          } | to_json} }}
                       - action: input_number.set_value
                         target:
                           entity_id:
@@ -871,6 +891,88 @@ script:
       - action: script.easee_mode_default
 
 automation:
+  # Replaces integrated battery-energy increments with counter increments as they arrive, preserving the estimate on resets.
+  - id: easee_reconcile_session_energy
+    alias: "Easee: reconcile session energy"
+    description: >-
+      Assumes Easee session energy is battery-side and approximately current on
+      arrival. Reanchors power integration on each changed reading without
+      modifying the raw integral or accumulated cost sampling.
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: state
+        entity_id: sensor.easee_control_charger_session_energy
+        id: counter
+      - trigger: homeassistant
+        event: start
+        id: startup
+    variables:
+      counter_kwh: >-
+        {{ trigger.to_state.state if trigger.id == 'counter' and trigger.to_state is not none
+           else states('sensor.easee_control_charger_session_energy') }}
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_smart_session_active
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.easee_session_energy_tracking_valid
+        state: "on"
+      - condition: template
+        value_template: "{{ is_number(counter_kwh) and counter_kwh | float >= 0 }}"
+    actions:
+      # Recheck queued runs so a previous session's late trigger cannot alter a newly armed session.
+      - condition: template
+        value_template: >-
+          {{ is_state('input_boolean.easee_smart_session_active', 'on') and
+             is_state('input_boolean.easee_session_energy_tracking_valid', 'on') and
+             (trigger.id != 'counter' or
+              as_timestamp(trigger.to_state.last_updated, 0) >=
+              as_timestamp(states('input_datetime.easee_session_started_at'), 0)) }}
+      - variables:
+          checkpoint: "{{ states('input_text.easee_session_energy_checkpoint') | from_json({}) }}"
+          integral_kwh: "{{ states('sensor.easee_charger_integrated_energy') }}"
+          efficiency: "{{ states('sensor.easee_planner_charging_efficiency') | float(-1) / 100 }}"
+      - if:
+          - condition: template
+            value_template: >-
+              {{ not (checkpoint is mapping and
+                      is_number(checkpoint.get('battery_kwh')) and checkpoint.get('battery_kwh') | float >= 0 and
+                      is_number(checkpoint.get('integrated_kwh')) and checkpoint.get('integrated_kwh') | float >= 0 and
+                      'counter_kwh' in checkpoint and
+                      (checkpoint.get('counter_kwh') is none or
+                       (is_number(checkpoint.get('counter_kwh')) and checkpoint.get('counter_kwh') | float >= 0)) and
+                      is_number(integral_kwh) and
+                      integral_kwh | float >= checkpoint.get('integrated_kwh') | float and
+                      0 < efficiency <= 1) }}
+        then:
+          - stop: Session energy checkpoint, integral, or efficiency is unavailable or reset
+            error: true
+      # Duplicate reports and startup restoration must not discard energy integrated since the last correction.
+      - if:
+          - condition: template
+            value_template: >-
+              {{ is_number(checkpoint.get('counter_kwh')) and
+                 counter_kwh | float == checkpoint.get('counter_kwh') | float }}
+        then:
+          - stop: The counter is unchanged; keep integrating from the existing anchor
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.easee_session_energy_checkpoint
+        data: >-
+          {% set live = checkpoint.get('battery_kwh') | float +
+            (integral_kwh | float - checkpoint.get('integrated_kwh') | float) * efficiency %}
+          {% set previous = checkpoint.get('counter_kwh') %}
+          {# A missing baseline or counter decrease starts a new counter segment without erasing already tracked energy. #}
+          {% set corrected = checkpoint.get('battery_kwh') | float + counter_kwh | float - previous | float
+            if is_number(previous) and counter_kwh | float > previous | float else live %}
+          {{ {'value': checkpoint | combine({
+            'battery_kwh': corrected | round(6),
+            'integrated_kwh': integral_kwh | float,
+            'counter_kwh': counter_kwh | float,
+            'last_correction_kwh': (corrected - live) | round(6)
+          }) | to_json} }}
+
   # Latches tracking off only when the session integral drops below its Start baseline, i.e. the integral itself was reset.
   # Easee session-counter resets, quiet power reports, and transient unavailable readings do not invalidate the estimate.
   - id: easee_validate_session_energy_tracking

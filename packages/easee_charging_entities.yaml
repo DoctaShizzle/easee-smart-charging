@@ -80,6 +80,10 @@ input_text:
   easee_session_energy_baseline_kwh:
     name: Easee Session Energy Baseline
     max: 32
+  # Restores the battery-energy anchor, matching power integral, and last accepted Easee counter together.
+  easee_session_energy_checkpoint:
+    name: Easee Session Energy Checkpoint
+    max: 255
   # Reports whether session meter-based cost sampling remains complete and usable.
   easee_session_cost_status:
     name: Easee Session Cost Tracking Status
@@ -207,6 +211,67 @@ template:
         icon: mdi:ev-plug-type2
 
   - sensor:
+      # Estimates battery energy since Smart Start, corrected by Easee updates under the unverified battery-side assumption.
+      - name: Easee Session Estimated Battery Energy
+        default_entity_id: sensor.easee_session_estimated_battery_energy
+        unique_id: easee_session_estimated_battery_energy
+        device_class: energy
+        state_class: measurement
+        unit_of_measurement: kWh
+        availability: >-
+          {% set checkpoint = states('input_text.easee_session_energy_checkpoint') | from_json({}) %}
+          {% set integral = states('sensor.easee_charger_integrated_energy') %}
+          {% set baseline = states('input_text.easee_session_energy_baseline_kwh') %}
+          {% set efficiency = states('sensor.easee_planner_charging_efficiency') | float(-1) / 100 %}
+          {{ is_state('input_boolean.easee_smart_session_active', 'on') and
+             is_state('input_boolean.easee_session_energy_tracking_valid', 'on') and
+             checkpoint is mapping and
+             is_number(checkpoint.get('battery_kwh')) and checkpoint.get('battery_kwh') | float >= 0 and
+             is_number(checkpoint.get('integrated_kwh')) and checkpoint.get('integrated_kwh') | float >= 0 and
+             'counter_kwh' in checkpoint and
+             (checkpoint.get('counter_kwh') is none or
+              (is_number(checkpoint.get('counter_kwh')) and checkpoint.get('counter_kwh') | float >= 0)) and
+             is_number(integral) and is_number(baseline) and
+             integral | float >= baseline | float and
+             integral | float >= checkpoint.get('integrated_kwh') | float and
+             0 < efficiency <= 1 }}
+        state: >-
+          {% set checkpoint = states('input_text.easee_session_energy_checkpoint') | from_json({}) %}
+          {% set integral = states('sensor.easee_charger_integrated_energy') %}
+          {% set efficiency = states('sensor.easee_planner_charging_efficiency') | float(-1) / 100 %}
+          {% if checkpoint is mapping and is_number(checkpoint.get('battery_kwh')) and
+                is_number(checkpoint.get('integrated_kwh')) and is_number(integral) and
+                integral | float >= checkpoint.get('integrated_kwh') | float and 0 < efficiency <= 1 %}
+            {{ (checkpoint.get('battery_kwh') | float +
+                (integral | float - checkpoint.get('integrated_kwh') | float) * efficiency) | round(6) }}
+          {% else %}
+            {{ none }}
+          {% endif %}
+        attributes:
+          counter_energy_basis: "battery-side assumption (unverified)"
+          checkpoint: "{{ states('input_text.easee_session_energy_checkpoint') | from_json({}) }}"
+          estimated_soc_percent: >-
+            {% set checkpoint = states('input_text.easee_session_energy_checkpoint') | from_json({}) %}
+            {% set integral = states('sensor.easee_charger_integrated_energy') %}
+            {% set baseline = states('input_text.easee_session_energy_baseline_kwh') %}
+            {% set efficiency = states('sensor.easee_planner_charging_efficiency') | float(-1) / 100 %}
+            {% if is_state('input_boolean.easee_smart_session_active', 'on') and
+                  is_state('input_boolean.easee_session_energy_tracking_valid', 'on') and
+                  checkpoint is mapping and is_number(checkpoint.get('battery_kwh')) and
+                  is_number(checkpoint.get('integrated_kwh')) and is_number(integral) and
+                  integral | float >= checkpoint.get('integrated_kwh') | float and
+                  is_number(baseline) and integral | float >= baseline | float and
+                  is_number(checkpoint.get('start_soc_percent')) and
+                  is_number(checkpoint.get('usable_capacity_kwh')) and
+                  checkpoint.get('usable_capacity_kwh') | float > 0 and 0 < efficiency <= 1 %}
+              {% set energy = checkpoint.get('battery_kwh') | float +
+                (integral | float - checkpoint.get('integrated_kwh') | float) * efficiency %}
+              {{ [[checkpoint.get('start_soc_percent') | float +
+                   energy / checkpoint.get('usable_capacity_kwh') | float * 100, 0] | max, 100] | min | round(1) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+
       # Mirrors the mapped charger status through a stable internal entity.
       - name: Easee Control Charger Status
         unique_id: easee_control_charger_status
@@ -231,7 +296,7 @@ template:
           {% set unit = state_attr(source, 'unit_of_measurement') %}
           {{ (value / 1000 if unit == 'W' else value) | round(6) }}
 
-      # Converts mapped session energy to kWh for dashboard display and plan diagnostics.
+      # Converts the mapped Easee counter to kWh for session-energy corrections and diagnostics.
       - name: Easee Control Charger Session Energy
         unique_id: easee_control_charger_session_energy
         device_class: energy

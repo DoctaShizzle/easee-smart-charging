@@ -43,6 +43,8 @@ While a Smart session is armed and the mode is Default, the controller follows t
 
 Selecting Boost or Solar only keeps the session armed but overrides the plan while selected, and hides the Smart Charging Session card (including Stop) until Default is selected again. The card is also hidden while the charger reports `disconnected` (no car plugged in); other statuses, including unavailable, keep it visible. An armed session survives a Home Assistant restart: the session flag, inputs, energy baseline, start time, and cost samples are restored, and a departure that passed during the restart stops the session at startup.
 
+The battery-energy estimate uses power integration at the configured efficiency between Easee counter updates. Each changed reading corrects that estimate immediately under the unverified assumption that Easee session energy is battery-side and approximately current when received. Delayed readings can move the estimate down or up; resets preserve tracked energy, and duplicate reports do not discard ongoing integration. Reaching the estimated battery goal pauses Default-mode charging without waiting for the next 15-minute plan. Actual car SoC is not measured; accumulated cost stays based on the separate raw AC integral.
+
 ## Proposed plans and cost estimates
 
 The proposal also refreshes when the selected vehicle profile or its calculated AC limit changes, including when those sensors become ready after startup; moving a slider is not required to clear an initialization-related warning.
