@@ -1,7 +1,7 @@
 # Easee Smart-Charging Design and Migration Plan
 
 - **Status:** Steps 1–4A accepted or complete; Steps 4B and 5 closed for now by the user on 2026-11-27 for the current single-charger installation. Stage 6A is next, pending a second charger on the same circuit.
-- **Version:** 1.8
+- **Version:** 1.9
 - **Last updated:** 2026-11-27
 - **Author:** Repository maintainers
 - **Scope:** Maintain the accepted Home Assistant controller, verify its server deployment, add provider-independent smart charging in gated phases, then extend control to multiple Easee chargers on one circuit with an optional persistent charger priority.
@@ -144,7 +144,7 @@ Vehicle AC ceilings are explicit profile values selected by the installed supply
 
 ### Mode and missing-data behavior
 
-- **Default / Smart:** With no active target, the weekly schedule remains a hard allowed window. With an active target, plan toward the requested SoC by departure; grid energy is allowed when required and feasible, and the planner may use slots outside the weekly window.
+- **Default / Smart:** With no active target, the weekly schedule selects the inside or outside current minimum; live surplus can charge the car in either period. With an active target, the plan replaces that minimum and may schedule grid energy outside the weekly window to reach the requested SoC by departure.
 - **Smart input loss:** If required tariff or forecast data is missing or stale, notify and return to existing scheduled behavior. The target is not guaranteed during fallback.
 - **Solar-only:** Best-effort progress without grid import; preserve the existing P1 and aggregate home-battery balancing behavior. If forecast data is missing, notify and retain the live no-grid control. Never fall back to a schedule that could import grid energy.
 - **Boost:** Charge immediately at the configured maximum, without tariff or forecast scheduling.
@@ -523,7 +523,7 @@ The 2026-11-23 follow-up also retained a maximum-delivery envelope and cost esti
 - [ ] Smart uses grid energy only as needed and feasible; missing tariff/forecast data notifies and returns to schedule.
 - [ ] Solar-only never imports from the grid, including when its forecast is missing.
 - [ ] Boost remains immediate and independent of planning.
-- [ ] No-target weekly schedule enforcement and existing P1/home-battery control remain intact.
+- [ ] With no target, the schedule selects the correct minimum and existing P1/home-battery control can use surplus outside the window.
 - [ ] Actual delivered energy updates remaining target energy and subsequent plans.
 
 **Operational checks carried into Step 5**
@@ -612,8 +612,9 @@ The 2026-11-23 follow-up also retained a maximum-delivery envelope and cost esti
 
   Two chargers use explicit, namespaced helpers and wrappers. Shared scripts take a charger key instead of duplicating logic.
 - **Determine each point's demand first.** Default uses its schedule minimum, or its Smart slot when armed; a reached Smart target on Default permits 0 A even when the other car charges. Missing planner inputs return only the affected Default point to its schedule. Preserve the [deployed schedule semantics](./supported-behavior.md): outside the window, surplus can still charge a Default car. Boost requests its configured current, subject to physical limits and contention. Solar only has no grid-funded minimum or fallback.
-- **Allocate residual solar once.** Use one snapshot of live P1, battery and charger powers. In watts, start with signed battery-adjusted net export (negative on import), add back the measured draw of the Solar-only points already consuming that surplus, subtract the export reserve, and floor at zero. Do not add back the Peugeot's grid-funded draw, allocate the same surplus again to Default, or grant solar current from the forecast alone. Convert grants to whole amps using each supported vehicle/supply/phase-mode profile; respect point, circuit and individual phase limits. If headroom or phase usage cannot be established, do not increase the affected grant. The contract is no *intentional* grid allocation, not zero transient import under a cloud or load step.
-- **Share only between eligible requests.** Give the single-car planner a per-slot capacity and forecast-PV budget; subtract assignments once before allocating to another point. A connected car without eligible demand does not halve the other's budget. Replan affected sessions on connect/disconnect and material changes to mode, eligibility, target completion or available capacity. Below two EV minimums, use stable, fair turns between competing eligible cars, not a switch every 10 seconds; show why a point is waiting.
+- **Allocate residual solar once.** From one snapshot, take signed battery-adjusted net export (negative on import), add back measured Solar-only draw and the surplus-driven portion of Default draw, subtract the export reserve, and floor at zero. For Default, count only measured watts above the schedule or Smart floor applicable when that draw was measured; never add back Boost or the floor itself. If a new grid-funded grant is not yet reflected in the snapshot, deduct its incremental watts before sharing the pool. Share the result fairly between eligible surplus requests in Balanced mode, regardless of which car already draws it. Forecast alone cannot grant live solar current. Convert grants to whole amps using supported vehicle/supply/phase-mode profiles; enforce point, circuit and individual phase limits. If headroom or phase usage is unknown, do not increase the affected grant. The contract is no *intentional* grid allocation, not zero transient import.
+- **Plan both deadlines together in Balanced mode.** Use one capacity and forecast-PV budget per slot. If both Smart targets can be met, preserve both before optimizing cost; revisit a tentative slot assignment rather than treating the first car's cheapest plan as fixed. Plug-in order must not turn a feasible pair into a missed deadline. Count each allocation once. Replan on connection, disconnection and material changes to demand, mode, delivery or capacity.
+- **Maximum is a request, not a reservation.** An infeasible Smart session requests its maximum until departure; it does not bypass arbitration. In Balanced mode protect capacity needed for still-achievable Smart deadlines, then share remaining contested capacity fairly between eligible requests, including Boost and best-effort Smart. Boost requests current immediately, not exclusive use of the circuit. A connected car with no eligible demand takes no share. Below two EV minimums, give competing eligible cars stable turns rather than switching every 10 seconds; show why a point waits.
 - **Writes and recovery.** Reuse the implemented circuit write-on-change, status/startup and five-minute refresh behavior for both types of limits. Apply and verify restrictive changes before permissive ones: establish the ID.3's local hold before opening the circuit for the Peugeot. A last-sent value is not confirmation. On stale inputs or an unconfirmed restriction, request the restrictive cap if reachable, withhold dependent increases, alert, and retry from fresh state. Do not assume a cloud outage stopped an already charging car.
 - **Point lifecycle and controls.** Vehicle, mode, SoC, departure, measured-energy baseline, costs, proposal and Arm/Stop belong to one point. Confirmed unplug resets only that point to Default and clears its session; recalculate for the other car. Clear the circuit only on the last confirmed disconnect. Unknown/unavailable is not unplugged. Scope phone actions to point **and plug-in session**; reject stale replies. Show mode, session and waiting reason on each card; bind the Shelly buttons and LEDs to one named point. Show shared circuit settings once.
 - **Cost attribution.** Sample shared P1 once per interval. Split the estimated EV share by each point's measured energy over the same interval; never count import twice. Mark an unresolved split unavailable if a contributing meter is missing. Label this as estimated cost, not proof of the physical source of a particular car's energy.
@@ -635,6 +636,9 @@ The 2026-11-23 follow-up also retained a maximum-delivery envelope and cost esti
 - [ ] Mode, Arm/Stop, notifications and delayed replies affect only the intended point and session.
 - [ ] Disconnecting one charger keeps the other charging. Disconnecting the last charger resets the circuit.
 - [ ] Plans fit shared PV and phase capacity in every slot; completion releases capacity, and low headroom gives stable turns without starvation.
+- [ ] In Balanced mode, two Smart sessions need one slot each. Both can use the cheap slot, which fits only one car; only the later car can use the dearer slot. Both targets are met in the plan in either plug-in order.
+- [ ] With Default already consuming the surplus and net export at zero, a newly eligible Solar-only point gets a fair share without reclaiming Default's floor. Repeat with a grid-funded floor increase not yet visible at the meter; no solar watt is granted twice.
+- [ ] Pair an infeasible Smart session first with a feasible deadline, then with Boost. Verify the deadline remains feasible in Balanced mode and the best-effort request does not monopolize capacity against Boost.
 - [ ] Cost estimates are per charger and not double-counted.
 - [ ] Traces show one writer, reductions confirmed before dependent increases, blocked increases on stale/failed writes, and safe reconciliation after restart/outage without continuous redundant writes.
 - [ ] A one-charger installation keeps its Step 5 behavior.

@@ -21,7 +21,7 @@ Boost and Solar only are session modes: after a stable disconnect, the system re
 - Solar only uses live feedback, not the Open-Meteo forecast. With a 0 A minimum it does not force a positive current floor, but the controller's periodic, ramp-limited response means this implementation should not be treated as a strict zero-grid-import guarantee during sudden changes.
 - An armed Smart session steers Default mode only. Boost and Solar only ignore the plan while selected.
 
-The hard schedule window for no-target operation and the strict Solar-only no-grid guarantee are target behaviors in the [migration plan](smart-charging-migration-plan.md) and [charging-mode ADR](adr/ADR-004-charging-mode-contract.md); they must not be assumed to be active until implemented and validated.
+The [migration plan](smart-charging-migration-plan.md) retains these Default schedule semantics for multiple chargers. Its Solar-only rule is no intentional grid allocation, not a guarantee of zero transient import.
 
 ## Planner observation
 

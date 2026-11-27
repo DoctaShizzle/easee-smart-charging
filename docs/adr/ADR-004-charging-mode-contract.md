@@ -4,10 +4,10 @@
 Accepted
 
 ## Context
-Smart scheduling must extend the existing charging modes without weakening the schedule-only default behavior, the Solar-only no-grid promise, or immediate Boost charging.
+Smart scheduling must extend the existing charging modes without losing Default's scheduled minimum and surplus following, the Solar-only no-grid intent, or immediate Boost requests.
 
 ## Decision
-- **Default / Smart:** With no active target session, retain the weekly schedule as a hard allowed charging window. With an active target, plan toward the requested SoC and departure time; grid energy is allowed when needed and feasible, and slots may be scheduled outside the weekly window.
+- **Default / Smart (clarified 2026-11-27):** With no active target session, the weekly schedule selects the inside or outside minimum. Live surplus may charge the car in either period. With an active target, the plan replaces the schedule minimum; grid energy is allowed when needed and feasible, including outside the weekly window.
 - **Missing Smart inputs:** Notify and return to existing scheduled behavior when required tariff or forecast data is unavailable. The target is not guaranteed during this fallback.
 - **Solar-only:** Make best-effort progress without importing from the grid and preserve the existing P1 and aggregate home-battery balancing behavior. If forecast data is unavailable, notify and keep the live no-grid control; never fall back to a schedule that could import grid energy.
 - **Boost:** Charge immediately at the configured maximum, without tariff or forecast scheduling.
@@ -46,7 +46,7 @@ The display label versus internal mode value (`Default` or `Smart`) remains an i
 **Created:** 2026-11-13
 **Author:** Project owner
 **Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
-**Constraints Referenced:** Solar-only must not import grid energy; Boost is immediate; no-target schedule remains a hard window.
+**Constraints Referenced:** Solar-only must not intentionally allocate grid energy; Boost requests current immediately; the no-target schedule selects a minimum rather than blocking surplus charging.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** High
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
