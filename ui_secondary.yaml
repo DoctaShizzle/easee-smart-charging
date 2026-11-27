@@ -9,9 +9,9 @@ cards:
       - {entity: sensor.easee_secondary_status, name: Charger Status}
       - {entity: sensor.easee_secondary_power, name: Power}
       - {entity: sensor.easee_secondary_charger_session_energy, name: Session Energy}
-      - {entity: sensor.easee_secondary_commanded_limit, name: Dynamic Current (last command)}
+      - {entity: sensor.easee_secondary_commanded_limit, name: Last current command}
       - {entity: sensor.easee_secondary_delivered_kwh, name: Energy since Smart session start}
-      - {entity: sensor.easee_secondary_estimated_cost, name: Accumulated cost (estimate)}
+      - {entity: sensor.easee_secondary_estimated_cost, name: Estimated session cost}
   - type: markdown
     content: >-
       {% set key = 'secondary' %}
@@ -19,7 +19,6 @@ cards:
       {% set priority = states('select.easee_charger_priority') %}
       {% set p = (state_attr('sensor.easee_circuit_installation','points') or []) | selectattr('key','eq',key) | first | default({}) %}
       {% set plan = (state_attr('sensor.easee_shared_plan','points') or {}).get(key,{}) %}
-      {% set mode = states('input_select.' ~ stem ~ 'mode') %}
       {% set status = states('sensor.' ~ stem ~ 'status') %}
       {% set active = is_state('input_boolean.' ~ stem ~ 'active','on') %}
       {% set reasons = state_attr('sensor.easee_shared_distribution','reasons') or {} %}
@@ -28,7 +27,7 @@ cards:
       {% set car = states('select.' ~ stem ~ 'vehicle') %}
       {% set powers = (profiles or {}).get(car,{}).get('max_ac_power_kw_by_supply_and_charger_mode',{}) %}
       {% set ceiling = powers.get(states('sensor.easee_site_electrical_system'),{}).get(states('input_select.' ~ stem ~ 'phase_mode')) %}
-      **{{ p.get('name',key) }}{{ ' ★ Priority' if priority == key else '' }}** · Mode: {{ mode }} · Smart: {{ plan.get('status','unavailable') if active else 'not armed' }}.
+      {% if priority == key %}★ Priority charger{% endif %}
 
       {% if car not in ['Select vehicle','unknown','unavailable'] %}
       {{ car }} AC ceiling: {{ (ceiling ~ ' kW') if is_number(ceiling) else 'not confirmed for this phase mode' }}.
@@ -44,15 +43,12 @@ cards:
       → {{ states('input_number.' ~ stem ~ 'target_soc') }}% by {{ states('input_datetime.' ~ stem ~ 'departure') }}.
       {% endif %}
 
-      {% if status not in ['charging','completed','ready_to_charge','awaiting_start','disconnected'] %}
-      Connection unconfirmed. Stop remains available for an armed session.
-      {% elif status != 'disconnected' and not is_state('input_select.easee_circuit_reconciliation','running') %}
-      Waiting for circuit reconciliation / confirmed limits.
-      {% elif status != 'disconnected' %}
-      Requested allocation: {{ reasons.get(key,'Waiting for the first shared allocation.') }}
+      {% if status in ['charging','completed','ready_to_charge','awaiting_start'] %}
+      {{ reasons.get(key,'Waiting for the first allocation.') if is_state('input_select.easee_circuit_reconciliation','running') else 'Waiting for the charging controller.' }}
       {% endif %}
 
-      {{ states('input_text.' ~ stem ~ 'feedback') }}
+      {% set feedback = states('input_text.' ~ stem ~ 'feedback') %}
+      {% if feedback not in ['Disconnected.','unknown','unavailable'] %}{{ feedback }}{% endif %}
 
       {% if active and plan.get('status') in ['ready','target_met','infeasible'] and is_number(plan.get('cost_eur')) %}
       Estimated remaining plan: **{{ plan.cost_eur | round(2) }} EUR**.
@@ -68,30 +64,54 @@ cards:
       {% endif %}
   - type: horizontal-stack
     cards:
-      - type: button
-        name: Default
-        icon: mdi:clock-outline
-        tap_action:
-          action: perform-action
-          perform_action: input_select.select_option
-          target: {entity_id: input_select.easee_secondary_mode}
-          data: {option: Default}
-      - type: button
-        name: Boost
-        icon: mdi:flash
-        tap_action:
-          action: perform-action
-          perform_action: input_select.select_option
-          target: {entity_id: input_select.easee_secondary_mode}
-          data: {option: Boost}
-      - type: button
-        name: Solar only
-        icon: mdi:white-balance-sunny
-        tap_action:
-          action: perform-action
-          perform_action: input_select.select_option
-          target: {entity_id: input_select.easee_secondary_mode}
-          data: {option: Solar only}
+      - type: vertical-stack
+        cards:
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_secondary_mode, state: Default}]
+            card:
+              type: button
+              name: "✓ Default"
+              icon: mdi:clock-outline
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_secondary_mode}, data: {option: Default}}
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_secondary_mode, state_not: Default}]
+            card:
+              type: button
+              name: Default
+              icon: mdi:clock-outline
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_secondary_mode}, data: {option: Default}}
+      - type: vertical-stack
+        cards:
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_secondary_mode, state: Boost}]
+            card:
+              type: button
+              name: "✓ Boost"
+              icon: mdi:flash
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_secondary_mode}, data: {option: Boost}}
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_secondary_mode, state_not: Boost}]
+            card:
+              type: button
+              name: Boost
+              icon: mdi:flash
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_secondary_mode}, data: {option: Boost}}
+      - type: vertical-stack
+        cards:
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_secondary_mode, state: Solar only}]
+            card:
+              type: button
+              name: "✓ Solar only"
+              icon: mdi:white-balance-sunny
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_secondary_mode}, data: {option: Solar only}}
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_secondary_mode, state_not: Solar only}]
+            card:
+              type: button
+              name: Solar only
+              icon: mdi:white-balance-sunny
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_secondary_mode}, data: {option: Solar only}}
   - type: conditional
     conditions:
       - condition: state
@@ -178,5 +198,5 @@ cards:
     hours_to_show: 6
     entities:
       - {entity: sensor.easee_secondary_power, name: Charger Power}
-      - {entity: sensor.easee_secondary_commanded_limit, name: Dynamic Current (last command)}
+      - {entity: sensor.easee_secondary_commanded_limit, name: Last current command}
       - {entity: input_select.easee_secondary_mode, name: Mode}

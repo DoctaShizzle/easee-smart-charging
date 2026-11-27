@@ -23,6 +23,20 @@ def visible(card, states):
 
 
 class PointCardTests(unittest.TestCase):
+    def test_only_selected_mode_has_checkmark_and_each_button_targets_its_point(self):
+        for key in ("primary", "secondary"):
+            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            entity = f"input_select.easee_{key}_mode"
+            for selected in ("Default", "Boost", "Solar only", "unavailable"):
+                buttons = [c for c in visible(card, {entity: selected})
+                           if c.get("tap_action", {}).get("perform_action") == "input_select.select_option"]
+                self.assertEqual(len(buttons), 3)
+                for b in buttons:
+                    action = b["tap_action"]
+                    mode = action["data"]["option"]
+                    self.assertEqual(action["target"]["entity_id"], entity)
+                    self.assertEqual(b["name"], ("✓ " if mode == selected else "") + mode)
+
     def test_station_and_shared_overview_use_native_card_headers(self):
         overview = yaml.safe_load((ROOT / "ui_overview.yaml").read_text(encoding="utf-8"))
         self.assertNotIn("script.easee_test_mode_notification", str(overview))
