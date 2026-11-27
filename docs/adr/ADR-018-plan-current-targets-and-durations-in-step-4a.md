@@ -1,5 +1,14 @@
 # ADR-018: Plan Settable Current Targets and Active Durations in Step 4A
 
+**Status:** Accepted
+
+## Current applicability
+
+Keep whole-amp grants with explicit active times. A small allocation may run briefly at or above the EV minimum; it must not be presented as a continuously settable subminimum current. Actual draw remains subject to shared capacity.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -47,18 +56,14 @@ This decision supersedes in part [ADR-017](ADR-017-phase-aware-minimum-current-f
 - [ADR-016: Observe real planner output before live control](ADR-016-observe-planner-before-live-control.md)
 - [ADR-017: Include phase-aware minimum-current floors in Step 4A](ADR-017-phase-aware-minimum-current-floor.md)
 
-## Implementation Notes
-- [x] Add per-slot target current, estimated power, active duration, and planned start/end fields.
-- [x] Handle partial current intervals and below-minimum energy allocations in the planner.
-- [x] Update the sensor state and Step 4A/4B documentation without adding a charger write path.
-- [ ] Validate the package in Home Assistant and review several days of actual-input history.
-- [ ] Apply the accepted schedule in Step 4B with measured-energy stopping/replanning and real-time feedback.
 
 ## Metadata
 **Created:** 2026-11-16
 **Author:** Repository maintainers
-**Related Design Docs:** [Smart-Charging Migration Plan](../smart-charging-migration-plan.md), [Algorithm and Data Flow](../algorithm.md)
+**Related Design Docs:** [Algorithm and Data Flow](../algorithm.md)
 **Constraints Referenced:** Whole-amp Easee limit; vehicle and site power ceilings; EV minimum-current threshold; partial-slot timing; read-only observation before actuation; measured-energy reconciliation; single Easee writer.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium
 **Effort Estimate:** Planner calculation is part of Step 4A; live application remains in Step 4B.
+
+</details>

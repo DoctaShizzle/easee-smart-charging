@@ -1,5 +1,14 @@
 # ADR-007: Use Manual Car Profiles and a Dashboard Session Form
 
+**Status:** Superseded in part
+
+## Current applicability
+
+Keep manual vehicle selection and SoC/departure entry, independently for each point. Vehicle choices come from the shared profiles; use explicit supported ceilings (ADR-011) and explicit Arm rather than a confirmation helper (ADR-013).
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Superseded in part by ADR-011 for the vehicle AC-ceiling schema and calculation and by ADR-013 for the session-input confirmation gate; the manual profile selection and session-form decisions remain accepted.
 
@@ -44,17 +53,14 @@ Until planner/controller integration is complete, Start only validates and recor
 - [ADR-004: Charging mode contract](ADR-004-charging-mode-contract.md)
 - [ADR-008: Home Assistant YAML first](ADR-008-home-assistant-yaml-first.md)
 
-## Implementation Notes
-- [x] Record the supplied usable capacities, onboard charger ratings and phase counts, and 3x220 V phase capabilities.
-- [x] Implement one static profile table and derive vehicle AC ceilings with one generic calculation.
-- [x] Add the manual session form, confirmation gate, validation, Start/Stop actions, and automatic confirmation invalidation when input/profile values change.
-- [ ] Validate the package and session lifecycle on Home Assistant; connect target behavior only in the later planner/controller phase.
 
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** No vehicle integrations; manual session setup; store onboard charger phase count separately from 3x220 V vehicle capability.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

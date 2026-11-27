@@ -1,0 +1,58 @@
+import unittest
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def visible(card, states):
+    if card.get("type") == "conditional":
+        for condition in card["conditions"]:
+            value = states.get(condition["entity"], "unknown")
+            wanted = condition.get("state", condition.get("state_not"))
+            matches = value in wanted if isinstance(wanted, list) else value == wanted
+            if matches != ("state" in condition):
+                return
+        yield from visible(card["card"], states)
+    else:
+        yield card
+        for child in card.get("cards", []):
+            yield from visible(child, states)
+
+
+class PointCardTests(unittest.TestCase):
+    def test_mode_arm_stop_and_edit_controls_follow_point_state(self):
+        for key in ("primary", "secondary"):
+            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            stem = "easee_" + key + "_"
+            for connection, active, status, latch, arm, stop, editable in [
+                ("disconnected", False, "ready", False, False, False, False),
+                ("charging", False, "unavailable", False, False, False, True),
+                ("charging", False, "infeasible", False, False, False, True),
+                ("charging", False, "departure_passed", False, False, False, True),
+                ("charging", False, "ready", False, True, False, True),
+                ("charging", False, "target_met", False, True, False, True),
+                ("unknown", True, "ready", False, False, True, True),
+                ("charging", True, "target_met", True, False, True, False),
+            ]:
+                with self.subTest(key=key, status=status, active=active, latch=latch):
+                    states = {f"sensor.{stem}status": connection, f"sensor.{stem}proposal": status,
+                              f"select.{stem}vehicle": "VW ID.3", f"input_select.{stem}mode": "Default",
+                              f"input_boolean.{stem}active": "on" if active else "off",
+                              f"input_boolean.{stem}target_reached": "on" if latch else "off"}
+                    cards = list(visible(card, states))
+                    actions = [c["tap_action"] for c in cards if c["type"] == "button"]
+                    self.assertEqual({a["data"]["option"] for a in actions
+                                      if a.get("target", {}).get("entity_id") == f"input_select.{stem}mode"},
+                                     {"Default", "Solar only", "Boost"})
+                    ops = {a["data"]["operation"] for a in actions if a["data"].get("key") == key}
+                    self.assertEqual("arm" in ops, arm)
+                    self.assertEqual("stop" in ops, stop)
+                    inputs = [e for c in cards if c["type"] == "entities" for e in c["entities"] if isinstance(e, str)]
+                    self.assertEqual(f"input_number.{stem}target_soc" in inputs, editable)
+                    self.assertEqual(f"input_datetime.{stem}departure" in inputs, editable)
+                    if active:
+                        self.assertNotIn(f"input_number.{stem}start_soc", inputs)
+                        self.assertNotIn(f"select.{stem}vehicle", inputs)

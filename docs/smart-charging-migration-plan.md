@@ -1,12 +1,14 @@
 # Easee Smart-Charging Design and Migration Plan
 
-- **Status:** Steps 1–4A accepted or complete; Steps 4B and 5 closed for now by the user on 2026-11-27 for the current single-charger installation. Stage 6A is next, pending a second charger on the same circuit.
-- **Version:** 1.9
+- **Status:** Steps 1–4A were accepted or completed; Steps 4B and 5 were closed for the single-charger installation. Stages 6A and 6B were implemented together in the repository. Live two-charger commissioning and acceptance remain open.
+- **Version:** 2.0
 - **Last updated:** 2026-11-27
 - **Author:** Repository maintainers
 - **Scope:** Maintain the accepted Home Assistant controller, verify its server deployment, add provider-independent smart charging in gated phases, then extend control to multiple Easee chargers on one circuit with an optional persistent charger priority.
 
-## Overview and current status
+This plan preserves phase history, including package names and handoffs as they stood at the time. For the deployed file layout and commissioning procedure, use the [installation guide](installation.md). Record live results against the Step 6 checklists below; local tests alone do not close them.
+
+## Migration history
 
 The migration has two goals: preserve the existing charging behavior in Home Assistant, then add tariff- and forecast-aware scheduling without weakening the P1 and aggregate home-battery live-control loop. The Home Assistant implementation of Step 1 was accepted, and the repository is organized into feature-specific packages. The user confirmed that deployment preflight passed and authorized Step 2 on 2026-11-15; the Home Assistant trace and configuration-check evidence remain on the server.
 
@@ -16,7 +18,7 @@ The Open-Meteo instantaneous-GTI request was checked against a public API sample
 
 The user reports that the single-charger setup works and accepts it as the Step 5 baseline. Once a second charger is commissioned on the same circuit, Stage 6A must prove that either point can be held independently before enabling mixed modes. One controller will own the shared circuit budget and enforce each point's cap; Easee will balance within those limits. Stage 6B adds persistent priority only between cars that are eligible to use the same capacity.
 
-## Current repository and deployment status
+## Single-charger repository and deployment baseline
 
 - [configuration.yaml](../configuration.yaml) is a paste-in package-loader reference, not a replacement for the server's full configuration.
 - [packages/easee_installation_inputs.yaml](../packages/easee_installation_inputs.yaml) centralizes static site mappings/current limits, site-supply, charger-mode, and vehicle selectors, amperage helpers, YAML-only PV values, defaults, and vehicle profile ceilings.
@@ -592,8 +594,8 @@ The 2026-11-23 follow-up also retained a maximum-delivery envelope and cost esti
 
 ### Step 6 — Multiple chargers on one circuit
 
-**Status:** Planned; not started. **Chunks:** C9, C10.
-**Phase boundary:** Start from the accepted single-charger Step 5 handoff. Stage 6A ends when several chargers on one circuit work under the existing circuit controller with Easee's native balancing. Stage 6B then adds a persistent priority and ends with live priority checks.
+**Status:** Implemented together; not yet accepted on hardware. **Chunks:** C9, C10.
+**Acceptance boundary:** Commission both capabilities on the same build. First verify independent point holds and recovery, then exercise Balanced and named-point priority. Leave each live check open until its result is observed.
 **Requirements:** R8, R12, R13.
 
 **Shared constraints**

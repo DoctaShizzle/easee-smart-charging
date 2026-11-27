@@ -1,5 +1,14 @@
 # ADR-006: Use Open-Meteo with a Simple Aggregate PV Model
 
+**Status:** Superseded in part
+
+## Current applicability
+
+Keep the aggregate PV model and instantaneous irradiance request. Orientation, DC capacity and inverter limit are installation inputs; the returned forecast is best effort, without a separate native-resolution gate (ADR-012).
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Superseded in part by [ADR-012](ADR-012-best-effort-open-meteo-forecast.md)
 
@@ -31,18 +40,14 @@ Live P1 and aggregate home-battery readings remain authoritative for immediate b
 - [ADR-003: Planner and live controller](ADR-003-planner-and-live-controller.md)
 - [ADR-005: Provider-neutral tariff inputs](ADR-005-provider-neutral-tariff-inputs.md)
 
-## Implementation Notes
-- [x] Record the supplied 9 kWp panel capacity and 8 kW AC inverter limit.
-- [x] Verify the `global_tilted_irradiance_instant` parameter and response shape against a public API sample; it returns timestamped irradiance in W/m².
-- [x] Expose unverified model resolution as best effort instead of claiming native 15-minute accuracy; the user accepts this limitation.
-- [ ] Load the adapter in Home Assistant and record the actual horizon for `zone.home`; keep the native-verification flag false unless source-model coverage is confirmed.
-- [x] Keep live P1 and aggregate home-battery balancing authoritative and the forecast disconnected from the controller.
 
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** No historical load/production data; 8 kW AC inverter cap; label unverified model resolution as best effort and do not claim native 15-minute data.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** High
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

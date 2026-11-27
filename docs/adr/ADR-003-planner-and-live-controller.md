@@ -1,4 +1,13 @@
-# ADR-003: Separate the 15-Minute Planner from Live Current Control
+sume# ADR-003: Separate the 15-Minute Planner from Live Current Control
+
+**Status:** Accepted
+
+## Current applicability
+
+The joint planner returns whole-amp windows; the controller grants current using live household readings, point eligibility and confirmed restrictions. Measured delivery, not a forecast slot, counts toward a target.
+
+<details>
+<summary>Original decision and rationale</summary>
 
 ## Status
 Accepted
@@ -32,15 +41,14 @@ During planner validation, test planner output without connecting it to the Ease
 - [ADR-005: Provider-neutral tariff inputs](ADR-005-provider-neutral-tariff-inputs.md)
 - [ADR-006: Open-Meteo and PV model](ADR-006-open-meteo-and-pv-model.md)
 
-## Implementation Notes
-- [x] Define and test the planner-to-controller energy-envelope interface. `sensor.easee_smart_charging_control` turns the plan's envelope into one floor/target/fallback decision; the controller stays the only Easee writer.
-- [x] Validate the planner offline before connecting it to the live controller (Step 3, then Step 4A observation accepted 2026-11-19).
 
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** Preserve P1 and aggregate home-battery live balancing; no second live writer.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** High
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

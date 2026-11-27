@@ -1,5 +1,14 @@
 # ADR-017: Include Phase-Aware Minimum-Current Floors in Step 4A
 
+**Status:** Superseded in part
+
+## Current applicability
+
+Validated vehicle/supply/phase profiles constrain energy-to-amps conversion. The output is a legal time window (ADR-018), not a fractional current floor or an observation sensor contract.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -42,18 +51,14 @@ Step 4A uses the latest solar forecast to rank intervals and the measured charge
 - [ADR-011: Store explicit vehicle AC ceilings by supply and charger mode](ADR-011-explicit-vehicle-ac-ceilings.md)
 - [ADR-016: Observe real planner output before live control](ADR-016-observe-planner-before-live-control.md)
 
-## Implementation Notes
-- [x] Add per-profile phase-count mappings for supported vehicle/supply/mode combinations.
-- [x] Calculate phase-aware slot current floors and cap planning power by the site current limit.
-- [x] Expose current as the observation sensor state and preserve energy/current details in attributes.
-- [ ] Validate the package in Home Assistant and review several days of actual-input history.
-- [ ] Integrate the accepted floor with real-time feedback only after Step 4A is accepted.
 
 ## Metadata
 **Created:** 2026-11-16
 **Author:** Repository maintainers
-**Related Design Docs:** [Smart-Charging Migration Plan](../smart-charging-migration-plan.md), [Algorithm and Data Flow](../algorithm.md)
+**Related Design Docs:** [Algorithm and Data Flow](../algorithm.md)
 **Constraints Referenced:** Phase-aware vehicle profiles; 230 V nominal phase conversion; read-only observation before actuation; measured-energy baseline; single Easee writer.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium
 **Effort Estimate:** Not independently estimated; implementation work is part of Step 4A.
+
+</details>

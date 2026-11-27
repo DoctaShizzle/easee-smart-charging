@@ -1,174 +1,82 @@
-# Installation Guide
+# Install the Easee circuit controller
 
-This guide deploys the Home Assistant packages, configures the site-specific inputs, and checks that the entities load. For user-visible behavior, see [Supported behavior](supported-behavior.md); for control calculations and adapter contracts, see [Algorithm and data flow](algorithm.md).
+This is one YAML/Jinja controller for **one Easee circuit**, with one card and one set of session helpers per charging point. The examples call the two points `primary` and `secondary`. These are **locations**, not cars. `primary` identifies the device used for circuit commands in the example; it does not give that car priority. No generator, custom Lovelace card, HACS dashboard plugin or Python service is required.
 
-## Requirements and safety
+## 1. Deploy one package directory
 
-- Home Assistant with the Easee integration and the `easee.set_circuit_dynamic_limit` action.
-- The Easee, P1 meter, and (if used) aggregate home-battery entities available in Home Assistant.
-- A Shelly Pro 2 and Home Assistant Companion App devices only if you want the optional physical controls and phone notifications.
-- A valid `zone.home` location if you want the Open-Meteo adapter to return a forecast.
+Stop active Smart sessions, back up the Home Assistant configuration, and disable competing charger automations and schedules. This controller must be the only writer on the circuit.
 
-Disable the Easee built-in schedule or set it to always allow charging; Home Assistant manages the dynamic current limit. Before enabling this setup, disable any previous Node-RED or duplicate Home Assistant Easee controller. Do not run competing control systems against the same charger.
+Copy **every YAML file in [packages](../packages)** into Home Assistant's `config/packages/`. Load that directory with `packages: !include_dir_named packages` under the existing `homeassistant:` key, as in [configuration.yaml](../configuration.yaml). That's the entire runtime. Don't deploy the root `ui_*.yaml` cards into packages.
 
-## 1. Load the packages
+Keep exactly one copy of each Easee package in the loaded directory. Remove Easee package files not present in the deployed set, preserve unrelated packages, and keep backups **outside** that directory.
 
-Copy this repository's `packages` directory into your Home Assistant configuration directory. Merge the package loader in [`configuration.yaml`](../configuration.yaml) into your existing server configuration:
+**Installer rule:** Put site, circuit and charger settings in [easee_installation_inputs.yaml](../packages/easee_installation_inputs.yaml). The only provider-specific exception is [easee_tariff_adapter.yaml](../packages/easee_tariff_adapter.yaml): it translates the power company's tariff schedules and price entities (`tariff_sources`) into the intervals used by the charging planner and cost calculations.
 
-```yaml
-homeassistant:
-  packages: !include_dir_named packages
-```
+For **one or two chargers**, deploy the [primary](../packages/easee_installation_point_primary.yaml) and [secondary](../packages/easee_installation_point_secondary.yaml) point packages unchanged. They declare runtime entities (mode, vehicle, SoC, departure, session state and sensors), not installer settings. The [session package](../packages/easee_charging_sessions.yaml) calculates the delivery and cost values those sensors display. Only copy a point package when adding a new point key.
 
-If `homeassistant:` already exists, add `packages:` under that section instead of adding a second root key. Keep your existing `automation: !include automations.yaml`, `script: !include scripts.yaml`, and `scene: !include scenes.yaml` entries. Do not replace the full server configuration with this repository's small `configuration.yaml` snippet, and do not duplicate the Easee template entities in the main configuration.
+## 2. Configure the installation
 
-Home Assistant merges package automation and template lists. Keep entity IDs unique across packages and any existing configuration.
+Edit [easee_installation_inputs.yaml](../packages/easee_installation_inputs.yaml). It is the installer's source of truth. No point IDs belong in the allocator or planner.
 
-## 2. Configure installation inputs
-
-Edit the site-specific mappings and static installation values in `packages/easee_installation_inputs.yaml`. Source mappings are represented by YAML-defined `input_text` entities unless noted otherwise.
-
-| Entity or setting | What to configure |
+| Scope | Configure |
 |---|---|
-| `input_text.easee_site_charger_device_id` | Easee device ID used by `easee.set_circuit_dynamic_limit`. Find it under **Settings -> Devices & Services -> Easee**, open the charger device, and copy the device ID from its URL. |
-| `input_text.easee_site_charger_status_entity` | Source entity reporting the charger's connection status. |
-| `input_text.easee_site_charger_power_entity` | Source charger-power entity in W or kW. |
-| `input_text.easee_site_charger_session_energy_entity` | Source session-energy entity in Wh or kWh. |
-| `input_text.easee_site_p1_power_entity` | P1 meter's instantaneous import/export power entity in W. Positive means importing; negative means exporting. |
-| `input_text.easee_site_home_batteries_power_entity` | One aggregate home-battery power entity in W. Positive means charging; negative means discharging. The current package assumes `sensor.home_batteries_power_import`; replace it if your aggregate sensor uses a different entity ID. |
-| `input_text.easee_site_shelly_device_id` | Shelly device ID included in `shelly.click` events. |
-| `input_text.easee_site_shelly_output_0_entity` / `input_text.easee_site_shelly_output_1_entity` | Shelly output switch entities used for the Solar-only and Boost indicators. |
-| `sensor.easee_site_electrical_system` | Set the template sensor's static YAML state to `3x220 V` or `3x400 V + N` to match the installed supply. This read-only sensor is not shown on the dashboard. |
-| `input_select.easee_site_charger_mode` | Select the mode currently configured on the Easee charger: `1-phase`, `Automatic`, or `3-phase`. This selector informs the vehicle ceiling lookup; it does not change the physical charger setting. |
-| `input_select.easee_session_vehicle` | Select the vehicle profile used for the current session. Add a selector option and a matching profile row together when adding a supported vehicle. |
+| **Site** | P1 instantaneous import power (W; import positive), aggregate home-battery power (W; charging positive), P1 cumulative import/export (`Wh` or `kWh`), electrical supply, vehicle profiles, PV DC capacity, inverter AC limit, household base load and estimated EV charging efficiency. Do not map a single battery if the reading should cover several. |
+| **Circuit** | In `sensor.easee_circuit_installation`, set `primary_key` to the actual circuit primary's inventory key. Its device ID is read from that point's record, not entered twice. Set `circuit_a` to a verified whole-amp limit safe on **every** line, not the sum of phase ratings. The allocator bounds the sum of point amps; the writer sends that circuit limit as `current_p1` without separate phase overrides. |
+| **Point** | One `dict(...)` record in `points`: `key`, `name`, HA Easee `device_id`, status, power (`W`/`kW`), session energy (`Wh`/`kWh`), dynamic **charger** limit (`A`) and maximum current `max_a`. Do not use the circuit-limit or offered-current sensor for the charger limit. |
+| **Controls** | The priority selector derives its options from enabled point keys and restores the user's preference. A disabled point cannot reserve capacity. Configure optional buttons and indicators in each point's `shelly` record. |
 
-The listed helpers and entity mappings are already defined by the packages; do not recreate them in the UI.
+In the same inputs file, set `max` on both `easee_circuit_setpoint_a` and `easee_circuit_limit_sent` to match `circuit_a` (for example, all three are `16` for a 16 A circuit). These helpers store the requested and last-sent circuit currents; their ranges do not replace the circuit limit or each charger's `max_a`.
 
-### Current limits, PV values, and vehicle profiles
+For a site without home batteries, set the circuit installation's `use_home_batteries` to `false` to use P1 alone for live surplus control. With the default `true`, a missing or stale battery reading holds charging; the controller does not silently assume zero battery power.
 
-The installation package currently defines a 32 A maximum charger current, a 6 A minimum EV start current, and the site's electrical system as static template-sensor values. Change these values in YAML if the installation differs.
+**The secondary device ID is deliberately invalid.** Before enabling Secondary, get its device ID from **Settings → Devices & services → Easee → device**, and copy its HA ID from the URL. Confirm the mapped source entities belong to that device. **Both chargers have exactly the same mapping fields in `points`.** There are no separate charger `input_text` mappings to rename or duplicate. Keep the primary's source entity names as they actually appear in Easee; they need not contain the word `primary`.
 
-PV capacity, inverter limit, household base load, and planner assumptions are YAML-only values in the attributes of `sensor.easee_installation_defaults`:
+With **two or more points**, open each Easee device's entity list, show disabled entities, select its **dynamic charger current limit** sensor and enable it. Wait for HA to load it, then map its exact entity ID in `limit_entity`. In Developer Tools, verify the state is a numeric limit in `A`, including at 0 A. `meter_max_age_s` and `charger_max_age_s` apply to reports, not the last time the numerical value changed. Verify reporting cadence and loss-of-connectivity behavior before changing thresholds. A disabled, unavailable, wrongly mapped or stale readback blocks increases and produces an **Easee shared charging held** notification naming the point. A successful command, an `input_number`, or zero instantaneous draw is **not** proof the limit took effect.
 
-| Attribute | Current value | Exposed read-only sensor |
-|---|---:|---|
-| `site_pv_capacity_kwp` | 9 kWp | `sensor.easee_site_pv_capacity` |
-| `site_pv_inverter_limit_kw` | 8 kW | `sensor.easee_site_pv_inverter_limit` |
-| `site_household_base_load_w` | 400 W | `sensor.easee_site_household_base_load` |
-| `planner_ev_ac_to_battery_efficiency_percent` | 90% initial estimate | `sensor.easee_planner_charging_efficiency` |
-| `planner_ev_target_energy_margin_kwh` | 0 kWh | `sensor.easee_planner_energy_reserve` |
+### Change the number of chargers
 
-The efficiency estimates how much of the AC energy delivered to the car is stored in the EV traction battery after onboard-charger and vehicle charging losses; it is not home-battery DC/AC conversion efficiency. At 90%, each 1 kWh measured at the charger contributes an estimated 0.9 kWh to the car battery.
+No per-charger wiring map is needed. The controller assumes the points may share lines: on a 32 A circuit, a 20 A grant to Primary leaves at most 12 A for Secondary. Keep the supply type and vehicle phase mode configured so the planner can convert amps to expected energy.
 
-The 1 kWh margin is extra energy stored in the EV battery above the requested target SoC, not a reserve for the home's batteries. It makes the planner aim up to 1 kWh beyond the requested battery-energy increase, but the goal is capped at 100% SoC. Both settings are installer-tunable estimates.
+**Optional automatic energy recovery:** If the point's mapped `energy_entity` measures cumulative charger-side AC energy for the current plug session, and its readings carry a stable, unique session ID, add `recovery_session_id_attribute='session_id'` to that point's `dict(...)` (substitute the actual attribute name). Confirm in Developer Tools that counter changes represent current, not backfilled, measurements and the ID changes for every new session. A device ID or charger serial number is **not** a session ID. Leave this option absent if the integration cannot supply that evidence. It is not required for normal Smart charging.
 
-The same defaults sensor contains the vehicle profile table. Each profile stores `usable_capacity_kwh` and `max_ac_power_kw_by_supply_and_charger_mode`; no phase-based ceiling is calculated. The current supported ceilings are:
-
-| Vehicle | 3x220 V, 1-phase | 3x220 V, Automatic | 3x220 V, 3-phase | 3x400 V + N, 1-phase | 3x400 V + N, Automatic | 3x400 V + N, 3-phase |
-|---|---:|---:|---:|---:|---:|---:|
-| VW ID.3 | 7.0 kW | 7.9 kW | Not configured | 7.4 kW | 11 kW | 11 kW |
-| Peugeot e-Expert | 7.0 kW | Not applicable | Not configured | 7.4 kW | 11 kW | 11 kW |
-
-The values are direct profile inputs for the vehicle, site supply, and Easee mode; update them if those installation conditions change. On 3x400 V + N, both profiles use 7.4 kW in 1-phase and 11 kW in Automatic or 3-phase. On the current 3x220 V supply, the e-Expert must use 1-phase; Automatic is not applicable and 3-phase is unconfigured for both vehicles. A null/unconfigured combination makes `sensor.easee_selected_vehicle_maximum_ac_power` unavailable, and session validation will reject that combination rather than estimating a ceiling.
-
-### Adjustable current settings
-
-The six UI-adjustable amperage helpers are seeded once from `sensor.easee_installation_defaults` by the controller package. Their current first-setup defaults are:
-
-| Helper | Range | First-setup default |
-|---|---:|---:|
-| `input_number.easee_inside_schedule_min_a` | 0-32 A | 6 A |
-| `input_number.easee_outside_schedule_min_a` | 0-32 A | 0 A |
-| `input_number.easee_solar_max_a` | 0-32 A | 32 A |
-| `input_number.easee_boost_max_a` | 0-32 A | 32 A |
-| `input_number.easee_solar_only_min_a` | 0-32 A | 0 A |
-| `input_number.easee_solar_only_max_a` | 0-32 A | 32 A |
-
-`input_boolean.easee_charging_settings_initialized` prevents the initializer from overwriting later UI changes. If this marker is already on during an upgrade and a helper is new or renamed, set that helper's desired value manually. A nonzero minimum of at least 6 A is a hard floor and may draw grid power.
-
-## 3. Create the weekly charging schedule
-
-In **Settings -> Devices & Services -> Helpers**, create one Schedule helper named **Easee Charging Schedule** with entity ID `schedule.easee_charging_schedule`. Configure its weekday and weekend time blocks in the weekly editor. It is the only schedule helper created in the UI; the tariff schedules are loaded from YAML.
-
-Set Home Assistant's timezone to `Europe/Brussels`. The tariff adapter evaluates its schedule blocks in the Home Assistant timezone.
-
-The three static tariff schedule entities are:
-
-| Entity | Weekday blocks | Weekend blocks |
+| Number | Inventory and priority | Packages and UI |
 |---|---|---|
-| `schedule.easee_tariff_peak` | 07:00-11:00, 17:00-22:00 | None |
-| `schedule.easee_tariff_off_peak` | 00:00-01:00, 11:00-17:00, 22:00-end of day | 00:00-01:00, 07:00-11:00, 17:00-end of day |
-| `schedule.easee_tariff_super_off_peak` | 01:00-07:00 | 01:00-07:00, 11:00-17:00 |
+| **One (current configuration)** | Leave `enabled=false` in the `secondary` point record. Configure Primary's real mappings. | Leave both point files in packages; unused helpers don't grant anything. Paste only the primary card. The writer uses the circuit limit alone; no local cap readback is required. If downsizing an existing circuit, take the removed point out of service and reconcile previous local limits first. |
+| **Two** | Fill both supplied records, then set `enabled=true` on the `secondary` point. | Both point packages and ready-to-paste cards are supplied. No copy/replace needed. |
+| **Add another** | Copy a point record, give it a unique lower-case key (letters, digits, underscores), and replace **all** device/entity mappings. Set `shelly=dict(enabled=false)` unless this point has its own Shelly. Priority updates automatically. | Copy [easee_installation_point_primary.yaml](../packages/easee_installation_point_primary.yaml) to e.g. `easee_installation_point_garage.yaml`. Replace **all** `primary` with `garage` and `Primary` with `Garage` in that copy, including entity IDs, `unique_id` and template lookups. Copy `ui_primary.yaml` with the same replacements. No loader, planner or controller edits. |
 
-These tariff bands are fixed YAML policy and are separate from the editable weekly charging schedule.
-The read-only `sensor.easee_current_tariff` reports the active band and is unavailable unless exactly one tariff schedule is active.
+For removal, stop the point's session, select `Balanced`, take the device out of service, disable its record and remove its dashboard card. An omitted device still physically operating on the same circuit is not an unmanaged spare: its draw is outside the planner's accounting. Change inventories with charging stopped, run HA configuration validation, then restart.
 
-## 4. Configure ENGIE and Open-Meteo sources
+## 3. Set up schedules, profiles and sources
 
-### ENGIE prices
+1. In **Settings → Devices & services → Helpers**, create a Schedule helper with ID `schedule.easee_charging_schedule`. Set the weekly charging windows. The separate YAML tariff schedules are not user charging windows.
+2. Set HA's timezone to `Europe/Brussels`. In the [ENGIE tariff adapter](../packages/easee_tariff_adapter.yaml), check `tariff_sources`: each band maps `import_entity` to its offtake price and `export_entity` to its injection price. Values must be numeric, use a supported EUR/kWh or cent/kWh unit and be no older than 48 hours. The same adapter defines when each band applies.
+3. Configure `zone.home`. The [solar adapter](../packages/easee_solar_adapter.yaml) requests 288 quarter-hour Open-Meteo irradiance samples. Check `sensor.easee_normalized_solar_forecast` for actual coverage; forecasts describe opportunities, not measured surplus.
+4. Select the correct vehicle and Easee phase mode **on each point card**, including for non-Smart use. The selector describes the physical charger setting; it does not change it. An unsupported profile is not permission to charge at a guessed limit. To add a vehicle, add its usable battery capacity, explicit per-supply/mode AC ceilings and confirmed phase counts in the installation file. Each point's vehicle choices are derived from that table.
+5. Check site current limits, weekly inside/outside settings, Boost maximum and solar ceilings. Solar-only has **no grid-funded floor**.
+6. For phone notifications, enable the Companion App notification permission and mobile device trackers that report `home`.
 
-Edit the six import/export source entity IDs directly in `packages/easee_tariff_adapter.yaml`; they are not configured through installation mapping helpers. Each source must be numeric, timestamped, no older than 48 hours, and use EUR/kWh or a supported cent/kWh unit. The adapter exposes the result through `script.easee_get_normalized_tariff_intervals`. The source integration's actual update cadence is not assumed.
+### Optional Shelly per charger
 
-### Solar forecast
+Primary uses the configured Shelly Pro 2. Secondary has `shelly=dict(enabled=false)` and needs no Shelly entity IDs. This setting disables only the physical buttons and indicators, not charging or dashboard controls.
 
-The REST sensor reads latitude and longitude from `zone.home`; ensure the Home Assistant zone has the correct location and that the server uses `Europe/Brussels`. The adapter requests instantaneous tilted irradiance at 15-minute intervals.
+To equip a point, copy Primary's `shelly` block into **that point**, set `enabled=true`, and replace `device` with the `device` value from its `shelly.click` event (not the Easee device ID). Set `solar_led` and `boost_led` to that Shelly's output switch entity IDs. Use a distinct device and two distinct outputs per enabled point. After restarting HA, press channel 1 for Solar only or channel 2 for Boost; verify only that point's mode changes. Change its mode back to Default on the dashboard and verify both indicators turn off.
 
-After loading the package, inspect `sensor.easee_normalized_solar_forecast` and `sensor.easee_open_meteo_raw_solar_forecast`. The normalized sensor shows the returned coverage in hours (for example, 72 hours); the raw sensor shows the sample count (for example, 288 samples). Check the actual start, end, and horizon for `zone.home`; use the returned forecast as best effort without manually verifying native model resolution.
+## 4. Install the dashboard (manual, stock Lovelace)
 
-The tariff and forecast adapters feed a read-only planner observation. It is not connected to the live charging controller; the existing controller remains the sole Easee writer.
+1. **Edit dashboard → Add card → Manual**. Paste [ui_overview.yaml](../ui_overview.yaml) **once**. It owns the persistent priority selection and circuit settings.
+2. Add another **Manual** card and paste [ui_primary.yaml](../ui_primary.yaml).
+3. If Secondary is installed, add another Manual card and paste [ui_secondary.yaml](../ui_secondary.yaml). For a new point, start from Primary and replace **both entity IDs and script arguments** using the key replacement above. Do not paste the overview inside each point card.
+4. After restarting, verify each card's status and mode correspond to its physical connector. Changing Secondary's mode must not change Primary's card. There is no installer-time or runtime card generator.
 
-### Planner observation
+## 5. Commission before unattended use
 
-After loading the planner package, `sensor.easee_smart_charging_plan` has the current interval's phase-aware whole-amp target current as its state in A. Its attributes retain planner status, inputs, source metadata, errors, and the full envelope with allocated AC energy, exact required current, target current/power, and planned active duration/start/end for each slot. Small allocations below the EV start-current rate use the minimum current for a shorter planned duration. It evaluates on session start/stop, normalized forecast updates, and every 15 minutes while a Smart session is active. Inspect it in Home Assistant Developer Tools or History; it is intentionally not added to the Lovelace card and remains read-only in Step 4A.
+With one connected, unarmed point, change the target and verify its proposed cost and peak refresh without arming it. Move the departure slider forward and back to zero: the original departure should return. Run **Easee: test phone mode choices (no charging changes)** with a registered phone at home and check for the persistent reply result. If a configured Shelly indicator is unavailable for 30 seconds, check the named switch in the persistent warning and verify the warning clears after recovery. No Shelly is required for a dashboard-only point.
 
-The Start script snapshots `sensor.easee_charger_integrated_energy` in `input_text.easee_session_energy_baseline_kwh` and initializes the restorable `input_text.easee_session_energy_checkpoint`. Confirm that the mapped charger power reports valid W or kW (Start requires a numeric reading; a steady value is fine) and that the integral updates every 10 seconds. `sensor.easee_session_estimated_battery_energy` integrates subsequent AC energy at the configured efficiency and corrects it on changed Easee session-counter readings. The counter is assumed battery-side and approximately current on arrival; both assumptions are unverified, and delayed reports can lower or raise the estimate. Counter resets preserve the estimate, duplicate reports do not reset integration, and missing reports leave power integration running. Accumulated cost continues using the raw integral independently.
+- Run **Developer Tools → YAML → Check configuration**, then restart. Check logs for duplicate IDs, missing includes, unavailable sensors or unrecognized actions. Verify the only active writer automation is `automation.easee_shared_circuit_writer` (check its automation ID/trace if HA generated a different entity ID). Neither the planner nor phone actions should call an Easee limit service.
+- With both points supervised, verify `easee.set_charger_dynamic_limit` can hold each point at **0 A while the other can charge**, in both directions. Check the actual readback on the held charger, then confirm it resumes without reauthorization. Verify circuit limits on every phase. Check cold start, reboot, a delayed/missing reading and cloud recovery. The writer must confirm restrictions before increasing another cap; losing connectivity does not stop existing draw. These checks are live installation work, not covered by repository tests.
+- Test Primary on Solar-only at night and Secondary on scheduled Default, then on Smart. Priority Primary must not reserve grid current. Test in reverse plug order, with daylight surplus, a household load step, a reached target, invalid forecast, and both deadlines competing. Unplug one point: the other's session must survive. With less headroom than two EV minimums, observe stable turns. Change priority, restart HA and verify restoration.
+- Check per-point delivered energy and approximate cost against actual readings, confirm phone actions address the right plug-in, and compare the planned vs actual departure outcome. Missing meter intervals are **not free energy**. Site P1 includes other household loads, so an EV cost estimate is not a bill.
+- If independent holds or recovery cannot be demonstrated, do not operate mixed modes. Take the unverified point out of service. For rollback, disable the new writer before restoring your HA backup; reconcile effective limits before resuming.
 
-Before deploying this change, stop any existing Smart session. After Home Assistant's configuration check and a restart, arm a new session to initialize its checkpoint, entering the car's SoC as read at the actual arming time rather than before any earlier charging. During the test, compare the car's SoC with `estimated_soc_percent` on `sensor.easee_session_estimated_battery_energy` in Developer Tools. Its `checkpoint` records the last counter, matching integral, corrected battery anchor, and last correction; the active plan's inputs also retain battery energy and its AC equivalent. Copy those attributes before Stop. A reset of the raw integral below its Start baseline still returns Smart control to the weekly schedule.
-
-With a connected car and no active session, use the two dashboard sliders to preview a proposed target SoC and later departure. Confirm the feasibility/cost preview changes with each control; Arm revalidates and accepts the current proposal only if the plan is ready or the target is already met. A proposal beyond available tariff or solar coverage must report unavailable, not feasible.
-
-The accumulated cost estimate uses `sensor.p1_meter_power_import_energy_import` and `sensor.p1_meter_power_import_energy_export`. Confirm both entities exist, report numeric cumulative energy in Wh or kWh, and have recent reports. The estimate samples every 15 minutes; a briefly unavailable or stale reading skips that sample, while counter decreases or no usable sample for over 45 minutes invalidate it. It attributes net whole-home P1 flow above the YAML household base load to the EV approximately, so it is not an exact EV bill and excludes the Belgian capacity tariff. Forward cost is a forecast using PV surplus above the household base load and does not guarantee that surplus.
-
-For the Step 4A observation period, confirm that an active session produces a usable plan with current tariff and forecast metadata, that target current, planned duration, and energy allocations are plausible for both full and partial intervals, that remaining and accumulated cost labels are clear, and that history refreshes over several days. The observer does not apply the plan to Easee; do not connect it to live control until the user accepts the history.
-
-## 5. Configure phone and Shelly controls (optional)
-
-For mode-choice notifications, each phone should run the Home Assistant Companion App, allow notifications, disable aggressive battery restrictions for the app, and have a Mobile App `device_tracker` that reports `home`. The automation discovers eligible phones; it does not require phone IDs in its YAML.
-
-For physical controls, configure the Shelly device ID and two output entity IDs in the installation package. The Shelly integration must emit `shelly.click` events for the configured device.
-
-## 6. Add the dashboard
-
-Open a Lovelace dashboard, choose **Edit dashboard -> Add card -> Manual**, and paste the contents of [`ui.yaml`](../ui.yaml). The card provides mode controls, charger readings, amperage settings, the weekly schedule, session inputs, vehicle AC limit, and site configuration. Tariff and forecast adapter entities are implementation details and are not displayed on the end-user card; inspect them through Home Assistant Developer Tools when validating the adapters.
-
-The session SoC, boolean, mode, datetime, and internal energy-baseline helpers are already defined in `packages/easee_charging_entities.yaml`; do not create them separately in the UI.
-
-## 7. Validate the deployment
-
-1. Run Home Assistant's configuration check, then restart or reload packages as appropriate.
-2. Review logs and persistent notifications. Confirm the package entities, three tariff schedules, session scripts, and forecast sensors exist.
-3. Confirm exactly one active Easee control setup is operating and that no legacy Node-RED writer remains enabled. Inspect a fresh trace for `easee_home_assistant_charging_controller`.
-4. Confirm the mapped charger, P1, and aggregate home-battery values are numeric and use the units/sign conventions documented above. For cost tracking, confirm both supplied cumulative P1 entities report Wh/kWh and recent timestamps.
-5. On a 3x220 V site, confirm the selected AC limit matches the selected vehicle/mode: 7.0 kW for either vehicle in 1-phase, 7.9 kW for the ID.3 in Automatic, and unavailable for the e-Expert in Automatic or either vehicle in the unconfigured 3-phase mode. Confirm the PV sensors show the configured values.
-6. Confirm all six tariff sources are available and fresh, and that `script.easee_get_normalized_tariff_intervals` loads.
-7. Wait for a forecast refresh, inspect its status and actual horizon, and keep native-resolution verification off unless established.
-8. Test feasible and infeasible slider proposals, explicit Arm acceptance, cost display, home-phone notifications, and the connected/disconnected/unavailable dashboard states described in [Supported behavior](supported-behavior.md). Arm revalidates but still does not apply target charging to Easee.
-9. During Step 4A, inspect `sensor.easee_smart_charging_plan` in History over several days and verify it remains read-only. The baseline controller remains the sole Easee writer.
-
-If a required live-control input is invalid, the controller reports it and skips a new charger write rather than using a default reading.
-
-## Package map
-
-| File | Responsibility |
-|---|---|
-| `configuration.yaml` | Package-loader snippet to merge into the server configuration. |
-| `packages/easee_installation_inputs.yaml` | Site mappings, electrical-system, charger-mode and vehicle selectors, amperage helpers/defaults, current limits, PV values, and vehicle profiles. |
-| `packages/easee_charging_entities.yaml` | Session helpers, internal energy-baseline helper, runtime mode and boolean helpers, and stable source wrappers. |
-| `packages/easee_mode_scripts.yaml` | Scripts that select the charging modes. |
-| `packages/easee_charging_controller_automations.yaml` | Live controller, disconnect reset, and one-time amperage initialization. |
-| `packages/easee_mode_controls_automations.yaml` | Shelly controls, mode LEDs, and Companion App mode-choice notifications. |
-| `packages/easee_tariff_adapter.yaml` | YAML tariff schedules, direct ENGIE source IDs, and normalized tariff response script. |
-| `packages/easee_smart_charging_logic.yaml` | Vehicle AC ceiling, session lifecycle, PV validation, and Open-Meteo forecast logic. |
-| `packages/easee_charging_planner.yaml` | Target-session energy planner, read-only input assembly, and planner-history sensor. |
-| `automations.yaml` | Standard list include for unrelated or standalone automations; keep the existing server include. |
-| `ui.yaml` | Manual Lovelace card. |
+**Reading current values:** `input_number.easee_circuit_setpoint_a` is a local circuit request; `input_number.easee_circuit_limit_sent` is the last issued circuit command. `input_number.easee_<key>_cap_sent` is the last issued **point** command. None is a measurement or an acknowledgement. Only the mapped Easee readback confirms an effective point cap.

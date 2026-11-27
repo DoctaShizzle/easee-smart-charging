@@ -1,0 +1,186 @@
+# Paste this complete card into a Manual card. Duplicate it and replace "secondary"
+# with the other registry key for other charging points. It uses only built-in Lovelace cards.
+type: vertical-stack
+cards:
+  - type: markdown
+    content: >-
+      {% set key = 'secondary' %}
+      {% set stem = 'easee_' ~ key ~ '_' %}
+      {% set priority = states('select.easee_charger_priority') %}
+      {% set p = (state_attr('sensor.easee_circuit_installation','points') or []) | selectattr('key','eq',key) | first | default({}) %}
+      {% set plan = (state_attr('sensor.easee_shared_plan','points') or {}).get(key,{}) %}
+      {% set mode = states('input_select.' ~ stem ~ 'mode') %}
+      {% set status = states('sensor.' ~ stem ~ 'status') %}
+      {% set active = is_state('input_boolean.' ~ stem ~ 'active','on') %}
+      {% set reasons = state_attr('sensor.easee_shared_distribution','reasons') or {} %}
+      {% set profiles = state_attr('sensor.easee_installation_defaults','vehicle_profiles') %}
+      {% set profiles = profiles | from_json({}) if profiles is string else profiles %}
+      {% set car = states('select.' ~ stem ~ 'vehicle') %}
+      {% set powers = (profiles or {}).get(car,{}).get('max_ac_power_kw_by_supply_and_charger_mode',{}) %}
+      {% set ceiling = powers.get(states('sensor.easee_site_electrical_system'),{}).get(states('input_select.' ~ stem ~ 'phase_mode')) %}
+      ### {{ p.get('name',key) }}{{ ' ★ Priority' if priority == key else '' }}
+
+      **{{ mode }}** · {{ status }} · Smart {{ plan.get('status','unavailable') if active else 'not armed' }}.
+
+      {% if car not in ['Select vehicle','unknown','unavailable'] %}
+      {{ car }} AC ceiling: {{ (ceiling ~ ' kW') if is_number(ceiling) else 'not confirmed for this phase mode' }}.
+      {% endif %}
+
+      {% if p and (state_attr('sensor.easee_circuit_installation','points') or []) | count > 1 %}
+      Point cap: last command **{{ states('input_number.' ~ stem ~ 'cap_sent') }} A**;
+      Easee last reported **{{ states(p.limit_entity) ~ ' A' if has_value(p.limit_entity) else 'unavailable' }}**.
+      {% endif %}
+
+      {% if active %}
+      {{ states('select.' ~ stem ~ 'vehicle') }}: {{ states('input_number.' ~ stem ~ 'start_soc') }}%
+      → {{ states('input_number.' ~ stem ~ 'target_soc') }}% by {{ states('input_datetime.' ~ stem ~ 'departure') }}.
+      {% endif %}
+
+      {% if status not in ['charging','completed','ready_to_charge','awaiting_start','disconnected'] %}
+      Connection unconfirmed. Stop remains available for an armed session.
+      {% elif status != 'disconnected' and not is_state('input_select.easee_circuit_reconciliation','running') %}
+      Waiting for circuit reconciliation / confirmed limits.
+      {% elif status != 'disconnected' %}
+      Requested allocation: {{ reasons.get(key,'Waiting for the first shared allocation.') }}
+      {% endif %}
+
+      {{ states('input_text.' ~ stem ~ 'feedback') }}
+
+      {% if active and plan.get('status') in ['ready','target_met','infeasible'] and is_number(plan.get('cost_eur')) %}
+      Estimated remaining plan: **{{ plan.cost_eur | round(2) }} EUR**.
+      {% if is_number(plan.get('grid_cost_eur')) and is_number(plan.get('solar_cost_eur')) %}
+      Grid cost: {{ plan.grid_cost_eur|round(2) }} EUR; forgone export value: {{ plan.solar_cost_eur|round(2) }} EUR.
+      {% endif %}
+      {% endif %}
+      {% if active and plan.get('status')=='infeasible' and is_number(plan.get('unmet_kwh')) %}
+      Best effort: {{ plan.unmet_kwh|round(2) }} kWh AC short of the request.
+      {% endif %}
+      {% if active and plan.get('status') in ['ready','target_met'] and is_number(plan.get('peak_grid_kw')) %}
+      Estimated peak EV grid power: **{{ plan.peak_grid_kw | round(2) }} kW**.
+      {% endif %}
+  - type: entities
+    show_header_toggle: false
+    entities:
+      - entity: sensor.easee_secondary_power
+        name: Charger power
+      - entity: sensor.easee_secondary_charger_session_energy
+        name: Charger session energy
+      - entity: sensor.easee_secondary_commanded_limit
+        name: Last commanded limit (not a measurement)
+      - entity: sensor.easee_secondary_delivered_kwh
+        name: Measured AC since Arm
+      - entity: sensor.easee_secondary_estimated_cost
+        name: Estimated cost (shared household meter, not a bill)
+  - type: horizontal-stack
+    cards:
+      - type: button
+        name: Default
+        icon: mdi:clock-outline
+        tap_action:
+          action: perform-action
+          perform_action: input_select.select_option
+          target: {entity_id: input_select.easee_secondary_mode}
+          data: {option: Default}
+      - type: button
+        name: Boost
+        icon: mdi:flash
+        tap_action:
+          action: perform-action
+          perform_action: input_select.select_option
+          target: {entity_id: input_select.easee_secondary_mode}
+          data: {option: Boost}
+      - type: button
+        name: Solar only
+        icon: mdi:white-balance-sunny
+        tap_action:
+          action: perform-action
+          perform_action: input_select.select_option
+          target: {entity_id: input_select.easee_secondary_mode}
+          data: {option: Solar only}
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: sensor.easee_secondary_status
+        state: [charging, completed, ready_to_charge, awaiting_start]
+      - condition: state
+        entity: input_boolean.easee_secondary_active
+        state: "off"
+    card:
+      type: vertical-stack
+      cards:
+        - type: entities
+          show_header_toggle: false
+          entities:
+            - select.easee_secondary_vehicle
+            - input_select.easee_secondary_phase_mode
+            - input_number.easee_secondary_start_soc
+            - input_number.easee_secondary_target_soc
+            - input_datetime.easee_secondary_departure
+            - input_number.easee_secondary_departure_delay
+        - type: markdown
+          content: >-
+            {% set e = 'sensor.easee_secondary_proposal' %}
+            **Proposed plan: {{ 'Departure in the past' if is_state(e,'departure_passed') else states(e) }}.** {{ state_attr(e,'reason') or '' }}
+            {% if states(e) in ['ready','target_met'] %}
+              {% if is_number(state_attr(e,'cost_eur')) %} Estimated cost: {{ state_attr(e,'cost_eur')|round(2) }} EUR.{% endif %}
+              {% if is_number(state_attr(e,'grid_cost_eur')) and is_number(state_attr(e,'solar_cost_eur')) %}
+                Grid cost: {{ state_attr(e,'grid_cost_eur')|round(2) }} EUR; forgone export value: {{ state_attr(e,'solar_cost_eur')|round(2) }} EUR.
+              {% endif %}
+              {% if is_number(state_attr(e,'peak_grid_kw')) %} Estimated peak EV grid power: {{ state_attr(e,'peak_grid_kw')|round(2) }} kW.{% endif %}
+            {% endif %}
+        - type: horizontal-stack
+          cards:
+            - type: button
+              name: Preview
+              icon: mdi:calendar-search
+              tap_action:
+                action: perform-action
+                perform_action: script.easee_point_session
+                data: {key: secondary, operation: preview}
+            - type: conditional
+              conditions:
+                - {condition: state, entity: select.easee_secondary_vehicle, state_not: Select vehicle}
+                - {condition: state, entity: sensor.easee_secondary_proposal, state: [ready, target_met]}
+              card:
+                type: button
+                name: Arm Smart
+                icon: mdi:car-clock
+                tap_action:
+                  action: perform-action
+                  perform_action: script.easee_point_session
+                  data: {key: secondary, operation: arm}
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: input_boolean.easee_secondary_active
+        state: "on"
+      - condition: state
+        entity: input_boolean.easee_secondary_target_reached
+        state: "off"
+    card:
+      type: entities
+      title: Adjust the armed target or departure
+      show_header_toggle: false
+      entities:
+        - input_number.easee_secondary_target_soc
+        - input_datetime.easee_secondary_departure
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: input_boolean.easee_secondary_active
+        state: "on"
+    card:
+      type: button
+      name: Stop Smart
+      icon: mdi:stop-circle-outline
+      tap_action:
+        action: perform-action
+        perform_action: script.easee_point_session
+        data: {key: secondary, operation: stop}
+  - type: history-graph
+    title: Charging power, last command and mode
+    hours_to_show: 6
+    entities:
+      - sensor.easee_secondary_power
+      - sensor.easee_secondary_commanded_limit
+      - input_select.easee_secondary_mode

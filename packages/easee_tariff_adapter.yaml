@@ -1,7 +1,4 @@
-# Static tariff policy and its provider-neutral interval response belong together.
-# The planner should call script.easee_get_normalized_tariff_intervals, not read provider sensors.
-
-# These tariff bands are independent of the mapped import and export price sources.
+# ENGIE tariff-band schedules (local Home Assistant time).
 schedule:
   easee_tariff_peak:
     name: Easee Tariff Peak
@@ -154,19 +151,14 @@ script:
         required: false
       end_at:
         name: Interval end
-        description: Optional ISO timestamp; defaults to the session departure helper.
-        required: false
+        description: Requested end timestamp for this point or metering interval.
+        required: true
     sequence:
       - variables:
           requested_start_ts: >-
             {{ as_timestamp(start_at | default(now(), true), 0) | int }}
           requested_end_ts: >-
-            {% if end_at is defined and end_at %}
-              {{ as_timestamp(end_at, 0) | int }}
-            {% else %}
-              {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) | int %}
-              {{ (departure_ts // 60) * 60 }}
-            {% endif %}
+            {{ as_timestamp(end_at | default(none), 0) | int }}
       - action: schedule.get_schedule
         target:
           entity_id:
@@ -175,27 +167,23 @@ script:
             - schedule.easee_tariff_super_off_peak
         response_variable: tariff_schedule_data
       - variables:
+          tariff_sources:
+            - band: peak
+              import_entity: sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_peak_offtake_price
+              export_entity: sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_peak_injection_price
+            - band: off_peak
+              import_entity: sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_off_peak_offtake_price
+              export_entity: sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_off_peak_injection_price
+            - band: super_off_peak
+              import_entity: sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_super_off_peak_offtake_price
+              export_entity: sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_super_off_peak_injection_price
           tariff_source_data: >-
-            {% set definitions = [
-              {
-                'band': 'peak',
-                'import_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_peak_offtake_price',
-                'export_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_peak_injection_price'
-              },
-              {
-                'band': 'off_peak',
-                'import_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_off_peak_offtake_price',
-                'export_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_off_peak_injection_price'
-              },
-              {
-                'band': 'super_off_peak',
-                'import_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_super_off_peak_offtake_price',
-                'export_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_super_off_peak_injection_price'
-              }
-            ] %}
             {% set ns = namespace(prices={}, errors=[]) %}
+            {% if tariff_sources | selectattr('band','defined') | map(attribute='band') | sort != ['off_peak','peak','super_off_peak'] %}
+              {% set ns.errors = ['Tariff adapter must map each of the three tariff bands exactly once'] %}
+            {% endif %}
             {% set max_source_age_seconds = 172800 %}
-            {% for definition in definitions %}
+            {% for definition in tariff_sources if not ns.errors %}
               {% set band_prices = namespace(values={}) %}
               {% for side in ['import', 'export'] %}
                 {% set entity = definition['import_entity'] if side == 'import' else definition['export_entity'] %}

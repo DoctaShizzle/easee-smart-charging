@@ -1,0 +1,45 @@
+# Paste once per circuit. Add ui_primary.yaml once per installed point.
+type: entities
+title: Shared charging circuit
+show_header_toggle: false
+entities:
+  - entity: select.easee_charger_priority
+    name: Priority (eligible demand only)
+  - entity: input_number.easee_circuit_setpoint_a
+    type: simple-entity
+    name: Requested circuit limit
+    tap_action: {action: none}
+    hold_action: {action: none}
+    double_tap_action: {action: none}
+  - entity: input_number.easee_circuit_limit_sent
+    type: simple-entity
+    name: Last circuit command (not a measured limit)
+    tap_action: {action: none}
+    hold_action: {action: none}
+    double_tap_action: {action: none}
+  - entity: input_select.easee_circuit_reconciliation
+    type: simple-entity
+    name: Limit confirmation
+    tap_action: {action: none}
+    hold_action: {action: none}
+    double_tap_action: {action: none}
+  - sensor.easee_shared_plan
+  - schedule.easee_charging_schedule
+  - sensor.easee_current_tariff
+  - input_number.easee_inside_schedule_min_a
+  - input_number.easee_outside_schedule_min_a
+  - input_number.easee_boost_max_a
+  - input_number.easee_solar_max_a
+  - input_number.easee_solar_only_max_a
+  - type: section
+    label: Installed site
+  - sensor.easee_site_electrical_system
+  - sensor.easee_site_pv_capacity
+  - sensor.easee_site_pv_inverter_limit
+  - sensor.easee_site_household_base_load
+  - type: button
+    name: Test phone mode choices (no charging changes)
+    action_name: Test
+    tap_action:
+      action: perform-action
+      perform_action: script.easee_test_mode_notification

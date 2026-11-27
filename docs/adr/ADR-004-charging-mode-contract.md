@@ -1,4 +1,13 @@
-# ADR-004: Define Charging Mode and Schedule Behavior
+se# ADR-004: Define Charging Mode and Schedule Behavior
+
+**Status:** Accepted
+
+## Current applicability
+
+Mode belongs to the point. An armed Default point may use a Smart floor; Boost requests immediate capacity but has no exclusive claim. Solar only has no grid-funded floor, even if prioritized.
+
+<details>
+<summary>Original decision and rationale</summary>
 
 ## Status
 Accepted
@@ -37,16 +46,14 @@ The display label versus internal mode value (`Default` or `Smart`) remains an i
 - [ADR-007: Manual car profiles and session UI](ADR-007-manual-car-profiles-and-session-ui.md)
 - [ADR-010: Separate schedule minima](ADR-010-separate-schedule-minima.md)
 
-## Implementation Notes
-- [x] The current controller retains Default, Boost, and Solar-only behavior.
-- [ ] Implement and validate target-session behavior and missing-data handling. Implemented in Step 4B (planned floor; schedule fallback with notification; 0 A hold after the target is reached; vehicle maximum when infeasible; auto-stop at departure). Home Assistant session validation is pending.
-- [ ] Resolve the display label versus internal mode value before changing the mode selector.
 
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** Solar-only must not intentionally allocate grid energy; Boost requests current immediately; the no-target schedule selects a minimum rather than blocking surplus charging.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** High
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

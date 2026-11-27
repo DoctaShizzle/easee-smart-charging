@@ -1,5 +1,14 @@
 # ADR-019: Spread Equal-Price Charging Over Available Time
 
+**Status:** Superseded
+
+## Current applicability
+
+Solar opportunity cost and import prices still inform allocation, but spreading a single car evenly over equal-price slots is not a contract of the joint planner. Feasibility, eligible priority and shared limits govern contested slots (ADR-021).
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -38,11 +47,9 @@ This supersedes the full-power interval-ranking decision in [ADR-015](ADR-015-of
 - [ADR-015: Implement the energy planner in YAML/Jinja](ADR-015-offline-yaml-energy-planner.md)
 - [ADR-018: Plan current targets and durations in Step 4A](ADR-018-plan-current-targets-and-durations-in-step-4a.md)
 
-## Implementation Notes
-- [x] Balance equally priced energy while preserving cheaper forecast opportunities.
-- [x] Normalize session departure seconds and test partial slots and whole-amp thresholds.
-- [ ] Validate the revised history with actual Home Assistant session data before Step 4B.
 
 ## Metadata
 **Created:** 2026-11-17  
-**Related Design Docs:** [Smart-Charging Migration Plan](../smart-charging-migration-plan.md), [Algorithm and Data Flow](../algorithm.md)
+**Related Design Docs:** [Algorithm and Data Flow](../algorithm.md)
+
+</details>

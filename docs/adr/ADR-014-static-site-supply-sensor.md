@@ -1,5 +1,14 @@
 # ADR-014: Represent Site Supply as a Static Installer Value
 
+**Status:** Accepted
+
+## Current applicability
+
+The electrical supply is a shared installation fact, not a dashboard choice. The phase-mode selection describes each physical charger; it does not reconfigure the device.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -29,10 +38,6 @@ Represent the installed electrical system with the read-only `sensor.easee_site_
 ## Related ADRs
 - [ADR-011: Store explicit vehicle AC ceilings by supply and charger mode](ADR-011-explicit-vehicle-ac-ceilings.md)
 
-## Implementation Notes
-- [x] Replace the supply input-select with a read-only static template sensor.
-- [x] Update profile lookups, session invalidation, the dashboard, and installation documentation.
-- [ ] Validate configuration after reloading the packages in Home Assistant.
 
 ## Metadata
 **Created:** 2026-11-16
@@ -42,3 +47,5 @@ Represent the installed electrical system with the read-only `sensor.easee_site_
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Low
 **Effort Estimate:** Not independently estimated.
+
+</details>

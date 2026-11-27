@@ -1,5 +1,14 @@
 # ADR-001: Port Current Behavior Before Smart Scheduling
 
+**Status:** Completed
+
+## Current applicability
+
+Porting the controller before adding scheduling was a sequencing decision, not an installer prerequisite. Validate the deployed circuit using the commissioning guide.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -29,15 +38,14 @@ Port and validate the existing charging behavior in Home Assistant before implem
 - [ADR-002: Direct Home Assistant controller cutover](ADR-002-direct-ha-controller-cutover.md)
 - [ADR-003: Planner and live controller](ADR-003-planner-and-live-controller.md)
 
-## Implementation Notes
-- [x] The Home Assistant baseline was implemented and accepted.
-- [ ] Smart-planner implementation remains gated by the migration plan.
 
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** Preserve current behavior before changing the algorithm; keep the active setup Home Assistant-only.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

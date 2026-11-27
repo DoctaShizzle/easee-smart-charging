@@ -1,5 +1,14 @@
 # ADR-020: Combine Plan Adjustment With a State-Aware UI
 
+**Status:** Superseded in part
+
+## Current applicability
+
+Keep user-selected targets and departures, an explicit Preview and revalidation on Arm. Each point has its own stock dashboard card and cost estimate; it does not require the original paired-slider or departure-offset mechanism.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -43,12 +52,9 @@ This supersedes only the no-user-facing-plan-display part of [ADR-016](ADR-016-o
 - [ADR-016: Observe real planner output before live control](ADR-016-observe-planner-before-live-control.md)
 - [ADR-019: Spread equal-price charging over available time](ADR-019-spread-equal-price-charging.md)
 
-## Implementation Notes
-- [x] Set proposal controls to target SoC from start SoC + 1% to 100% in 1% steps and a later-only departure delay in whole hours up to the solar forecast end (at most 24 hours), using template number sliders with dynamic bounds; planner coverage remains the effective forecast/tariff limit.
-- [x] Estimate forward cost from forecast gross-PV energy at export price and remaining energy at import price. Estimate accumulated cost from charger energy and clamped net whole-home P1 flow; reject stale/missing readings, resets, stale tariffs, and gaps over 30 minutes. This is approximate, not an EV-specific bill.
-- [x] Implement and locally test proposal previews, explicit revalidation on Arm, cost estimates, home-phone notifications, and reactive dashboard controls without an Easee write.
-- [ ] Retest several sessions in Home Assistant and obtain acceptance before Step 4B.
 
 ## Metadata
 **Created:** 2026-11-19  
-**Related Design Docs:** [Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
+
+</details>

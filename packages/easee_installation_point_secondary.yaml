@@ -1,0 +1,172 @@
+# Runtime entities for secondary. No site mappings or installation values to fill in.
+# All actions, accounting and cross-point decisions live in the shared packages.
+input_select:
+  easee_secondary_mode:
+    name: Secondary charging mode
+    options: [Default, Boost, Solar only]
+  easee_secondary_phase_mode:
+    name: Secondary charger phase mode (match the installed setting)
+    options: [1-phase, Automatic, 3-phase]
+input_boolean:
+  easee_secondary_active:
+    name: Secondary Smart session armed
+  easee_secondary_target_reached:
+    name: Secondary Smart target reached
+input_datetime:
+  easee_secondary_departure_reference:
+    name: Secondary departure before delay
+    has_date: true
+    has_time: true
+  easee_secondary_cap_requested_at:
+    name: Secondary last cap request
+    has_date: true
+    has_time: true
+  easee_secondary_departure:
+    name: Secondary departure
+    has_date: true
+    has_time: true
+input_number:
+  easee_secondary_departure_delay:
+    name: Secondary departure delay
+    min: 0
+    max: 24
+    step: 1
+    mode: slider
+    unit_of_measurement: h
+  easee_secondary_start_soc:
+    name: Secondary starting SoC
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+  easee_secondary_target_soc:
+    name: Secondary target SoC
+    min: 0
+    max: 100
+    step: 1
+    unit_of_measurement: "%"
+  easee_secondary_cap_sent:
+    name: Secondary last commanded cap
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+  easee_secondary_grid_floor_sent:
+    name: Secondary last commanded grid floor
+    min: 0
+    max: 32
+    step: 1
+    unit_of_measurement: A
+input_text:
+  easee_secondary_saved_vehicle:
+    name: Secondary saved vehicle
+    max: 100
+  easee_secondary_plug:
+    name: Secondary plug session token
+    initial: startup
+    max: 64
+  easee_secondary_meter_checkpoint:
+    name: Secondary armed AC baseline and high water (kWh)
+    max: 255
+  easee_secondary_feedback:
+    name: Secondary session feedback
+    max: 255
+template:
+  - select:
+      - name: Easee Secondary Vehicle
+        unique_id: easee_secondary_vehicle
+        options: >-
+          {% set profiles = state_attr('sensor.easee_installation_defaults','vehicle_profiles') %}
+          {% set profiles = profiles | from_json({}) if profiles is string else profiles %}
+          {{ ['Select vehicle'] + (profiles.keys() | list if profiles is mapping else []) }}
+        state: >-
+          {% set saved = states('input_text.easee_secondary_saved_vehicle') %}
+          {% set profiles = state_attr('sensor.easee_installation_defaults','vehicle_profiles') %}
+          {% set profiles = profiles | from_json({}) if profiles is string else profiles %}
+          {{ saved if profiles is mapping and saved in profiles else 'Select vehicle' }}
+        select_option:
+          - action: input_text.set_value
+            target: {entity_id: input_text.easee_secondary_saved_vehicle}
+            data: {value: "{{ option }}"}
+  - sensor:
+      - name: Easee Secondary Smart status
+        unique_id: easee_secondary_smart_status
+        state: >-
+          {% set p = (state_attr('sensor.easee_shared_plan','points') or {}).get('secondary',{}) %}
+          {{ p.get('status','inactive') if is_state('input_boolean.easee_secondary_active','on') and
+             is_state('input_select.easee_secondary_mode','Default') and
+             p.get('session_id')==as_timestamp(states.input_boolean.easee_secondary_active.last_changed,0) else 'inactive' }}
+        attributes:
+          session_id: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('secondary',{}).get('session_id') }}"
+      - name: Easee Secondary Status
+        unique_id: easee_secondary_status
+        state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('status', 'unknown') }}"
+      - name: Easee Secondary Power
+        unique_id: easee_secondary_power
+        unit_of_measurement: W
+        device_class: power
+        state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('power_w') }}"
+      - name: Easee Secondary Charger Session Energy
+        unique_id: easee_secondary_charger_session_energy
+        unit_of_measurement: kWh
+        device_class: energy
+        state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('meter') }}"
+      - name: Easee Secondary Commanded Limit
+        unique_id: easee_secondary_commanded_limit
+        unit_of_measurement: A
+        state: >-
+          {% set points = state_attr('sensor.easee_circuit_installation','points') or [] %}
+          {% set cmd = 'input_number.easee_circuit_limit_sent' if points|length==1 else 'input_number.easee_secondary_cap_sent' %}
+          {{ states(cmd)|float(none) if 'secondary' in points|map(attribute='key')|list else none }}
+      - name: Easee Secondary Delivered kWh
+        unique_id: easee_secondary_delivered_kwh
+        unit_of_measurement: kWh
+        device_class: energy
+        availability: "{{ is_number((state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('delivered')) }}"
+        state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('delivered') }}"
+      - name: Easee Secondary Estimated Cost
+        unique_id: easee_secondary_estimated_cost
+        unit_of_measurement: EUR
+        availability: "{{ is_number((state_attr('sensor.easee_point_cost_ledger','sample') or {}).get('c', {}).get('secondary')) }}"
+        state: "{{ (state_attr('sensor.easee_point_cost_ledger','sample') or {}).get('c', {}).get('secondary') }}"
+  - triggers:
+      - trigger: event
+        event_type: easee_point_preview
+        event_data: {key: secondary}
+    sensor:
+      - name: Easee Secondary Proposal
+        unique_id: easee_secondary_proposal
+        state: "{{ trigger.event.data.point.get('status','unavailable') }}"
+        attributes:
+          cost_eur: "{{ trigger.event.data.point.get('cost_eur') }}"
+          grid_cost_eur: "{{ trigger.event.data.point.get('grid_cost_eur') }}"
+          solar_cost_eur: "{{ trigger.event.data.point.get('solar_cost_eur') }}"
+          peak_grid_kw: "{{ 0 if trigger.event.data.point.get('status')=='target_met' else trigger.event.data.point.get('peak_grid_kw') }}"
+          reason: "{{ (trigger.event.data.point.get('errors') or []) | first | default('') }}"
+automation:
+  - id: easee_secondary_smart_warning
+    alias: "Easee: Secondary persistent Smart warning"
+    triggers:
+      - trigger: state
+        entity_id: sensor.easee_secondary_smart_status
+        to: infeasible
+        for: "00:01:00"
+      - trigger: state
+        entity_id: sensor.easee_secondary_smart_status
+        to: unavailable
+        for: "00:02:00"
+    actions:
+      - action: script.easee_point_session
+        data: {key: secondary, operation: warn, warning_status: "{{ trigger.to_state.state }}", warning_session: "{{ trigger.to_state.attributes.session_id }}"}
+  - id: easee_secondary_adjust_delay
+    alias: "Easee: Secondary departure delay"
+    mode: queued
+    triggers:
+      - {trigger: homeassistant, event: start, id: reset}
+      - {trigger: state, entity_id: input_boolean.easee_secondary_active, to: "off", id: reset}
+      - {trigger: state, entity_id: input_datetime.easee_secondary_departure, id: departure}
+      - {trigger: state, entity_id: input_number.easee_secondary_departure_delay, id: slider}
+      - {trigger: state, entity_id: sensor.easee_normalized_solar_forecast, id: forecast}
+    actions:
+      - action: script.easee_adjust_point_departure
+        data: {key: secondary, cause: "{{ trigger.id }}"}

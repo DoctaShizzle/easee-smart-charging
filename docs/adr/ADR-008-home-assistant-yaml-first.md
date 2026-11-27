@@ -1,5 +1,14 @@
 # ADR-008: Prefer Home Assistant YAML with a Limited Python Fallback
 
+**Status:** Accepted
+
+## Current applicability
+
+The deployed controller and planner use native Home Assistant YAML/Jinja. Python is used for local tests, not as a runtime component or installation generator.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -29,16 +38,14 @@ Use Home Assistant automations, scripts, helpers, and template entities wherever
 - [ADR-001: Port current behavior before smart scheduling](ADR-001-port-current-behavior.md)
 - [ADR-007: Manual car profiles and session UI](ADR-007-manual-car-profiles-and-session-ui.md)
 
-## Implementation Notes
-- [x] The active controller and supporting configuration use Home Assistant YAML.
-- [ ] Prototype the planner in YAML/Jinja and use Python only if the safety/testability gate fails.
-- [ ] Document any optional Python setup in the README.
 
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** YAML-first; no Node-RED runtime; document non-UI setup.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

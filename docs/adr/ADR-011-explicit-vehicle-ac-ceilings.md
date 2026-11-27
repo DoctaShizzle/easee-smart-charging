@@ -1,5 +1,14 @@
 # ADR-011: Store Explicit Vehicle AC Ceilings by Supply and Charger Mode
 
+**Status:** Superseded in part
+
+## Current applicability
+
+Keep explicit vehicle AC ceilings by supply and charger phase mode. The site supply is a read-only installation setting (ADR-014); each point has its own phase-mode selector. Unsupported combinations do not create an inferred grant.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Superseded in part by ADR-014 for the static site-supply representation; the explicit vehicle AC ceilings and charger-mode selector remain accepted.
 
@@ -54,19 +63,15 @@ These are explicit installation/profile inputs, not computed estimates. Recheck 
 - [ADR-007: Manual car profiles and a dashboard session form](ADR-007-manual-car-profiles-and-session-ui.md) - superseded in part for AC-ceiling modeling.
 - [ADR-009: Group Easee configuration with Home Assistant packages](ADR-009-home-assistant-packages.md)
 
-## Implementation Notes
-
-- [x] Add an Easee charger-mode selector to Home Assistant and the dashboard.
-- [x] Replace phase-derived ceilings with explicit profile lookups by supply and mode.
-- [x] Make unsupported profile combinations unavailable and reject them during session validation.
-- [ ] Validate the configured mode and selected ceiling on the target Home Assistant instance.
 
 ## Metadata
 
 **Created:** 2026-11-16  
 **Author:** Project owner  
-**Related Design Docs:** [Smart-charging migration plan](../smart-charging-migration-plan.md), [Algorithm and data flow](../algorithm.md), [Installation guide](../installation.md)  
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md), [Installation guide](../installation.md)
 **Constraints Referenced:** Use observed per-vehicle limits; do not infer unsupported phase behavior.  
 **Stakeholders:** Homeowner and repository maintainer  
 **Complexity:** Medium  
 **Effort Estimate:** Implemented as a profile-schema and Home Assistant selector change.
+
+</details>

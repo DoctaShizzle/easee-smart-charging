@@ -1,5 +1,14 @@
 # ADR-010: Configure Separate Inside- and Outside-Schedule Minima
 
+**Status:** Accepted
+
+## Current applicability
+
+The weekly schedule selects the inside or outside minimum for Default without an active plan. The outside window is not a prohibition on surplus charging. A minimum requests capacity; it cannot override circuit limits or another protected allocation.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -30,16 +39,14 @@ Use `input_number.easee_inside_schedule_min_a` while the weekly schedule is acti
 - [ADR-004: Charging mode contract](ADR-004-charging-mode-contract.md)
 - [ADR-009: Home Assistant packages](ADR-009-home-assistant-packages.md)
 
-## Implementation Notes
-- [x] The helper ID is `input_number.easee_inside_schedule_min_a`.
-- [x] The outside helper is `input_number.easee_outside_schedule_min_a` and defaults to 0 A.
-- [x] The existing initialization marker initializes both helpers.
 
 ## Metadata
 **Created:** 2026-11-15
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** Preserve existing 0 A outside default; reuse the charging-settings initialization marker.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Low
 **Effort Estimate:** Implemented as part of the controller and dashboard update.
+
+</details>

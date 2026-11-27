@@ -1,5 +1,14 @@
 # ADR-009: Group Easee Configuration with Home Assistant Packages
 
+**Status:** Accepted
+
+## Current applicability
+
+Load the complete [packages directory](../../packages). Set site and circuit values and point mappings in `easee_installation_inputs.yaml`; the named `easee_installation_point_*.yaml` packages declare runtime entities and need no site-specific configuration. Dashboard cards stay outside packages. Provider-specific tariff configuration belongs in the adapter (ADR-005).
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -32,16 +41,14 @@ Keep the server's unrelated automations, scripts, and templates in their existin
 - [ADR-008: Home Assistant YAML first](ADR-008-home-assistant-yaml-first.md)
 - [ADR-010: Separate schedule minima](ADR-010-separate-schedule-minima.md)
 
-## Implementation Notes
-- [x] Installation mappings/defaults, runtime entities, and controller/tariff/session logic are separated into focused packages.
-- [x] The repository `configuration.yaml` remains a package-loader reference, not a replacement server configuration.
-- [ ] Verify the target server has no duplicate legacy Easee controller or entity definitions.
 
 ## Metadata
 **Created:** 2026-11-15
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** One root key per domain per YAML file; preserve unrelated automations and templates; keep the configuration portable.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

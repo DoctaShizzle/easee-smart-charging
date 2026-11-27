@@ -1,0 +1,847 @@
+# Optional shared-circuit package. No charger or circuit service calls.
+template:
+  # Left-hand integral: keep the measured watts until the next report. Each row
+  # carries its continuity epoch. Never bridge a missing/stale report or HA restart.
+  - triggers:
+      - trigger: event
+        event_type: easee_shared_point_power
+        id: power
+      - trigger: time_pattern
+        seconds: "/30"
+        id: tick
+      - trigger: homeassistant
+        event: start
+        id: restart
+    sensor:
+      - name: Easee Point Power Integrals
+        unique_id: easee_point_power_integrals
+        state: "{{ now().isoformat() }}"
+        attributes:
+          traces: >-
+            {% set ts = as_timestamp(now()) %}
+            {% set old = this.attributes.get('traces', {}) if this is defined else {} %}
+            {% set event = trigger.event.data if trigger.id == 'power' and trigger.event is defined else {} %}
+            {% set limit = state_attr('sensor.easee_circuit_installation','charger_max_age_s') | float(300) %}
+            {% set ns = namespace(rows={}) %}
+            {% for p in state_attr('sensor.easee_circuit_installation','points') or [] %}
+              {% set sampled = event.get('entity') == p.power_entity %}
+              {% set raw = event.value if sampled else states(p.power_entity) %}
+              {% set unit = event.unit if sampled else state_attr(p.power_entity,'unit_of_measurement') %}
+              {% set reported = event.ts if sampled else
+                   (as_timestamp(states[p.power_entity].last_reported,0) if has_value(p.power_entity) else 0) %}
+              {% set w = raw | float * (1000 if unit == 'kW' else 1) if unit in ['kW','W'] and
+                   is_number(raw) and raw | float >= 0 and 0 <= ts-reported <= limit else none %}
+              {% set prior = old.get(p.key, {}) %}
+              {% set continuous = trigger.id != 'restart' and prior.get('source') == p.power_entity and
+                   is_number(prior.get('w')) and is_number(w) and 0 <= ts-prior.ts <= limit and
+                   reported - prior.reported <= limit %}
+              {% set energy = prior.kwh + prior.w * (ts-prior.ts) / 3600000 if continuous else 0 %}
+              {% set ns.rows = dict(ns.rows, **{p.key: dict(kwh=energy, ts=ts, reported=reported, w=w,
+                   epoch=prior.epoch if continuous else ts, source=p.power_entity)}) %}
+            {% endfor %}
+            {{ ns.rows }}
+
+  # Trigger-based sensor state and attributes are restored together. A long inventory
+  # belongs in an attribute, not a 255-character helper or sensor state.
+  - triggers:
+      - trigger: event
+        event_type: easee_shared_cost_sample
+    sensor:
+      - name: Easee Point Cost Ledger
+        unique_id: easee_point_cost_ledger
+        state: "{{ trigger.event.data.revision }}"
+        attributes:
+          sample: "{{ trigger.event.data.sample }}"
+  - sensor:
+      - name: Easee Point Readings
+        unique_id: easee_point_readings
+        state: "{{ (state_attr('sensor.easee_circuit_installation', 'points') or []) | length }}"
+        attributes:
+          points: >-
+            {% set ns = namespace(points={}) %}
+            {% set max_age = state_attr('sensor.easee_circuit_installation', 'charger_max_age_s') | float(300) %}
+            {% for p in state_attr('sensor.easee_circuit_installation', 'points') or [] %}
+              {% set unit = state_attr(p.energy_entity, 'unit_of_measurement') %}
+              {% set raw = states(p.energy_entity) %}
+              {% set age = as_timestamp(now()) - as_timestamp(states[p.energy_entity].last_reported, 0)
+                 if has_value(p.energy_entity) else max_age + 1 %}
+              {% set meter = raw | float / (1000 if unit == 'Wh' else 1)
+                 if unit in ['kWh','Wh'] and is_number(raw) and raw | float >= 0 and 0 <= age <= 1800 else none %}
+              {% set status_age = as_timestamp(now()) - as_timestamp(states[p.status_entity].last_reported, 0)
+                 if has_value(p.status_entity) else max_age + 1 %}
+              {% set status = states(p.status_entity) if 0 <= status_age <= max_age else 'unknown' %}
+              {% set checkpoint = states('input_text.easee_' ~ p.key ~ '_meter_checkpoint') | from_json({}) %}
+              {% set attr = p.get('recovery_session_id_attribute') %}
+              {% set sid = state_attr(p.energy_entity,attr) if attr else none %}
+              {% set identity = sha256([p.device_id,p.energy_entity,attr,sid]|to_json) if
+                 (sid is string or sid is integer) and sid|string|trim not in ['','unknown','unavailable'] else none %}
+              {% set row = (state_attr('sensor.easee_point_power_integrals','traces') or {}).get(p.key,{}) %}
+              {% set elapsed = as_timestamp(now()) - row.get('ts',0) %}
+              {% set ac = row.kwh + row.w * elapsed / 3600000 if is_number(row.get('w')) and
+                   0 <= elapsed <= max_age and as_timestamp(now()) - row.reported <= max_age else none %}
+              {% set valid = is_state('input_boolean.easee_' ~ p.key ~ '_active','on') and
+                 checkpoint is mapping and is_number(checkpoint.get('b')) and is_number(checkpoint.get('h')) and
+                 is_number(ac) and row.epoch == checkpoint.get('epoch') and ac >= checkpoint.b >= 0 and
+                 meter is not none and meter >= checkpoint.h >= 0 and
+                 (not checkpoint.get('id') or checkpoint.id == identity) %}
+              {% set ns.points = dict(ns.points, **{p.key: {'status': status, 'meter': meter,
+                 'power_w':row.get('w') if ac is not none else none,
+                 'recovery_id':identity, 'delivered': ((ac - checkpoint.b + checkpoint.get('offset',0)) | round(6)) if valid else none}}) %}
+            {% endfor %}
+            {{ ns.points }}
+
+script:
+  easee_test_mode_notification:
+    alias: "Easee: test phone mode choices (no charging changes)"
+    mode: single
+    sequence:
+      - variables:
+          prefix: "EASEE_TEST_{{ now().strftime('%Y%m%d%H%M%S%f') }}"
+      - action: script.easee_point_notify
+        data:
+          key: test
+          notification_tag: easee_mode_test
+          title: Easee mode notification test
+          message: Choose a mode within ten minutes. Charging will not change.
+          choices:
+            - {title: Default, action: "{{ prefix ~ 'Default' }}"}
+            - {title: Boost, action: "{{ prefix ~ 'Boost' }}"}
+            - {title: Solar only, action: "{{ prefix ~ 'Solar only' }}"}
+        response_variable: recipients
+      - wait_for_trigger:
+          - trigger: event
+            event_type: mobile_app_notification_action
+            event_data: {action: "{{ prefix ~ 'Default' }}"}
+            id: Default
+          - trigger: event
+            event_type: mobile_app_notification_action
+            event_data: {action: "{{ prefix ~ 'Boost' }}"}
+            id: Boost
+          - trigger: event
+            event_type: mobile_app_notification_action
+            event_data: {action: "{{ prefix ~ 'Solar only' }}"}
+            id: Solar only
+        timeout: "00:10:00"
+        continue_on_timeout: true
+      - action: script.easee_point_notify
+        data: {key: test, title: Easee, message: clear_notification, notification_tag: easee_mode_test, recipient_services: "{{ recipients.services }}"}
+      - action: persistent_notification.create
+        data:
+          notification_id: easee_mode_choice_test_result
+          title: Easee mode notification test
+          message: "{{ 'Received: ' ~ wait.trigger.id if wait.completed else 'No reply within ten minutes.' }} Charging was not changed."
+  easee_adjust_point_departure:
+    alias: "Easee: apply a point's departure delay"
+    mode: queued
+    sequence:
+      - condition: template
+        value_template: >-
+          {{ key in ((state_attr('sensor.easee_circuit_installation','points') or [])|map(attribute='key')|list) }}
+      - variables:
+          departure: "input_datetime.easee_{{ key }}_departure"
+          reference: "{{ departure }}_reference"
+          slider: "input_number.easee_{{ key }}_departure_delay"
+          entered: "{{ state_attr(departure,'timestamp')|int(0) }}"
+          current: "{{ entered // 60 * 60 }}"
+          base: "{{ state_attr(reference,'timestamp')|int(0) }}"
+          hours: "{{ states(slider)|int(0) }}"
+          horizon: "{{ as_timestamp(state_attr('sensor.easee_normalized_solar_forecast','forecast_end_utc'),0)|int }}"
+          reset: "{{ cause=='reset' or base<=0 or (cause=='departure' and current!=base+hours*3600) }}"
+          bounded: "{{ 0 if reset else [hours,24,[(horizon-base)//3600,0]|max if horizon>0 else 24]|min }}"
+      - condition: template
+        value_template: "{{ current>0 }}"
+      - if: "{{ entered != current }}"
+        then:
+          - action: input_datetime.set_datetime
+            target: {entity_id: "{{ departure }}"}
+            data: {timestamp: "{{ current }}"}
+      - condition: template
+        value_template: "{{ is_state('input_boolean.easee_' ~ key ~ '_active','off') }}"
+      - if: "{{ reset }}"
+        then:
+          - action: input_datetime.set_datetime
+            target: {entity_id: "{{ reference }}"}
+            data: {timestamp: "{{ current }}"}
+      - if: "{{ bounded!=hours }}"
+        then:
+          - action: input_number.set_value
+            target: {entity_id: "{{ slider }}"}
+            data: {value: "{{ bounded }}"}
+      - if: "{{ not reset and current!=base+bounded*3600 }}"
+        then:
+          - action: input_datetime.set_datetime
+            target: {entity_id: "{{ departure }}"}
+            data: {timestamp: "{{ base+bounded*3600 }}"}
+  easee_point_notify:
+    alias: "Easee: notify phones at home about one point"
+    mode: parallel
+    sequence:
+      - variables:
+          services: >-
+            {% set ns = namespace(ids=[]) %}
+            {% for id in integration_entities('mobile_app') if id.startswith('device_tracker.') and is_state(id, 'home') %}
+              {% set name = device_attr(id, 'name') %}
+              {% if name %}{% set ns.ids = ns.ids + ['notify.mobile_app_' ~ slugify(name)] %}{% endif %}
+            {% endfor %}
+            {{ ns.ids | unique | list }}
+      - repeat:
+          for_each: "{{ recipient_services | default(services) }}"
+          sequence:
+            - action: "{{ repeat.item }}"
+              continue_on_error: true
+              data:
+                title: "{{ title }}"
+                message: "{{ message }}"
+                data:
+                  tag: "{{ notification_tag | default('easee_' ~ key ~ ('_mode' if choices is defined else '_session')) }}"
+                  group: "easee_{{ key }}_charging"
+                  url: /lovelace/laden
+                  clickAction: /lovelace/laden
+                  actions: "{{ choices | default([]) }}"
+      - variables:
+          sent_to: "{{ dict(services=recipient_services|default(services)) }}"
+      - stop: Phone delivery attempted
+        response_variable: sent_to
+
+  easee_clear_point_prompt:
+    alias: "Easee: remove this connection's phone prompt"
+    mode: parallel
+    max: 100
+    sequence:
+      - wait_template: "{{ not is_state('input_text.easee_' ~ key ~ '_plug',token) }}"
+        timeout: "24:00:00"
+        continue_on_timeout: true
+      # Never erase a newer connection's prompt, which uses the same point tag.
+      - condition: template
+        value_template: >-
+          {% set current = states('input_text.easee_' ~ key ~ '_plug') %}
+          {{ current==token or not current.startswith('p-') }}
+      - action: script.easee_point_notify
+        data: {key: "{{ key }}", title: Easee, message: clear_notification, notification_tag: "easee_{{ key }}_mode", recipient_services: "{{ services }}"}
+
+  easee_point_sample_cost:
+    alias: "Easee: split one whole-home P1 interval between all enabled points"
+    mode: queued
+    max: 30
+    sequence:
+      - variables:
+          registry: "{{ state_attr('sensor.easee_circuit_installation', 'points') or [] }}"
+          previous: "{{ state_attr('sensor.easee_point_cost_ledger','sample') or {} }}"
+          t: "{{ as_timestamp(now()) | int }}"
+          # A disconnected point with no counter is distinguishable from a missing contributor.
+          sampled_meters: >-
+            {% set ns = namespace(d={}) %}
+            {% set points = state_attr('sensor.easee_point_readings', 'points') or {} %}
+            {% set rows = state_attr('sensor.easee_point_power_integrals', 'traces') or {} %}
+            {% set limit = state_attr('sensor.easee_circuit_installation','charger_max_age_s') | float(300) %}
+            {% for p in registry %}
+              {% set r = points.get(p.key, {}) %}
+              {% set row = rows.get(p.key,{}) %}
+              {% set elapsed = t - row.get('ts',0) %}
+              {% set valid = is_number(row.get('w')) and -1 < elapsed <= limit and -1 < t-row.reported <= limit and
+                   is_number(r.get('meter')) %}
+              {% set ns.d = dict(ns.d, **{p.key: [row.epoch, row.kwh + row.w * ([elapsed,0] | max) / 3600000, r.meter]
+                  if valid else ('off' if r.get('status') == 'disconnected' else none)}) %}
+            {% endfor %}
+            {{ ns.d }}
+          sampled_p1: >-
+            {% set ns = namespace(v=[]) %}
+            {% for attr in ['import_energy_entity','export_energy_entity'] %}
+              {% set entity = state_attr('sensor.easee_circuit_installation', attr) %}
+              {% set raw = states(entity) if entity else none %}
+              {% set unit = state_attr(entity, 'unit_of_measurement') if entity else none %}
+              {% set age = t - as_timestamp(states[entity].last_reported, 0) if entity and has_value(entity) else 99999 %}
+              {% set ns.v = ns.v + [(raw | float / (1000 if unit == 'Wh' else 1)) if
+                 unit in ['kWh','Wh'] and is_number(raw) and raw | float >= 0 and -1 < age <= 1800 else none] %}
+            {% endfor %}
+            {{ ns.v }}
+          dt: "{{ t - previous.get('t', t) }}"
+          # Two Arm/Stop actions in one second share a single metering boundary.
+          meters: "{{ previous.m if dt == 0 and 'm' in previous else sampled_meters }}"
+          p1: "{{ previous.p if dt == 0 and 'p' in previous else sampled_p1 }}"
+          running: "{{ previous.get('a', []) }}"
+          base_w: "{{ states('sensor.easee_site_household_base_load') }}"
+      - if: "{{ running | length > 0 and 0 < dt <= 2700 }}"
+        then:
+          - action: script.easee_get_normalized_tariff_intervals
+            continue_on_error: true
+            data:
+              start_at: "{{ previous.t | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}"
+              end_at: "{{ t | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}"
+            response_variable: rates
+      - variables:
+          # Intervals must tile the sample exactly; never fill a tariff hole with zero.
+          prices: >-
+            {% set ns = namespace(cursor=previous.get('t',t), i=0, e=0, ok=true) %}
+            {% for row in (rates | default({})).get('intervals', []) %}
+              {% set start = as_timestamp(row.start_utc, 0) | int %}
+              {% set end = as_timestamp(row.end_utc, 0) | int %}
+              {% if start != ns.cursor or end <= start or not is_number(row.import_price_eur_per_kwh) or
+                  not is_number(row.export_price_eur_per_kwh) %}{% set ns.ok = false %}
+              {% else %}
+                {% set ns.i = ns.i + (end-start) * row.import_price_eur_per_kwh | float %}
+                {% set ns.e = ns.e + (end-start) * row.export_price_eur_per_kwh | float %}
+              {% endif %}
+              {% set ns.cursor = end %}
+            {% endfor %}
+            {{ [ns.i/dt, ns.e/dt] if dt > 0 and ns.ok and ns.cursor == t and
+               (rates | default({})).get('status') == 'ready' else [] }}
+          # Keep the last billable boundary across a transient outage, but never
+          # bridge a reset, a changed contributor, or an Arm/Stop boundary.
+          continuous: >-
+            {% set high = previous.get('high_m',previous.get('m',{})) %}
+            {% set hp = previous.get('high_p',previous.get('p',[none,none])) %}
+            {% set ns = namespace(ok=high.keys()|sort == meters.keys()|sort) %}
+            {% for k,curr in meters.items() if curr is not none %}
+              {% set prior = high.get(k) %}
+              {% if not (curr == 'off' and prior == 'off') and not (
+                 curr is sequence and curr is not string and prior is sequence and prior is not string and
+                 curr[0]==prior[0] and curr[1]>=prior[1] and curr[2]>=prior[2]) %}
+                {% set ns.ok=false %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.ok and (p1[0] is none or (is_number(hp[0]) and p1[0]>=hp[0])) and
+                         (p1[1] is none or (is_number(hp[1]) and p1[1]>=hp[1])) }}
+          retry: >-
+            {{ continuous and running and not change|default('') and 0 < dt <= 2700 and
+               (none in p1 or none in meters.values() or prices|length != 2) }}
+          costs: >-
+            {% set old = previous.get('m', {}) %}
+            {% set prior_p1 = previous.get('p', [none,none]) %}
+            {% set ns = namespace(delta={}, total=0, ok=(old.keys() | sort == meters.keys() | sort),
+                result=previous.get('checkpoint_costs',previous.get('c', {}))) %}
+            {% for k, curr in meters.items() %}
+              {% set prior = old.get(k) %}
+              {% if curr == 'off' and prior == 'off' %}{% set d = 0 %}
+              {% elif curr is sequence and curr is not string and prior is sequence and prior is not string and
+                     curr[0] == prior[0] and curr[1] >= prior[1] and curr[2] >= prior[2] %}{% set d = curr[1] - prior[1] %}
+              {% else %}{% set ns.ok = false %}{% set d = 0 %}{% endif %}
+              {% set ns.delta = dict(ns.delta, **{k:d}) %}
+              {% set ns.total = ns.total + d %}
+            {% endfor %}
+            {% set p1_ok = is_number(p1[0]) and is_number(p1[1]) and is_number(prior_p1[0]) and
+                is_number(prior_p1[1]) and p1[0] >= prior_p1[0] and p1[1] >= prior_p1[1] %}
+            {% set unchanged = dt == 0 and meters == old and prior_p1 == p1 %}
+            {% set ok = continuous and ns.ok and p1_ok and is_number(base_w) and base_w | float >= 0 and
+                ((0 < dt <= 2700 and prices | length == 2) or unchanged) %}
+            {% if ok and ns.total > 0 %}
+              {% set net = p1[0] - prior_p1[0] - (p1[1] - prior_p1[1]) - base_w | float * dt / 3600000 %}
+              {% set grid = [[net, 0] | max, ns.total] | min %}
+              {% set per_kwh = (grid * prices[0] + (ns.total-grid) * prices[1]) / ns.total %}
+            {% else %}{% set per_kwh = 0 %}{% endif %}
+            {% for k in running %}
+              {% set value = ns.result.get(k) %}
+              {% set ns.result = dict(ns.result, **{k:(value + ns.delta[k] * per_kwh) | round(8)
+                  if ok and k in ns.delta and is_number(value) else none}) %}
+            {% endfor %}
+            {% if change | default('') == 'open' %}
+              {% set ns.result = dict(ns.result, **{key:0 if meters.get(key) is sequence and meters.get(key) is not string and
+                   is_number(p1[0]) and is_number(p1[1]) else none}) %}
+            {% endif %}
+            {{ ns.result }}
+          new_running: >-
+            {% if change | default('') == 'open' %}{{ (running + [key]) | unique | list }}
+            {% elif change | default('') in ['clear','close'] %}{{ running | reject('eq',key) | list }}
+            {% else %}{{ running }}{% endif %}
+      - variables:
+          revision: "sample-{{ now().strftime('%Y%m%d%H%M%S%f') }}"
+          stored_costs: "{{ dict(costs, **{key:none}) if change | default('') == 'clear' else costs }}"
+      - event: easee_shared_cost_sample
+        event_data:
+          revision: "{{ revision }}"
+          sample: >-
+            {% if retry %}
+              {% set hp = previous.get('high_p',previous.p) %}
+              {% set high = namespace(m=previous.get('high_m',previous.m)) %}
+              {% for k,curr in meters.items() if curr is not none %}
+                {% set high.m=dict(high.m,**{k:curr}) %}
+              {% endfor %}
+              {{ dict(previous,c=stored_costs,checkpoint_costs=previous.get('checkpoint_costs',previous.c),
+                      high_m=high.m,high_p=[p1[0] if p1[0] is not none else hp[0],
+                                          p1[1] if p1[1] is not none else hp[1]]) }}
+            {% else %}
+              {{ dict(t=t, p=p1, m=meters, c=stored_costs, a=new_running) }}
+            {% endif %}
+      - wait_template: "{{ is_state('sensor.easee_point_cost_ledger',revision) }}"
+        timeout: "00:00:05"
+        continue_on_timeout: false
+      - variables:
+          result: "{{ dict(cost_eur=costs.get(key | default(''))) }}"
+      - stop: Interval sampled
+        response_variable: result
+
+  easee_point_session:
+    alias: "Easee: point lifecycle and plan controls"
+    mode: queued
+    max: 100
+    fields:
+      key:
+        description: Enabled installation point key
+        required: true
+      operation:
+        description: Preview, arm or stop (lowercase); other operations are internal.
+        required: true
+    sequence:
+      - variables:
+          points: "{{ state_attr('sensor.easee_circuit_installation', 'points') or [] }}"
+          p: "{{ points | selectattr('key','eq',key) | first | default({}) }}"
+      - condition: template
+        value_template: "{{ p is mapping and key is string and p.get('key') == key }}"
+      - variables:
+          prefix: "easee_{{ key }}_"
+          active: "input_boolean.{{ prefix }}active"
+          latch: "input_boolean.{{ prefix }}target_reached"
+          plug: "input_text.{{ prefix }}plug"
+          plug_age: "{{ as_timestamp(now()) - states(plug).split('-')[-1]|int(0)/1000000 }}"
+          feedback: "input_text.{{ prefix }}feedback"
+          checkpoint: "input_text.{{ prefix }}meter_checkpoint"
+          mode_entity: "input_select.{{ prefix }}mode"
+          connected: [ready_to_charge, awaiting_start, charging, completed]
+          reading: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get(key, {}) }}"
+          observed: "{{ observed_status | default(reading.get('status')) }}"
+          active_now: "{{ is_state(active,'on') }}"
+          stable_inactive: >-
+            {{ observed not in connected and observed not in [none,'','unknown','unavailable'] and
+               is_state(p.status_entity,observed) and
+               as_timestamp(now()) - as_timestamp(states[p.status_entity].last_changed) >= 10 }}
+          stable_unplug: "{{ stable_inactive and observed == 'disconnected' }}"
+          session_plan: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get(key, {}) }}"
+          current_plan: >-
+            {{ active_now and session_plan.get('session_id') == as_timestamp(states[active].last_changed, 0)
+               and session_plan.get('device_id') == p.device_id and session_plan.get('mode') == states(mode_entity)
+               and session_plan.get('vehicle') == states('select.' ~ prefix ~ 'vehicle')
+               and session_plan.get('phase_mode') == states('input_select.' ~ prefix ~ 'phase_mode')
+               and session_plan.get('start_soc') == states('input_number.' ~ prefix ~ 'start_soc') | float(-1)
+               and session_plan.get('target_soc') == states('input_number.' ~ prefix ~ 'target_soc') | float(-1)
+               and session_plan.get('departure_ts') == state_attr('input_datetime.' ~ prefix ~ 'departure','timestamp') }}
+      # A lost status report is not an unplug. Preserve mode/session, but do not
+      # let an old phone prompt control a possibly different car after recovery.
+      - if: >-
+          {{ operation == 'sync' and observed not in connected and not stable_inactive and
+             states(plug).startswith(('p-', 'used-p-')) }}
+        then:
+          - action: input_text.set_value
+            target: {entity_id: "{{ plug }}"}
+            data: {value: unconfirmed}
+      - choose:
+          - conditions: "{{ operation == 'meter' }}"
+            sequence:
+              - condition: template
+                value_template: >-
+                  {{ active_now and observed_ts >= as_timestamp(states[active].last_changed, 0)
+                     and is_number(observed_kwh) }}
+              - variables:
+                  old: "{{ states(checkpoint) | from_json({}) }}"
+                  seen_id: "{{ observed_identity | default(reading.get('recovery_id')) }}"
+                  changed_car: "{{ old is mapping and old.get('id') and seen_id not in [none,old.id] }}"
+              - condition: template
+                value_template: "{{ old is mapping and is_number(old.get('h')) and (observed_kwh != old.h or changed_car) }}"
+              - variables:
+                  row: "{{ (state_attr('sensor.easee_point_power_integrals','traces') or {}).get(key,{}) }}"
+                  limit: "{{ state_attr('sensor.easee_circuit_installation','charger_max_age_s') | float(300) }}"
+                  ac: >-
+                    {{ row.kwh + row.w*(observed_ts-row.ts)/3600000 if is_number(row.get('w')) and
+                       0 <= observed_ts-row.ts <= limit and 0 <= observed_ts-row.reported <= limit else none }}
+                  paired: >-
+                    {{ old.get('id') and seen_id == old.id and reading.get('recovery_id') == old.id and
+                       reading.get('meter') == observed_kwh and reading.get('status') in connected and
+                       states(p.status_entity) in connected and is_number(ac) and
+                       0 <= as_timestamp(now())-observed_ts <= limit }}
+              - action: input_text.set_value
+                target: {entity_id: "{{ checkpoint }}"}
+                data: >-
+                  {% if observed_kwh < old.h or changed_car %}
+                    {% set updated = {} %}
+                  {% elif paired and row.epoch == old.epoch and ac >= old.b %}
+                    {% set updated = dict(old,h=observed_kwh,m=observed_kwh,d=(ac-old.b+old.get('offset',0))|round(6)) %}
+                  {% elif paired and row.epoch != old.epoch and observed_ts > row.epoch and is_number(old.get('m')) %}
+                    {% set delivered = (old.d+observed_kwh-old.m)|round(6) %}
+                    {% set updated = dict(old,h=observed_kwh,m=observed_kwh,d=delivered,
+                                          b=ac,epoch=row.epoch,offset=delivered) %}
+                  {% else %}
+                    {% set updated = dict(old,h=observed_kwh) %}
+                  {% endif %}
+                  {{ {'value': updated | to_json} }}
+
+          - conditions: "{{ operation == 'clear_stale_prompts' }}"
+            sequence:
+              - if: "{{ not states(plug).startswith('p-') or not (0 <= plug_age < 86400) or states(p.status_entity) not in connected }}"
+                then:
+                  - action: script.easee_point_notify
+                    data: {key: "{{ key }}", title: Easee, message: clear_notification, notification_tag: "easee_{{ key }}_mode"}
+              - if: "{{ not active_now }}"
+                then:
+                  - action: script.easee_point_notify
+                    data: {key: "{{ key }}", title: Easee, message: clear_notification}
+                  - action: persistent_notification.dismiss
+                    data: {notification_id: "easee_{{ key }}_smart_plan_fallback"}
+          - conditions: "{{ operation == 'reply' }}"
+            sequence:
+              # One response per prompt, and only while this very plug-in is still connected.
+              - condition: template
+                value_template: >-
+                  {{ states(plug).startswith('p-') and token == states(plug) and
+                     0 <= plug_age < 86400 and
+                     states(p.status_entity) in connected and reading.get('status') in connected and
+                     choice in ['Default','Boost','Solar only'] }}
+              - action: input_text.set_value
+                target: {entity_id: "{{ plug }}"}
+                data: {value: "used-{{ token }}"}
+              - action: input_select.select_option
+                target: {entity_id: "{{ mode_entity }}"}
+                data: {option: "{{ choice }}"}
+
+          - conditions: "{{ operation == 'sync' and observed in connected and states(p.status_entity) in connected and states(plug) in ['startup','unplugged','unconfirmed'] }}"
+            sequence:
+              - variables:
+                  new_token: "p-{{ key }}-{{ (as_timestamp(now())*1000000)|int }}"
+                  startup: "{{ is_state(plug,'startup') }}"
+              - action: input_text.set_value
+                target: {entity_id: "{{ plug }}"}
+                data: {value: "{{ 'used-' ~ new_token if startup else new_token }}"}
+              - if: "{{ (state_attr('sensor.easee_point_cost_ledger','sample') or {}).get('a', []) | length > 0 }}"
+                then:
+                  - action: script.easee_point_sample_cost
+              - condition: template
+                value_template: "{{ not startup }}"
+              - action: script.easee_point_notify
+                response_variable: recipients
+                data:
+                  key: "{{ key }}"
+                  title: "{{ p.name }} connected"
+                  message: "Current mode: {{ states(mode_entity) }}. Choose a mode or open the dashboard to arm Smart."
+                  choices: >-
+                    {% set ns = namespace(actions=[]) %}
+                    {% for mode in ['Default','Boost','Solar only'] %}
+                      {% set ns.actions = ns.actions + [dict(title=mode, authenticationRequired=true, action='EASEE_MODE:' ~ key ~ ':' ~ new_token ~ ':' ~ mode)] %}
+                    {% endfor %}
+                    {{ ns.actions }}
+              - if: "{{ recipients.services | length > 0 }}"
+                then:
+                  - action: script.turn_on
+                    target: {entity_id: script.easee_clear_point_prompt}
+                    data:
+                      variables: {key: "{{ key }}", token: "{{ new_token }}", services: "{{ recipients.services }}"}
+
+          - conditions: "{{ operation in ['arm','preview'] and not active_now }}"
+            sequence:
+              - if: "{{ operation=='arm' and state_attr('input_datetime.' ~ prefix ~ 'departure','timestamp')|int(0) % 60 != 0 }}"
+                then:
+                  - action: script.easee_adjust_point_departure
+                    data: {key: "{{ key }}", cause: departure}
+              - variables:
+                  status_changed: "{{ as_timestamp(states[p.status_entity].last_changed,0) if has_value(p.status_entity) else 0 }}"
+              - action: script.easee_evaluate_shared_plan
+                data: {preview_key: "{{ key }}"}
+                response_variable: evaluation
+                continue_on_error: true
+              - variables:
+                  result: >-
+                    {% set e = evaluation | default({}) %}
+                    {% set r = e.get('points',{}).get(key,{}) %}
+                    {{ dict(r,errors=r.get('errors') or e.get('errors',[])) if r.get('status','unavailable')=='unavailable' else r }}
+                  meter: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get(key, {}).get('meter') }}"
+                  row: "{{ (state_attr('sensor.easee_point_power_integrals','traces') or {}).get(key,{}) }}"
+                  baseline: >-
+                    {% set t = as_timestamp(now()) %}
+                    {% set limit = state_attr('sensor.easee_circuit_installation','charger_max_age_s') | float(300) %}
+                    {{ row.kwh + row.w * (t-row.ts) / 3600000 if is_number(row.get('w')) and
+                       0 <= t-row.ts <= limit and 0 <= t-row.reported <= limit else none }}
+                  valid_preview: >-
+                    {{ result.get('status') in ['ready','target_met'] and result.get('device_id') == p.device_id and
+                       result.get('vehicle') == states('select.' ~ prefix ~ 'vehicle') and
+                       result.get('phase_mode') == states('input_select.' ~ prefix ~ 'phase_mode') and
+                       result.get('departure_ts') == state_attr('input_datetime.' ~ prefix ~ 'departure','timestamp') and
+                       result.get('start_soc') == states('input_number.' ~ prefix ~ 'start_soc') | float(-1) and
+                       result.get('target_soc') == states('input_number.' ~ prefix ~ 'target_soc') | float(-1) and
+                       states(p.status_entity) in connected and as_timestamp(states[p.status_entity].last_changed,0) == status_changed and
+                       is_number(meter) and is_number(baseline) and states(plug).startswith(('p-','used-p-')) }}
+                  message: >-
+                    {{ 'Armed' if operation == 'arm' and valid_preview else
+                       ('Not armed' if operation == 'arm' else 'Last preview') }}: {{ result.get('status','unavailable') }}.
+                    {% if valid_preview %} {{ result.vehicle }}, {{ result.start_soc }}% to {{ result.target_soc }}%
+                    by {{ states('input_datetime.' ~ prefix ~ 'departure') }}.{% endif %}
+                    {% if is_number(result.get('cost_eur')) %} Estimated plan: {{ result.cost_eur | round(2) }} EUR.{% endif %}
+                    {% if result.get('errors') %} {{ result.errors | first }}.{% endif %}
+                    {% if result.get('status') == 'infeasible' %} Try a lower target or later departure.{% elif not valid_preview %} Check inputs and connection, then preview again.{% endif %}
+              - if: "{{ operation=='preview' or not valid_preview }}"
+                then:
+                  - event: easee_point_preview
+                    event_data: {key: "{{ key }}", point: "{{ result }}"}
+              - if: "{{ operation == 'arm' and valid_preview }}"
+                then:
+                  - action: persistent_notification.dismiss
+                    data: {notification_id: "easee_{{ key }}_smart_session_input_error"}
+                  - action: input_text.set_value
+                    target: {entity_id: "{{ checkpoint }}"}
+                    data: "{{ {'value': dict(b=baseline,h=meter,epoch=row.epoch,id=reading.get('recovery_id')) | to_json} }}"
+                  - action: "input_boolean.turn_{{ 'on' if result.status == 'target_met' else 'off' }}"
+                    target: {entity_id: "{{ latch }}"}
+                  - action: input_boolean.turn_on
+                    target: {entity_id: "{{ active }}"}
+                  - action: input_select.select_option
+                    target: {entity_id: "{{ mode_entity }}"}
+                    data: {option: Default}
+                  - action: script.easee_point_sample_cost
+                    data: {key: "{{ key }}", change: open}
+              - action: input_text.set_value
+                target: {entity_id: "{{ feedback }}"}
+                data: {value: "{{ message | trim | truncate(250, true, '…', 0) }}"}
+              - if: "{{ operation == 'arm' }}"
+                then:
+                  - if: "{{ not valid_preview }}"
+                    then:
+                      - action: persistent_notification.create
+                        data:
+                          notification_id: "easee_{{ key }}_smart_session_input_error"
+                          title: "{{ p.name }} Smart session not armed"
+                          message: "{{ message | trim }}"
+                  - action: script.easee_point_notify
+                    data: {key: "{{ key }}", title: "{{ p.name }} Smart session", message: "{{ message | trim }}"}
+
+          - conditions: >-
+              {{ (operation == 'stop' and active_now) or
+                 (operation == 'sync' and stable_inactive and
+                     (active_now or not is_state(plug,'unplugged') or not is_state(latch,'off')
+                      or not is_state(feedback, 'Disconnected.' if stable_unplug else 'Charger inactive: ' ~ observed ~ '.'))) or
+                 (operation == 'sync' and active_now and is_state(latch,'off') and
+                     not (current_plan and session_plan.get('status') == 'target_met') and
+                     0 < (state_attr('input_datetime.' ~ prefix ~ 'departure','timestamp') | float(0)) <= as_timestamp(now())) }}
+            sequence:
+              - variables:
+                  unplugged: "{{ operation == 'sync' and stable_unplug }}"
+                  inactive: "{{ operation == 'sync' and stable_inactive }}"
+                  message: "{{ 'Disconnected.' if unplugged else ('Charger inactive: ' ~ observed ~ '.' if inactive else ('Stopped.' if operation == 'stop' else 'Ended at departure.')) }}"
+                  delivered: "{{ reading.get('delivered') }}"
+                  request: "{{ states('select.' ~ prefix ~ 'vehicle') }} requested {{ states('input_number.' ~ prefix ~ 'target_soc') }}% by {{ states('input_datetime.' ~ prefix ~ 'departure') }}."
+              - action: input_boolean.turn_off
+                target: {entity_id: ["{{ active }}", "{{ latch }}"]}
+              - action: input_text.set_value
+                target: {entity_id: "{{ checkpoint }}"}
+                data: {value: "invalid"}
+              - action: input_select.select_option
+                target: {entity_id: "{{ mode_entity }}"}
+                data: {option: Default}
+              - action: input_number.set_value
+                target: {entity_id: "input_number.{{ prefix }}start_soc"}
+                data: {value: 0}
+              - action: input_number.set_value
+                target: {entity_id: "input_number.{{ prefix }}target_soc"}
+                data: {value: 100}
+              - action: input_datetime.set_datetime
+                target: {entity_id: "input_datetime.{{ prefix }}departure"}
+                data: {timestamp: "{{ as_timestamp(now()) | int // 60 * 60 }}"}
+              - if: "{{ inactive }}"
+                then:
+                  - action: input_text.set_value
+                    target: {entity_id: "{{ plug }}"}
+                    data: {value: unplugged}
+              - action: script.easee_point_sample_cost
+                data: {key: "{{ key }}", change: "{{ 'clear' if inactive else 'close' }}"}
+                response_variable: sample
+                continue_on_error: true
+              - action: input_text.set_value
+                target: {entity_id: "{{ feedback }}"}
+                data: {value: "{{ message }}"}
+              - action: persistent_notification.dismiss
+                data: {notification_id: "easee_{{ key }}_smart_plan_fallback"}
+              - action: persistent_notification.dismiss
+                data: {notification_id: "easee_{{ key }}_smart_session_input_error"}
+              - if: "{{ active_now and (not inactive or unplugged) }}"
+                then:
+                  - action: script.easee_point_notify
+                    data:
+                      key: "{{ key }}"
+                      title: "{{ p.name }} Smart session"
+                      message: >-
+                        {{ message }} {{ request }} Target SoC is not measured.
+                        Measured AC: {{ (delivered | round(2) ~ ' kWh') if is_number(delivered) else 'unavailable' }}.
+                        Estimated cost: {% set value = (sample | default({})).get('cost_eur') %}
+                        {{ (value | round(2) ~ ' EUR') if is_number(value) else 'unavailable' }}.
+
+          - conditions: >-
+              {% set indicator = 'sensor.' ~ prefix ~ 'smart_status' %}
+              {{ operation == 'warn' and current_plan and session_plan.session_id == warning_session|default(none)
+                 and states(mode_entity)=='Default' and session_plan.get('status') == warning_status|default('')
+                 and session_plan.departure_ts > as_timestamp(now()) and is_state(latch,'off')
+                 and warning_status in ['infeasible','unavailable'] and is_state(indicator,warning_status)
+                 and as_timestamp(now())-as_timestamp(states[indicator].last_changed) >= (60 if warning_status=='infeasible' else 120) }}
+            sequence:
+              - if: "{{ warning_status=='unavailable' }}"
+                then:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: "easee_{{ key }}_smart_plan_fallback"
+                      title: "{{ p.name }} Smart plan unavailable"
+                      message: "{{ (session_plan.get('errors') or ['Check plan inputs.']) | first }} Default falls back to the schedule; the target is not guaranteed."
+              - action: script.easee_point_notify
+                data:
+                  key: "{{ key }}"
+                  title: "{{ p.name }} Smart session"
+                  message: "{{ 'Target infeasible. Adjust target or departure.' if warning_status=='infeasible' else 'Plan unavailable. Default falls back to the schedule.' }}"
+          - conditions: "{{ operation == 'sync' and current_plan }}"
+            sequence:
+              - variables:
+                  plan_status: "{{ session_plan.get('status') }}"
+                  newly_reached: "{{ plan_status=='target_met' and is_state(latch,'off') }}"
+                  message: >-
+                    {{ {'target_met':'Target reached; Default holds until Stop or unplug.',
+                        'completed':'Charger reports completed; target SoC is not confirmed.',
+                        'infeasible':'Target infeasible. Best effort until departure; adjust target or departure.',
+                        'unavailable':'Plan unavailable. Default falls back to the schedule.',
+                        'overridden':'Smart session armed; selected mode overrides the Smart plan.',
+                        'ready':'Smart plan ready.'}.get(plan_status,'') }}
+              - condition: template
+                value_template: "{{ message != '' and not is_state(feedback,message) }}"
+              - if: "{{ plan_status != 'unavailable' }}"
+                then:
+                  - action: persistent_notification.dismiss
+                    data: {notification_id: "easee_{{ key }}_smart_plan_fallback"}
+              - if: "{{ newly_reached }}"
+                then:
+                  - action: input_boolean.turn_on
+                    target: {entity_id: "{{ latch }}"}
+              - action: input_text.set_value
+                target: {entity_id: "{{ feedback }}"}
+                data: {value: "{{ message }}"}
+              - if: "{{ newly_reached }}"
+                then:
+                  - action: script.easee_point_notify
+                    data: {key: "{{ key }}", title: "{{ p.name }} Smart session", message: "{{ message }}"}
+
+automation:
+  # Capture the actual source transition, not just its eventual state when a queued action runs.
+  - id: easee_shared_point_source_changed
+    alias: "Easee: handle registered point status and meter transitions"
+    mode: parallel
+    max: 100
+    triggers:
+      - trigger: event
+        event_type: state_changed
+    variables:
+      entity: "{{ trigger.event.data.entity_id }}"
+      registry: "{{ state_attr('sensor.easee_circuit_installation','points') or [] }}"
+    conditions:
+      - condition: template
+        value_template: >-
+          {% set ns = namespace(match=false) %}
+          {% for p in registry %}
+            {% set prefix = 'easee_' ~ p.key ~ '_' %}
+            {% if entity in [p.power_entity, p.status_entity, p.energy_entity, 'input_select.' ~ prefix ~ 'mode',
+                             'input_boolean.' ~ prefix ~ 'active', 'input_boolean.' ~ prefix ~ 'target_reached'] %}
+              {% set ns.match = true %}
+            {% endif %}
+          {% endfor %}
+          {{ trigger.event.data.new_state is not none and ns.match }}
+    actions:
+      - repeat:
+          for_each: "{{ registry }}"
+          sequence:
+            - choose:
+                - conditions: "{{ entity == repeat.item.power_entity }}"
+                  sequence:
+                    - event: easee_shared_point_power
+                      event_data:
+                        entity: "{{ entity }}"
+                        value: "{{ trigger.event.data.new_state.state }}"
+                        unit: "{{ trigger.event.data.new_state.attributes.get('unit_of_measurement') }}"
+                        ts: "{{ as_timestamp(trigger.event.data.new_state.last_reported) }}"
+                - conditions: "{{ entity == repeat.item.status_entity }}"
+                  sequence:
+                    - action: script.easee_point_session
+                      data: {key: "{{ repeat.item.key }}", operation: sync, observed_status: "{{ trigger.event.data.new_state.state }}"}
+                    - event: easee_shared_point_changed
+                      event_data: {key: "{{ repeat.item.key }}"}
+                    - if: "{{ trigger.event.data.old_state is none or trigger.event.data.old_state.state != trigger.event.data.new_state.state }}"
+                      then:
+                        - delay: "00:00:10"
+                        - if: >-
+                            {{ has_value(entity) and is_state(entity, trigger.event.data.new_state.state)
+                               and states[entity].last_changed == trigger.event.data.new_state.last_changed }}
+                          then:
+                            - if: "{{ trigger.event.data.new_state.state in ['ready_to_charge','awaiting_start','charging','completed'] }}"
+                              then:
+                                - event: easee_shared_point_changed
+                                  event_data: {key: "{{ repeat.item.key }}", status_refresh: true}
+                              else:
+                                - action: script.easee_point_session
+                                  data: {key: "{{ repeat.item.key }}", operation: sync, observed_status: "{{ trigger.event.data.new_state.state }}"}
+                - conditions: >-
+                    {% set prefix = 'easee_' ~ repeat.item.key ~ '_' %}
+                    {{ entity in ['input_select.' ~ prefix ~ 'mode', 'input_boolean.' ~ prefix ~ 'active',
+                                  'input_boolean.' ~ prefix ~ 'target_reached'] }}
+                  sequence:
+                    - event: easee_shared_point_changed
+                      event_data: {key: "{{ repeat.item.key }}"}
+                - conditions: "{{ entity == repeat.item.energy_entity and is_state('input_boolean.easee_' ~ repeat.item.key ~ '_active','on') }}"
+                  sequence:
+                    - variables:
+                        raw: "{{ trigger.event.data.new_state.state }}"
+                        unit: "{{ trigger.event.data.new_state.attributes.get('unit_of_measurement') }}"
+                    - if: "{{ is_number(raw) and unit in ['kWh','Wh'] }}"
+                      then:
+                        - action: script.easee_point_session
+                          data:
+                            key: "{{ repeat.item.key }}"
+                            operation: meter
+                            observed_ts: "{{ as_timestamp(trigger.event.time_fired) }}"
+                            observed_kwh: "{{ raw | float / (1000 if unit == 'Wh' else 1) }}"
+                            observed_identity: >-
+                              {% set p = repeat.item %}
+                              {% set attr = p.get('recovery_session_id_attribute') %}
+                              {% set sid = trigger.event.data.new_state.attributes.get(attr) if attr else none %}
+                              {{ sha256([p.device_id,p.energy_entity,attr,sid]|to_json) if
+                                 (sid is string or sid is integer) and sid|string|trim not in ['','unknown','unavailable'] else none }}
+
+  - id: easee_shared_point_reconcile
+    alias: "Easee: reconcile point sessions, departures and Smart notifications"
+    mode: queued
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/1"
+      - trigger: state
+        entity_id: sensor.easee_shared_plan
+        attribute: points
+    actions:
+      - if: "{{ trigger.platform == 'homeassistant' }}"
+        then:
+          - repeat:
+              for_each: "{{ state_attr('sensor.easee_circuit_installation','points') or [] }}"
+              sequence:
+                - action: script.easee_point_session
+                  data: {key: "{{ repeat.item.key }}", operation: clear_stale_prompts}
+          - action: script.easee_point_notify
+            data: {key: test, title: Easee, message: clear_notification, notification_tag: easee_mode_test}
+          - action: script.easee_point_notify
+            data: {key: test, title: Easee, message: clear_notification, notification_tag: easee_mode_choice}
+          - action: script.easee_point_notify
+            data: {key: test, title: Easee, message: clear_notification, notification_tag: easee_smart_session}
+      - repeat:
+          for_each: "{{ state_attr('sensor.easee_circuit_installation','points') or [] }}"
+          sequence:
+            - action: script.easee_point_session
+              data: {key: "{{ repeat.item.key }}", operation: sync}
+
+  - id: easee_shared_point_phone_reply
+    alias: "Easee: route scoped point phone reply"
+    mode: queued
+    triggers:
+      - trigger: event
+        event_type: mobile_app_notification_action
+    variables:
+      parts: "{{ (trigger.event.data.get('action') or '').split(':') }}"
+    conditions: "{{ parts | length == 4 and parts[0] == 'EASEE_MODE' }}"
+    actions:
+      - action: script.easee_point_session
+        data: {key: "{{ parts[1] }}", operation: reply, token: "{{ parts[2] }}", choice: "{{ parts[3] }}"}
+
+  - id: easee_shared_point_cost_tick
+    alias: "Easee: sample P1 once for all armed points"
+    triggers:
+      - trigger: time_pattern
+        minutes: "/15"
+    conditions: "{{ (state_attr('sensor.easee_point_cost_ledger','sample') or {}).get('a', []) | length > 0 }}"
+    actions:
+      - action: script.easee_point_sample_cost

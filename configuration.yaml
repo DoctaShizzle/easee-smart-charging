@@ -1,5 +1,3 @@
-# Merge this package-loader snippet into your existing Home Assistant configuration.yaml.
-# Do not replace the full server configuration with this fragment.
-# If a homeassistant: section already exists, add packages beneath it instead.
+# Merge under your existing homeassistant: key. Keep unrelated configuration.
 homeassistant:
   packages: !include_dir_named packages

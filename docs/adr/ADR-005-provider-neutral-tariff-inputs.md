@@ -1,5 +1,14 @@
 # ADR-005: Normalize Tariff Inputs Behind Provider Adapters
 
+**Status:** Accepted
+
+## Current applicability
+
+The [tariff adapter](../../packages/easee_tariff_adapter.yaml) owns both the three ENGIE schedules and the six import/injection mappings in `tariff_sources`. It is the only package besides `easee_installation_inputs.yaml` that needs site-specific configuration. Consumers request normalized intervals; they do not depend on ENGIE entity IDs.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -36,19 +45,14 @@ Do not add an all-in bill-cost model or a user-facing cost report in this scope.
 - [ADR-003: Planner and live controller](ADR-003-planner-and-live-controller.md)
 - [ADR-006: Open-Meteo and PV model](ADR-006-open-meteo-and-pv-model.md)
 
-## Implementation Notes
-- [x] Encode the supplied weekday/weekend time bands as YAML Schedule entities.
-- [x] Normalize supported EUR/kWh and cent/kWh sources into 15-minute EUR/kWh intervals and report source timestamps.
-- [x] Keep schedule policy, the six direct ENGIE source IDs, and the response script together in the dedicated tariff package.
-- [x] Record the user-approved 48-hour maximum source age; older data remain unavailable.
-- [ ] Validate the script response and local-time boundaries on the deployed Home Assistant instance.
-- [ ] Validate missing/stale-source behavior on the deployed Home Assistant instance.
 
 ## Metadata
 **Created:** 2026-11-13
 **Author:** Project owner
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** Keep provider-specific logic outside the planner; do not add cost reporting.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

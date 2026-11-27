@@ -1,5 +1,14 @@
 # ADR-016: Observe Real Planner Output Before Live Control
 
+**Status:** Completed
+
+## Current applicability
+
+Observation before enabling live planning was a rollout decision. The planner still cannot command hardware, but its results now inform the writer. There is no separate observation-only installation.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Superseded in part by [ADR-020](ADR-020-combined-plan-adjustment.md) for user-facing plan and cost previews; the read-only and single-writer boundary remains accepted.
 
@@ -39,17 +48,14 @@ At Start, capture the mapped charger session-energy counter in `input_text.easee
 - [ADR-003: Separate the 15-minute planner from live current control](ADR-003-planner-and-live-controller.md)
 - [ADR-015: Implement the energy planner in YAML/Jinja](ADR-015-offline-yaml-energy-planner.md)
 
-## Implementation Notes
-- [x] Add the read-only input-assembly script and planner-history sensor.
-- [x] Capture and subtract the charger-energy baseline at Smart-session start.
-- [ ] Validate the package in Home Assistant and review several days of actual-input history.
-- [ ] Begin Step 4B only after the user accepts the observation evidence.
 
 ## Metadata
 **Created:** 2026-11-16
 **Author:** Repository maintainers
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md), [Algorithm and Data Flow](../algorithm.md)
+**Related Design Docs:** [Algorithm and Data Flow](../algorithm.md)
 **Constraints Referenced:** Single Easee writer; read-only observation before actuation; measured-energy baseline; YAML/Jinja-first.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Medium
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

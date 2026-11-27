@@ -1,5 +1,14 @@
 # ADR-013: Remove the Session-Input Confirmation Gate
 
+**Status:** Accepted
+
+## Current applicability
+
+There is no second confirmation boolean. Preview does not arm a point; Arm revalidates the current request and accepts only a valid result for that point.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -26,16 +35,14 @@ Remove the separate session-input confirmation boolean and all gates, reset acti
 ## Related ADRs
 - [ADR-007: Use manual car profiles and a dashboard session form](ADR-007-manual-car-profiles-and-session-ui.md)
 
-## Implementation Notes
-- [x] Remove the confirmation helper, script conditions/actions, and dashboard control.
-- [x] Preserve session validation and active-session invalidation after edits.
-- [ ] Validate configuration and session behavior on the deployed Home Assistant instance.
 
 ## Metadata
 **Created:** 2026-11-16
 **Author:** Project owner
-**Related Design Docs:** [Smart-charging migration plan](../smart-charging-migration-plan.md)
+**Related Design Docs:** [Algorithm and data flow](../algorithm.md)
 **Constraints Referenced:** Keep the existing live controller as the only Easee limit writer; do not add unapproved temporary measures.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Low
 **Effort Estimate:** Not independently estimated.
+
+</details>

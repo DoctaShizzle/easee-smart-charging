@@ -1,5 +1,14 @@
 # ADR-015: Implement the Offline Energy Planner in YAML/Jinja
 
+**Status:** Superseded in part
+
+## Current applicability
+
+Keep a stateless, locally testable YAML/Jinja solver. The [planner package](../../packages/easee_charging_planner.yaml) assembles point inputs and calls `script.easee_plan_shared_sessions` over one circuit budget; the original single-session script interface is not the runtime contract.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Superseded in part by [ADR-019](ADR-019-spread-equal-price-charging.md)
 
@@ -43,18 +52,14 @@ An armed target session may use intervals outside the weekly schedule, consisten
 - [ADR-008: Prefer Home Assistant YAML with a limited Python fallback](ADR-008-home-assistant-yaml-first.md)
 - [ADR-012: Use Open-Meteo as a best-effort forecast](ADR-012-best-effort-open-meteo-forecast.md)
 
-## Implementation Notes
-- [x] Keep the planner in a separate Home Assistant package and disconnected from the live controller.
-- [x] Define a stable request/result contract and validate stale, malformed, and incomplete inputs.
-- [x] Add static installer defaults and deterministic local tests for the energy envelope.
-- [x] Record that gross forecast PV is an opportunity-cost estimate, not guaranteed household surplus.
-- [x] Amendment (2026-11-19): subtract a static YAML household base load (`site_household_base_load_w`, 400 W) from gross PV before computing the solar fraction and solar energy, and from P1 net import in the accumulated session-cost estimate. Variable household load and battery behavior remain unmodeled.
 
 ## Metadata
 **Created:** 2026-11-16
 **Author:** Repository maintainers
-**Related Design Docs:** [Easee Smart-Charging Migration Plan](../smart-charging-migration-plan.md), [Algorithm and Data Flow](../algorithm.md)
+**Related Design Docs:** [Algorithm and Data Flow](../algorithm.md)
 **Constraints Referenced:** YAML/Jinja-first; offline-only; no second Easee writer; measured-energy replanning; no user-facing planning report.
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** High
 **Effort Estimate:** Not independently estimated; implementation work is tracked by plan phase.
+
+</details>

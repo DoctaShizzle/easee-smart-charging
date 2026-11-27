@@ -1,5 +1,14 @@
 # ADR-012: Use Open-Meteo as a Best-Effort Forecast
 
+**Status:** Accepted
+
+## Current applicability
+
+Use valid quarter-hour Open-Meteo samples as best-effort planning inputs. Regular timestamps do not prove native model resolution. Forecast solar never grants live Solar-only current.
+
+<details>
+<summary>Original decision and rationale</summary>
+
 ## Status
 Accepted
 
@@ -34,11 +43,6 @@ This decision supersedes only the manual native-resolution verification and stat
 - [ADR-003: Separate the 15-minute planner from live current control](ADR-003-planner-and-live-controller.md)
 - [ADR-006: Use Open-Meteo with a simple aggregate PV model](ADR-006-open-meteo-and-pv-model.md)
 
-## Implementation Notes
-- [x] Remove the native-resolution verification helper and user-facing forecast-status sensor.
-- [x] Preserve payload shape, unit, interval, and freshness checks.
-- [x] Label the raw sample count and normalized forecast horizon in the dashboard.
-- [ ] Reload in Home Assistant and confirm both forecast entities are available with their expected units and attributes.
 
 ## Metadata
 **Created:** 2026-11-16
@@ -48,3 +52,5 @@ This decision supersedes only the manual native-resolution verification and stat
 **Stakeholders:** Homeowner and repository maintainer
 **Complexity:** Low
 **Effort Estimate:** Not independently estimated.
+
+</details>
