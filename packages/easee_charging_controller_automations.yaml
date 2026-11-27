@@ -3,21 +3,297 @@ automation:
   # Automations for Easee Charging
   # =========================
 
-  # Site-specific entity IDs and device IDs are configured only in easee_charging_entities.yaml.
+  # Live-control constants and site mappings are configured in their respective packages.
+  - id: easee_home_assistant_charging_controller
+    alias: "Easee: Home Assistant charging controller"
+    description: >-
+      Every 10 seconds it validates inputs and calculates a mode-aware current limit
+      from P1 and aggregate home-battery power; in Default mode an armed Smart session
+      replaces the schedule floor with its plan floor or pauses at a reached target.
+      It writes to Easee only when the limit
+      changes, on startup or charger-status triggers, and on a periodic refresh;
+      invalid inputs trigger a persistent notification without a charger write.
+    mode: single
+    # Fixed electrical conversion, ramping, and write-refresh parameters for this controller.
+    variables:
+      phase_voltage_v: 230      # Power-to-current conversion used by the existing controller.
+      target_net_power_w: -100  # Desired combined P1-minus-home-batteries power in watts.
+      max_change_per_cycle_a: 1 # Maximum current ramp per 10-second run.
+      use_home_batteries: true # Set false to use P1 alone when no aggregate home-battery power source is configured.
+      refresh_interval_min: 5  # Resend an unchanged limit every N minutes so a charger restart cannot leave Easee's default in place.
+    # Recalculate periodically and when Home Assistant starts or charger status changes.
+    triggers:
+      - trigger: time_pattern
+        seconds: "/10"
+      - trigger: state
+        entity_id: sensor.easee_control_charger_status
+        for: "00:00:10"
+      - trigger: homeassistant
+        event: start
+      - trigger: state
+        entity_id: input_boolean.easee_charging_settings_initialized
+        to: "on"
+    # Only control an initialized charger whose active status has remained stable for 10 seconds.
+    conditions:
+      - condition: state
+        entity_id: input_boolean.easee_charging_settings_initialized
+        state: "on"
+      - condition: template
+        value_template: >
+          {{ states('sensor.easee_control_charger_status') in
+             ['ready_to_charge', 'awaiting_start', 'charging', 'completed'] and
+             (as_timestamp(now()) -
+              as_timestamp(states['sensor.easee_control_charger_status'].last_changed)) >= 10 }}
+    actions:
+      # Snapshot all mapped readings, mode selections, and adjustable limits for this control cycle.
+      - variables:
+          charger_device_id: "{{ states('input_text.easee_site_charger_device_id') }}"
+          current_mode: "{{ states('input_select.easee_charging_mode') }}"
+          p1_power_raw: "{{ states('sensor.easee_control_p1_power') }}"
+          home_batteries_power_raw: >-
+            {{ states('sensor.easee_control_home_batteries_power') if use_home_batteries else '0' }}
+          charger_max_current_raw: "{{ states('sensor.easee_site_maximum_charger_current') }}"
+          car_minimum_current_raw: "{{ states('sensor.easee_site_minimum_charging_current') }}"
+          current_setpoint_raw: "{{ states('input_number.easee_dynamic_current') }}"
+          sent_limit_raw: "{{ states('input_number.easee_circuit_limit_sent') }}"
+          schedule_state: "{{ states('schedule.easee_charging_schedule') }}"
+          inside_schedule_min_raw: "{{ states('input_number.easee_inside_schedule_min_a') }}"
+          outside_schedule_min_raw: "{{ states('input_number.easee_outside_schedule_min_a') }}"
+          solar_max_raw: "{{ states('input_number.easee_solar_max_a') }}"
+          boost_max_raw: "{{ states('input_number.easee_boost_max_a') }}"
+          solar_only_min_raw: "{{ states('input_number.easee_solar_only_min_a') }}"
+          solar_only_max_raw: "{{ states('input_number.easee_solar_only_max_a') }}"
+          smart_control: "{{ states('sensor.easee_smart_charging_control') }}"
+          smart_floor_raw: "{{ state_attr('sensor.easee_smart_charging_control', 'floor_a') }}"
+      # Validate common readings and the limits specific to the selected mode before writing.
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {# A valid charger device ID is required before any Easee write can be attempted. #}
+                  {% set charger_device_valid =
+                    (charger_device_id | trim) not in ['', 'unknown', 'unavailable'] %}
+                  {# P1, aggregate home-battery power, and the previous setpoint must be valid. #}
+                  {% set power_readings_valid =
+                    is_number(p1_power_raw) and
+                    is_number(home_batteries_power_raw) and
+                    is_number(current_setpoint_raw) and
+                    (current_setpoint_raw | float) >= 0 and
+                    is_number(charger_max_current_raw) and
+                    (charger_max_current_raw | float) > 0 and
+                    (current_setpoint_raw | float) <= (charger_max_current_raw | float) %}
+                  {# Controller constants must be safe and the selected mode must be supported. #}
+                  {% set controller_settings_valid =
+                    phase_voltage_v > 0 and
+                    max_change_per_cycle_a > 0 and
+                    is_number(car_minimum_current_raw) and
+                    (car_minimum_current_raw | float) >= 1 and
+                    (car_minimum_current_raw | float) <= (charger_max_current_raw | float(0)) and
+                    current_mode in ['Default', 'Boost', 'Solar only'] %}
+                  {# Default requires an on/off schedule state and valid schedule minima and solar cap. #}
+                  {% set default_settings_valid =
+                    current_mode == 'Default' and
+                    schedule_state in ['on', 'off'] and
+                    is_number(inside_schedule_min_raw) and
+                    (inside_schedule_min_raw | float) >= 0 and
+                    (inside_schedule_min_raw | float) <= (charger_max_current_raw | float(0)) and
+                    is_number(outside_schedule_min_raw) and
+                    (outside_schedule_min_raw | float) >= 0 and
+                    (outside_schedule_min_raw | float) <= (charger_max_current_raw | float(0)) and
+                    is_number(solar_max_raw) and
+                    (solar_max_raw | float) >= 0 and
+                    (solar_max_raw | float) <= (charger_max_current_raw | float(0)) %}
+                  {# Boost requires its current limit to be numeric and within the charger range. #}
+                  {% set boost_settings_valid =
+                    current_mode == 'Boost' and
+                    is_number(boost_max_raw) and
+                    (boost_max_raw | float) >= 0 and
+                    (boost_max_raw | float) <= (charger_max_current_raw | float(0)) %}
+                  {# Solar only requires valid numeric bounds ordered within the charger range. #}
+                  {% set solar_only_settings_valid =
+                    current_mode == 'Solar only' and
+                    is_number(solar_only_min_raw) and
+                    is_number(solar_only_max_raw) and
+                    (solar_only_min_raw | float) >= 0 and
+                    (solar_only_max_raw | float) <= (charger_max_current_raw | float(0)) and
+                    (solar_only_min_raw | float) <= (solar_only_max_raw | float) %}
+                  {# Accept only when common checks and the matching mode-specific validation pass. #}
+                  {{
+                    charger_device_valid and
+                    power_readings_valid and
+                    controller_settings_valid and
+                    (default_settings_valid or
+                     boost_settings_valid or
+                     solar_only_settings_valid)
+                  }}
+            sequence:
+              # Calculate a bounded current adjustment, apply mode and schedule limits, then enforce EV-minimum hysteresis.
+              - variables:
+                  new_current: >
+                    {% set minimum_current_a = car_minimum_current_raw | float(0) %}
+                    {# Boost bypasses feedback balancing and uses its configured current limit. #}
+                    {% if current_mode == 'Boost' %}
+                      {{ boost_max_raw | float }}
+                    {# A reached Smart-session target pauses Default charging, including solar surplus, until unplug or Stop. #}
+                    {% elif current_mode == 'Default' and smart_control == 'target_reached' %}
+                      0
+                    {% else %}
+                      {% set p1_power = p1_power_raw | float %}
+                      {% set home_batteries_power = home_batteries_power_raw | float %}
+                      {% set setpoint = current_setpoint_raw | float %}
+                      {# Convert the P1-minus-home-batteries power error into an ideal current correction. #}
+                      {% set ideal_delta = (target_net_power_w - (p1_power - home_batteries_power)) / phase_voltage_v %}
+                      {# Ignore sub-1 A corrections; otherwise round and clamp the change for this cycle. #}
+                      {% if (ideal_delta | abs) < 1 %}
+                        {% set limited_delta = 0 %}
+                      {% else %}
+                        {% set rounded_delta = ((ideal_delta + 0.5) | round(0, 'floor') | int) %}
+                        {% set limited_delta = [max_change_per_cycle_a, [-max_change_per_cycle_a, rounded_delta] | max] | min %}
+                      {% endif %}
+                      {# Default uses the Smart-session floor when its plan is followed, otherwise the schedule floor; Solar only uses its own bounds. #}
+                      {% if current_mode == 'Default' %}
+                        {% if smart_control in ['planned', 'infeasible'] and is_number(smart_floor_raw) %}
+                          {% set floor_a = [smart_floor_raw | float, charger_max_current_raw | float] | min %}
+                        {% else %}
+                          {% set floor_a = inside_schedule_min_raw | float if schedule_state == 'on' else outside_schedule_min_raw | float %}
+                        {% endif %}
+                        {% set ceiling_a = [solar_max_raw | float, floor_a] | max %}
+                      {% else %}
+                        {% set floor_a = solar_only_min_raw | float %}
+                        {% set ceiling_a = solar_only_max_raw | float %}
+                      {% endif %}
+                      {# A floor at or above the EV minimum is enforced even when feedback requests less current. #}
+                      {% if floor_a >= minimum_current_a %}
+                        {% set rounded_target = ((setpoint + limited_delta + 0.5) | round(0, 'floor') | int) %}
+                        {{ [floor_a, [ceiling_a, rounded_target] | min] | max }}
+                      {# While already charging, ramp within bounds and avoid a target below the EV minimum. #}
+                      {% elif setpoint >= minimum_current_a %}
+                        {% set rounded_target = ((setpoint + limited_delta + 0.5) | round(0, 'floor') | int) %}
+                        {% set target_a = [floor_a, [ceiling_a, rounded_target] | min] | max %}
+                        {% if target_a > 0 and target_a < minimum_current_a %}
+                          {# Stop only when the unrounded target reaches zero; otherwise hold at the EV minimum. #}
+                          {{ 0 if setpoint + ideal_delta <= 0 else minimum_current_a }}
+                        {% else %}
+                          {{ target_a }}
+                        {% endif %}
+                      {% else %}
+                        {# When stopped, restart only if the ideal correction reaches the EV minimum. #}
+                        {{ minimum_current_a if ideal_delta >= minimum_current_a else 0 }}
+                      {% endif %}
+                    {% endif %}
+              # Write to Easee only when the limit differs from the last sent value, on a non-periodic trigger, or on the refresh tick.
+              - if:
+                  - condition: template
+                    value_template: >
+                      {{ trigger.platform != 'time_pattern' or
+                         not is_number(sent_limit_raw) or
+                         (new_current | float) != (sent_limit_raw | float) or
+                         (now().minute % refresh_interval_min == 0 and now().second < 10) }}
+                then:
+                  - action: easee.set_circuit_dynamic_limit
+                    data:
+                      device_id: "{{ charger_device_id }}"
+                      current_p1: "{{ new_current | float }}"
+                      time_to_live: 0
+                  - action: input_number.set_value
+                    target:
+                      entity_id: input_number.easee_circuit_limit_sent
+                    data:
+                      value: "{{ new_current | float }}"
+              # Save the calculated limit as the next cycle's ramping setpoint.
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.easee_dynamic_current
+                data:
+                  value: "{{ new_current | float }}"
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: easee_charging_control_error
+        default:
+          # Leave the charger unchanged and explain that one or more required inputs failed validation.
+          - action: persistent_notification.create
+            data:
+              notification_id: easee_charging_control_error
+              title: Easee charging controller skipped an update
+              message: >-
+                A required control input, site mapping, schedule state, or mode
+                setting is unavailable or invalid. No new current limit was
+                applied. Check the P1/home-battery readings and charging helpers.
+
+  - id: easee_reset_charging_on_disconnect
+    alias: "Easee: reset charging state after disconnect"
+    description: >-
+      After a stable disconnect, resets the mode and local setpoint, then clears
+      the Easee dynamic limit when the configured charger device ID is valid.
+    mode: single
+    variables:
+      charger_device_id: "{{ states('input_text.easee_site_charger_device_id') }}"
+    # Wait for the charger to remain outside its active states for 10 seconds.
+    triggers:
+      - trigger: state
+        entity_id: sensor.easee_control_charger_status
+        for: "00:00:10"
+    # Reset only on a reported inactive status; unknown/unavailable (e.g. while Easee loads after a restart) keeps the restored mode.
+    conditions:
+      - condition: template
+        value_template: >
+          {{ states('sensor.easee_control_charger_status') not in
+             ['ready_to_charge', 'awaiting_start', 'charging', 'completed', 'unknown', 'unavailable'] }}
+    actions:
+      # Restore the local mode and current helper before attempting the device-level reset.
+      - action: input_select.select_option
+        target:
+          entity_id: input_select.easee_charging_mode
+        data:
+          option: "Default"
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.easee_dynamic_current
+        data:
+          value: 0
+      # Clear the Easee limit only when the configured charger device ID is usable.
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >
+                  {{ (charger_device_id | trim) not in ['', 'unknown', 'unavailable'] }}
+            sequence:
+              - action: easee.set_circuit_dynamic_limit
+                data:
+                  device_id: "{{ charger_device_id }}"
+                  current_p1: 0
+                  time_to_live: 0
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.easee_circuit_limit_sent
+                data:
+                  value: 0
+        default:
+          # Report that the local reset succeeded but the device-level limit could not be cleared.
+          - action: persistent_notification.create
+            data:
+              notification_id: easee_charging_control_error
+              title: Easee disconnect reset was incomplete
+              message: >-
+                The charging mode and local setpoint were reset, but the
+                Easee dynamic limit could not be cleared because the
+                configured charger device ID is unavailable.
+
+  # Seeds adjustable amperage helpers once; later user changes are preserved across restarts.
   - id: easee_initialize_charging_settings
     alias: "Easee: initialize charging settings once"
     description: >-
-      Seed the adjustable amperage helpers once; later user changes are preserved.
-    # Default helper values applied only while the initialization marker is off.
+      Seeds user-adjustable current helpers from static installation defaults once;
+      later user changes are preserved.
     variables:
-      inside_schedule_min_default_a: 6
-      outside_schedule_min_default_a: 0
-      solar_max_default_a: 32
-      boost_max_default_a: 32
-      solar_only_min_default_a: 0
-      solar_only_max_default_a: 32
+      inside_schedule_min_default_a: "{{ state_attr('sensor.easee_installation_defaults', 'inside_schedule_min_a') | float(-1) }}"
+      outside_schedule_min_default_a: "{{ state_attr('sensor.easee_installation_defaults', 'outside_schedule_min_a') | float(-1) }}"
+      solar_max_default_a: "{{ state_attr('sensor.easee_installation_defaults', 'solar_max_a') | float(-1) }}"
+      boost_max_default_a: "{{ state_attr('sensor.easee_installation_defaults', 'boost_max_a') | float(-1) }}"
+      solar_only_min_default_a: "{{ state_attr('sensor.easee_installation_defaults', 'solar_only_min_a') | float(-1) }}"
+      solar_only_max_default_a: "{{ state_attr('sensor.easee_installation_defaults', 'solar_only_max_a') | float(-1) }}"
+      charger_max_current_a: "{{ states('sensor.easee_site_maximum_charger_current') | float(-1) }}"
     mode: single
-    # Retry until initialized, and also run at startup or when the marker is reset.
     triggers:
       - trigger: time_pattern
         seconds: "/10"
@@ -27,7 +303,6 @@ automation:
         entity_id: input_boolean.easee_charging_settings_initialized
         to: "off"
     actions:
-      # Preserve user values after initialization, otherwise seed all adjustable limits once.
       - choose:
           - conditions:
               - condition: state
@@ -39,6 +314,23 @@ automation:
               - condition: state
                 entity_id: input_boolean.easee_charging_settings_initialized
                 state: "off"
+              - condition: template
+                value_template: >
+                  {{
+                    (charger_max_current_a | float(-1)) > 0 and
+                    (inside_schedule_min_default_a | float(-1)) >= 0 and
+                    (inside_schedule_min_default_a | float(-1)) <= (charger_max_current_a | float(-1)) and
+                    (outside_schedule_min_default_a | float(-1)) >= 0 and
+                    (outside_schedule_min_default_a | float(-1)) <= (charger_max_current_a | float(-1)) and
+                    (solar_max_default_a | float(-1)) >= 0 and
+                    (solar_max_default_a | float(-1)) <= (charger_max_current_a | float(-1)) and
+                    (boost_max_default_a | float(-1)) >= 0 and
+                    (boost_max_default_a | float(-1)) <= (charger_max_current_a | float(-1)) and
+                    (solar_only_min_default_a | float(-1)) >= 0 and
+                    (solar_only_min_default_a | float(-1)) <= (charger_max_current_a | float(-1)) and
+                    (solar_only_max_default_a | float(-1)) >= 0 and
+                    (solar_only_max_default_a | float(-1)) <= (charger_max_current_a | float(-1))
+                  }}
             sequence:
               - action: input_number.set_value
                 target:
@@ -77,246 +369,10 @@ automation:
                 data:
                   notification_id: easee_settings_initialization_error
         default:
-          # Report an invalid or unavailable initialization marker instead of changing helpers.
           - action: persistent_notification.create
             data:
               notification_id: easee_settings_initialization_error
               title: Easee settings were not initialized
               message: >-
-                A charging-settings initialization marker is unavailable or
-                invalid. Check the Easee settings initialization helpers.
-
-  - id: easee_home_assistant_charging_controller
-    alias: "Easee: Home Assistant charging controller"
-    description: >-
-      Every 10 seconds it validates inputs, calculates a mode-aware current limit
-      from P1 and Marstek power, and writes it to Easee; invalid inputs trigger a
-      persistent notification without a charger write.
-    mode: single
-    # Fixed electrical conversion and ramping parameters for this controller.
-    variables:
-      phase_voltage_v: 230      # Power-to-current conversion used by the existing controller.
-      target_net_power_w: -100  # Desired combined P1-minus-Marstek power in watts.
-      max_change_per_cycle_a: 1 # Maximum current ramp per 10-second run.
-      car_minimum_current_a: 6  # EV minimum-current start/stop hysteresis threshold.
-      use_marstek_battery: true # Set false to use P1 alone when no Marstek power source is configured.
-    # Recalculate periodically and when Home Assistant starts or charger status changes.
-    triggers:
-      - trigger: time_pattern
-        seconds: "/10"
-      - trigger: state
-        entity_id: sensor.easee_control_charger_status
-        for: "00:00:10"
-      - trigger: homeassistant
-        event: start
-      - trigger: state
-        entity_id: input_boolean.easee_charging_settings_initialized
-        to: "on"
-    # Only control an initialized charger whose active status has remained stable for 10 seconds.
-    conditions:
-      - condition: state
-        entity_id: input_boolean.easee_charging_settings_initialized
-        state: "on"
-      - condition: template
-        value_template: >
-          {{ states('sensor.easee_control_charger_status') in
-             ['ready_to_charge', 'awaiting_start', 'charging', 'completed'] and
-             (as_timestamp(now()) -
-              as_timestamp(states['sensor.easee_control_charger_status'].last_changed)) >= 10 }}
-    actions:
-      # Snapshot all mapped readings, mode selections, and adjustable limits for this control cycle.
-      - variables:
-          charger_device_id: "{{ states('input_text.easee_site_charger_device_id') }}"
-          current_mode: "{{ states('input_select.easee_charging_mode') }}"
-          p1_power_raw: "{{ states('sensor.easee_control_p1_power') }}"
-          marstek_power_raw: >-
-            {{ states('sensor.marstek_power_import') if use_marstek_battery else '0' }}
-          current_setpoint_raw: "{{ states('input_number.easee_dynamic_current') }}"
-          schedule_state: "{{ states('schedule.easee_charging_schedule') }}"
-          inside_schedule_min_raw: "{{ states('input_number.easee_inside_schedule_min_a') }}"
-          outside_schedule_min_raw: "{{ states('input_number.easee_outside_schedule_min_a') }}"
-          solar_max_raw: "{{ states('input_number.easee_solar_max_a') }}"
-          boost_max_raw: "{{ states('input_number.easee_boost_max_a') }}"
-          solar_only_min_raw: "{{ states('input_number.easee_solar_only_min_a') }}"
-          solar_only_max_raw: "{{ states('input_number.easee_solar_only_max_a') }}"
-      # Validate common readings and the limits specific to the selected mode before writing.
-      - choose:
-          - conditions:
-              - condition: template
-                value_template: >
-                  {# A valid charger device ID is required before any Easee write can be attempted. #}
-                  {% set charger_device_valid =
-                    (charger_device_id | trim) not in ['', 'unknown', 'unavailable'] %}
-                  {# P1, Marstek, and the previous current setpoint must all be numeric. #}
-                  {% set power_readings_valid =
-                    is_number(p1_power_raw) and
-                    is_number(marstek_power_raw) and
-                    is_number(current_setpoint_raw) %}
-                  {# Controller constants must be safe and the selected mode must be supported. #}
-                  {% set controller_settings_valid =
-                    phase_voltage_v > 0 and
-                    max_change_per_cycle_a > 0 and
-                    car_minimum_current_a >= 1 and
-                    car_minimum_current_a <= 32 and
-                    current_mode in ['Default', 'Boost', 'Solar only'] %}
-                  {# Default requires an on/off schedule state and valid schedule minima and solar cap. #}
-                  {% set default_settings_valid =
-                    current_mode == 'Default' and
-                    schedule_state in ['on', 'off'] and
-                    is_number(inside_schedule_min_raw) and
-                    (inside_schedule_min_raw | float) >= 0 and
-                    (inside_schedule_min_raw | float) <= 32 and
-                    is_number(outside_schedule_min_raw) and
-                    (outside_schedule_min_raw | float) >= 0 and
-                    (outside_schedule_min_raw | float) <= 32 and
-                    is_number(solar_max_raw) and
-                    (solar_max_raw | float) >= 0 and
-                    (solar_max_raw | float) <= 32 %}
-                  {# Boost requires its current limit to be numeric and within the charger range. #}
-                  {% set boost_settings_valid =
-                    current_mode == 'Boost' and
-                    is_number(boost_max_raw) and
-                    (boost_max_raw | float) >= 0 and
-                    (boost_max_raw | float) <= 32 %}
-                  {# Solar only requires valid numeric bounds ordered within the charger range. #}
-                  {% set solar_only_settings_valid =
-                    current_mode == 'Solar only' and
-                    is_number(solar_only_min_raw) and
-                    is_number(solar_only_max_raw) and
-                    (solar_only_min_raw | float) >= 0 and
-                    (solar_only_max_raw | float) <= 32 and
-                    (solar_only_min_raw | float) <= (solar_only_max_raw | float) %}
-                  {# Accept only when common checks and the matching mode-specific validation pass. #}
-                  {{
-                    charger_device_valid and
-                    power_readings_valid and
-                    controller_settings_valid and
-                    (default_settings_valid or
-                     boost_settings_valid or
-                     solar_only_settings_valid)
-                  }}
-            sequence:
-              # Calculate a bounded current adjustment, apply mode and schedule limits, then enforce EV-minimum hysteresis.
-              - variables:
-                  new_current: >
-                    {# Boost bypasses feedback balancing and uses its configured current limit. #}
-                    {% if current_mode == 'Boost' %}
-                      {{ boost_max_raw | float }}
-                    {% else %}
-                      {% set p1_power = p1_power_raw | float %}
-                      {% set marstek_power = marstek_power_raw | float %}
-                      {% set setpoint = current_setpoint_raw | float %}
-                      {# Convert the P1-minus-Marstek power error into an ideal current correction. #}
-                      {% set ideal_delta = (target_net_power_w - (p1_power - marstek_power)) / phase_voltage_v %}
-                      {# Ignore sub-1 A corrections; otherwise round and clamp the change for this cycle. #}
-                      {% if (ideal_delta | abs) < 1 %}
-                        {% set limited_delta = 0 %}
-                      {% else %}
-                        {% set rounded_delta = ((ideal_delta + 0.5) | round(0, 'floor') | int) %}
-                        {% set limited_delta = [max_change_per_cycle_a, [-max_change_per_cycle_a, rounded_delta] | max] | min %}
-                      {% endif %}
-                      {# Default uses the active schedule floor and solar cap; Solar only uses its own bounds. #}
-                      {% if current_mode == 'Default' %}
-                        {% set floor_a = inside_schedule_min_raw | float if schedule_state == 'on' else outside_schedule_min_raw | float %}
-                        {% set ceiling_a = [solar_max_raw | float, floor_a] | max %}
-                      {% else %}
-                        {% set floor_a = solar_only_min_raw | float %}
-                        {% set ceiling_a = solar_only_max_raw | float %}
-                      {% endif %}
-                      {# A floor at or above the EV minimum is enforced even when feedback requests less current. #}
-                      {% if floor_a >= car_minimum_current_a %}
-                        {% set rounded_target = ((setpoint + limited_delta + 0.5) | round(0, 'floor') | int) %}
-                        {{ [floor_a, [ceiling_a, rounded_target] | min] | max }}
-                      {# While already charging, ramp within bounds and avoid a target below the EV minimum. #}
-                      {% elif setpoint >= car_minimum_current_a %}
-                        {% set rounded_target = ((setpoint + limited_delta + 0.5) | round(0, 'floor') | int) %}
-                        {% set target_a = [floor_a, [ceiling_a, rounded_target] | min] | max %}
-                        {% if target_a > 0 and target_a < car_minimum_current_a %}
-                          {# Stop only when the unrounded target reaches zero; otherwise hold at the EV minimum. #}
-                          {{ 0 if setpoint + ideal_delta <= 0 else car_minimum_current_a }}
-                        {% else %}
-                          {{ target_a }}
-                        {% endif %}
-                      {% else %}
-                        {# When stopped, restart only if the ideal correction reaches the EV minimum. #}
-                        {{ car_minimum_current_a if ideal_delta >= car_minimum_current_a else 0 }}
-                      {% endif %}
-                    {% endif %}
-              # Apply the calculated limit to Easee, then save it as the next cycle's ramping setpoint.
-              - action: easee.set_circuit_dynamic_limit
-                data:
-                  device_id: "{{ charger_device_id }}"
-                  current_p1: "{{ new_current | float }}"
-                  time_to_live: 0
-              - action: input_number.set_value
-                target:
-                  entity_id: input_number.easee_dynamic_current
-                data:
-                  value: "{{ new_current | float }}"
-              - action: persistent_notification.dismiss
-                data:
-                  notification_id: easee_charging_control_error
-        default:
-          # Leave the charger unchanged and explain that one or more required inputs failed validation.
-          - action: persistent_notification.create
-            data:
-              notification_id: easee_charging_control_error
-              title: Easee charging controller skipped an update
-              message: >-
-                A required control input, site mapping, schedule state, or mode
-                setting is unavailable or invalid. No new current limit was
-                applied. Check the P1/Marstek readings and charging helpers.
-
-  - id: easee_reset_charging_on_disconnect
-    alias: "Easee: reset charging state after disconnect"
-    description: >-
-      After a stable disconnect, resets the mode and local setpoint, then clears
-      the Easee dynamic limit when the configured charger device ID is valid.
-    mode: single
-    variables:
-      charger_device_id: "{{ states('input_text.easee_site_charger_device_id') }}"
-    # Wait for the charger to remain outside its active states for 10 seconds.
-    triggers:
-      - trigger: state
-        entity_id: sensor.easee_control_charger_status
-        for: "00:00:10"
-    # Reset only after the resulting charger state is no longer active.
-    conditions:
-      - condition: template
-        value_template: >
-          {{ states('sensor.easee_control_charger_status') not in
-             ['ready_to_charge', 'awaiting_start', 'charging', 'completed'] }}
-    actions:
-      # Restore the local mode and current helper before attempting the device-level reset.
-      - action: input_select.select_option
-        target:
-          entity_id: input_select.easee_charging_mode
-        data:
-          option: "Default"
-      - action: input_number.set_value
-        target:
-          entity_id: input_number.easee_dynamic_current
-        data:
-          value: 0
-      # Clear the Easee limit only when the configured charger device ID is usable.
-      - choose:
-          - conditions:
-              - condition: template
-                value_template: >
-                  {{ (charger_device_id | trim) not in ['', 'unknown', 'unavailable'] }}
-            sequence:
-              - action: easee.set_circuit_dynamic_limit
-                data:
-                  device_id: "{{ charger_device_id }}"
-                  current_p1: 0
-                  time_to_live: 0
-        default:
-          # Report that the local reset succeeded but the device-level limit could not be cleared.
-          - action: persistent_notification.create
-            data:
-              notification_id: easee_charging_control_error
-              title: Easee disconnect reset was incomplete
-              message: >-
-                The charging mode and local setpoint were reset, but the
-                Easee dynamic limit could not be cleared because the
-                configured charger device ID is unavailable.
+                The initialization marker, static defaults, or charger current
+                limit is unavailable or invalid. Check the Easee installation inputs package.

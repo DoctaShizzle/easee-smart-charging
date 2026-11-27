@@ -1,5 +1,6 @@
 {
   "files.associations": {
-    "packages/easee_charging_controller_automations.yaml": "jinja-yaml"
+    "**/packages/easee_charging_controller_automations.yaml": "jinja-yaml",
+    "**/packages/easee_smart_charging_inputs.yaml": "jinja-yaml"
   }
 }

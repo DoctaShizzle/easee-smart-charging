@@ -16,7 +16,7 @@ Port and validate the existing charging behavior in Home Assistant before implem
 
 ### Negative
 - Smart scheduling is deferred until the existing behavior is validated.
-- Parity must be checked across modes, schedule boundaries, P1/Marstek inputs, and disconnect handling.
+- Parity must be checked across modes, schedule boundaries, P1 and aggregate home-battery inputs, and disconnect handling.
 
 ### Neutral
 - Node-RED is not a target runtime dependency after the direct replacement.

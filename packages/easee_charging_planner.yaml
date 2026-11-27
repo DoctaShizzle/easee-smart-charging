@@ -1,0 +1,1024 @@
+# Keep planner evaluation read-only; the existing controller remains the only Easee writer.
+script:
+  # Allocates a target-session energy envelope without issuing any charger commands.
+  easee_plan_charging_energy:
+    alias: Easee Plan Charging Energy
+    description: >-
+      Ranks normalized 15-minute tariff and solar intervals for an active target
+      session and returns per-slot energy allocations, whole-amp current targets,
+      and planned active windows. This script never writes to Easee.
+    # Queues overlapping evaluations instead of dropping them; the script is stateless.
+    mode: queued
+    fields:
+      planner_input:
+        name: Planner input
+        description: >-
+          Mapping containing UTC session times, vehicle and site limits, measured
+          delivered AC energy, installer efficiency/reserve values, and normalized
+          tariff and solar responses. The result includes a settable current target
+          and planned active duration for each allocated slot.
+        required: true
+    sequence:
+      - variables:
+          # Trims calculation whitespace before Home Assistant applies its 256 KiB template-output limit.
+          planner_result: >-
+            {%- filter trim -%}
+            {% set result = namespace(
+              errors=[],
+              status='unavailable',
+              available=false,
+              target_battery_energy_kwh=none,
+              remaining_battery_energy_kwh=none,
+              required_ac_energy_kwh=none,
+              max_plannable_ac_energy_kwh=none,
+              unmet_battery_energy_kwh=none,
+              energy_envelope=[]
+            ) %}
+            {% if planner_input is not defined or planner_input is not mapping %}
+              {% set result.errors = ['planner_input must be a mapping'] %}
+            {% else %}
+              {% set request = planner_input %}
+              {% set now_ts = as_timestamp(request.get('now_utc'), 0) | float(0) %}
+              {% set departure_ts = as_timestamp(request.get('departure_utc'), 0) | float(0) %}
+              {% set scalar_fields = [
+                'usable_capacity_kwh',
+                'start_soc_percent',
+                'target_soc_percent',
+                'measured_ac_energy_delivered_kwh',
+                'maximum_ac_power_kw',
+                'charging_phase_count',
+                'phase_voltage_v',
+                'minimum_charging_current_a',
+                'maximum_charging_current_a',
+                'charging_efficiency_percent',
+                'energy_reserve_kwh',
+                'pv_capacity_kwp',
+                'pv_inverter_limit_kw',
+                'household_base_load_kw'
+              ] %}
+              {% for field in scalar_fields %}
+                {% if field not in request or not is_number(request.get(field)) %}
+                  {% set result.errors = result.errors + [field ~ ' must be numeric'] %}
+                {% endif %}
+              {% endfor %}
+              {% if now_ts <= 0 %}
+                {% set result.errors = result.errors + ['now_utc must be a valid timestamp'] %}
+              {% endif %}
+              {% if departure_ts <= now_ts %}
+                {% set result.errors = result.errors + ['departure_utc must be after now_utc'] %}
+              {% endif %}
+              {% if is_number(request.get('usable_capacity_kwh')) and (request.get('usable_capacity_kwh') | float) <= 0 %}
+                {% set result.errors = result.errors + ['usable_capacity_kwh must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('start_soc_percent')) and
+                    (request.get('start_soc_percent') | float) < 0 or
+                    is_number(request.get('start_soc_percent')) and
+                    (request.get('start_soc_percent') | float) > 100 %}
+                {% set result.errors = result.errors + ['start_soc_percent must be between 0 and 100'] %}
+              {% endif %}
+              {% if is_number(request.get('target_soc_percent')) and
+                    (request.get('target_soc_percent') | float) < 0 or
+                    is_number(request.get('target_soc_percent')) and
+                    (request.get('target_soc_percent') | float) > 100 %}
+                {% set result.errors = result.errors + ['target_soc_percent must be between 0 and 100'] %}
+              {% endif %}
+              {% if is_number(request.get('measured_ac_energy_delivered_kwh')) and (request.get('measured_ac_energy_delivered_kwh') | float) < 0 %}
+                {% set result.errors = result.errors + ['measured_ac_energy_delivered_kwh cannot be negative'] %}
+              {% endif %}
+              {% if is_number(request.get('maximum_ac_power_kw')) and (request.get('maximum_ac_power_kw') | float) <= 0 %}
+                {% set result.errors = result.errors + ['maximum_ac_power_kw must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('charging_phase_count')) and
+                    (request.get('charging_phase_count') | float) not in [1, 2, 3] %}
+                {% set result.errors = result.errors + ['charging_phase_count must be 1, 2, or 3'] %}
+              {% endif %}
+              {% if is_number(request.get('phase_voltage_v')) and (request.get('phase_voltage_v') | float) <= 0 %}
+                {% set result.errors = result.errors + ['phase_voltage_v must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('minimum_charging_current_a')) and
+                    (request.get('minimum_charging_current_a') | float) <= 0 %}
+                {% set result.errors = result.errors + ['minimum_charging_current_a must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('maximum_charging_current_a')) and
+                    (request.get('maximum_charging_current_a') | float) <= 0 %}
+                {% set result.errors = result.errors + ['maximum_charging_current_a must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('minimum_charging_current_a')) and
+                    is_number(request.get('maximum_charging_current_a')) and
+                    (request.get('minimum_charging_current_a') | float) >
+                    (request.get('maximum_charging_current_a') | float) %}
+                {% set result.errors = result.errors + ['minimum_charging_current_a cannot exceed maximum_charging_current_a'] %}
+              {% endif %}
+              {% if is_number(request.get('minimum_charging_current_a')) and
+                    is_number(request.get('maximum_charging_current_a')) and
+                    (request.get('minimum_charging_current_a') | float | round(0, 'ceil')) >
+                    (request.get('maximum_charging_current_a') | float | round(0, 'floor')) %}
+                {% set result.errors = result.errors + ['whole-amp minimum current exceeds the whole-amp site maximum'] %}
+              {% endif %}
+              {% if is_number(request.get('charging_efficiency_percent')) and
+                    (request.get('charging_efficiency_percent') | float) <= 0 or
+                    is_number(request.get('charging_efficiency_percent')) and
+                    (request.get('charging_efficiency_percent') | float) > 100 %}
+                {% set result.errors = result.errors + ['charging_efficiency_percent must be greater than zero and at most 100'] %}
+              {% endif %}
+              {% if is_number(request.get('energy_reserve_kwh')) and (request.get('energy_reserve_kwh') | float) < 0 %}
+                {% set result.errors = result.errors + ['energy_reserve_kwh cannot be negative'] %}
+              {% endif %}
+              {% if is_number(request.get('pv_capacity_kwp')) and (request.get('pv_capacity_kwp') | float) <= 0 %}
+                {% set result.errors = result.errors + ['pv_capacity_kwp must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('pv_inverter_limit_kw')) and (request.get('pv_inverter_limit_kw') | float) <= 0 %}
+                {% set result.errors = result.errors + ['pv_inverter_limit_kw must be greater than zero'] %}
+              {% endif %}
+              {% if is_number(request.get('household_base_load_kw')) and (request.get('household_base_load_kw') | float) < 0 %}
+                {% set result.errors = result.errors + ['household_base_load_kw cannot be negative'] %}
+              {% endif %}
+
+              {% set tariff = request.get('tariff') %}
+              {% if tariff is not mapping %}
+                {% set result.errors = result.errors + ['tariff must be a normalized tariff mapping'] %}
+              {% else %}
+                {% if tariff.get('status') != 'ready' or tariff.get('available') is not sameas true %}
+                  {% set result.errors = result.errors + ['tariff response is unavailable'] %}
+                {% endif %}
+                {% if tariff.get('unit') != 'EUR/kWh' or tariff.get('interval_minutes') != 15 %}
+                  {% set result.errors = result.errors + ['tariff response must use EUR/kWh 15-minute intervals'] %}
+                {% endif %}
+                {% set tariff_errors = tariff.get('errors') %}
+                {% if tariff_errors is not sequence or tariff_errors is string %}
+                  {% set result.errors = result.errors + ['tariff errors must be a list'] %}
+                {% else %}
+                  {% for error in tariff_errors %}
+                    {% set result.errors = result.errors + ['tariff: ' ~ error|string] %}
+                  {% endfor %}
+                {% endif %}
+                {% set tariff_max_age = tariff.get('source_max_age_seconds') %}
+                {% set tariff_max_age_valid = is_number(tariff_max_age) and
+                  (tariff_max_age | float) > 0 and (tariff_max_age | float) <= 172800 %}
+                {% if not tariff_max_age_valid %}
+                  {% set result.errors = result.errors + ['tariff source_max_age_seconds must be within the approved 48-hour limit'] %}
+                {% endif %}
+                {% set source_metadata = tariff.get('source_metadata') %}
+                {% if source_metadata is not mapping %}
+                  {% set result.errors = result.errors + ['tariff source_metadata must contain all price sources'] %}
+                {% elif tariff_max_age_valid %}
+                  {% for band in ['peak', 'off_peak', 'super_off_peak'] %}
+                    {% set band_data = source_metadata.get(band) %}
+                    {% if band_data is not mapping %}
+                      {% set result.errors = result.errors + ['tariff source metadata is missing ' ~ band] %}
+                    {% else %}
+                      {% for side in ['import', 'export'] %}
+                        {% set source = band_data.get(side) %}
+                        {% if source is not mapping %}
+                          {% set result.errors = result.errors + ['tariff source metadata is missing ' ~ band ~ ' ' ~ side] %}
+                        {% else %}
+                          {% set source_updated_ts = as_timestamp(source.get('source_updated_at_utc'), 0) | float(0) %}
+                          {% set reported_source_age = source.get('source_age_seconds') %}
+                          {% if not is_number(reported_source_age) or
+                                (reported_source_age | float) < 0 or
+                                (reported_source_age | float) > (tariff_max_age | float) or
+                                source_updated_ts <= 0 or
+                                source_updated_ts > now_ts or
+                                now_ts - source_updated_ts > (tariff_max_age | float) %}
+                            {% set result.errors = result.errors + ['tariff ' ~ band ~ ' ' ~ side ~ ' source is stale or has an invalid timestamp'] %}
+                          {% endif %}
+                        {% endif %}
+                      {% endfor %}
+                    {% endif %}
+                  {% endfor %}
+                {% endif %}
+                {% set tariff_intervals = tariff.get('intervals') %}
+                {% if tariff_intervals is not sequence or tariff_intervals is string or tariff_intervals | length == 0 %}
+                  {% set result.errors = result.errors + ['tariff intervals must be a non-empty list'] %}
+                {% else %}
+                  {% set tariff_timeline = namespace(first=none, previous_end=none) %}
+                  {% for interval in tariff_intervals %}
+                    {% if interval is not mapping %}
+                      {% set result.errors = result.errors + ['each tariff interval must be a mapping'] %}
+                    {% else %}
+                      {% set interval_start_ts = as_timestamp(interval.get('start_utc'), 0) | float(0) %}
+                      {% set interval_end_ts = as_timestamp(interval.get('end_utc'), 0) | float(0) %}
+                      {% if interval_start_ts <= 0 or interval_end_ts <= interval_start_ts or interval_end_ts - interval_start_ts > 900 %}
+                        {% set result.errors = result.errors + ['tariff intervals must have valid durations no longer than 15 minutes'] %}
+                      {% else %}
+                        {% if tariff_timeline.first is none %}
+                          {% set tariff_timeline.first = interval_start_ts %}
+                          {% if interval_start_ts > now_ts or interval_end_ts <= now_ts %}
+                            {% set result.errors = result.errors + ['tariff intervals do not cover now_utc'] %}
+                          {% endif %}
+                        {% elif interval_start_ts != tariff_timeline.previous_end %}
+                          {% set result.errors = result.errors + ['tariff intervals must be contiguous and ordered'] %}
+                        {% endif %}
+                        {% set tariff_timeline.previous_end = interval_end_ts %}
+                      {% endif %}
+                      {% if interval.get('rate_band') not in ['peak', 'off_peak', 'super_off_peak'] %}
+                        {% set result.errors = result.errors + ['tariff interval has an unsupported rate_band'] %}
+                      {% endif %}
+                      {% if not is_number(interval.get('import_price_eur_per_kwh')) or
+                            not is_number(interval.get('export_price_eur_per_kwh')) %}
+                        {% set result.errors = result.errors + ['tariff interval prices must be numeric'] %}
+                      {% endif %}
+                    {% endif %}
+                  {% endfor %}
+                  {% if tariff_timeline.previous_end is none or tariff_timeline.previous_end < departure_ts %}
+                    {% set result.errors = result.errors + ['tariff intervals do not cover departure_utc'] %}
+                  {% endif %}
+                {% endif %}
+              {% endif %}
+
+              {% set solar = request.get('solar') %}
+              {% if solar is not mapping %}
+                {% set result.errors = result.errors + ['solar must be a normalized solar mapping'] %}
+              {% else %}
+                {% if solar.get('available') is not sameas true %}
+                  {% set result.errors = result.errors + ['solar forecast is unavailable'] %}
+                {% endif %}
+                {% if solar.get('irradiance_unit') != 'W/m²' or solar.get('interval_minutes') != 15 %}
+                  {% set result.errors = result.errors + ['solar forecast must use W/m² 15-minute intervals'] %}
+                {% endif %}
+                {% set solar_max_age = solar.get('source_max_age_seconds') %}
+                {% set solar_max_age_valid = is_number(solar_max_age) and
+                  (solar_max_age | float) > 0 and (solar_max_age | float) <= 1800 %}
+                {% if not solar_max_age_valid %}
+                  {% set result.errors = result.errors + ['solar source_max_age_seconds must be within the 30-minute freshness limit'] %}
+                {% else %}
+                  {% set solar_updated_ts = as_timestamp(solar.get('source_updated_at_utc'), 0) | float(0) %}
+                  {% if solar_updated_ts <= 0 or solar_updated_ts > now_ts or now_ts - solar_updated_ts > (solar_max_age | float) %}
+                    {% set result.errors = result.errors + ['solar forecast is stale or has an invalid timestamp'] %}
+                  {% endif %}
+                {% endif %}
+                {% set solar_intervals = solar.get('intervals') %}
+                {% if solar_intervals is not sequence or solar_intervals is string or solar_intervals | length == 0 %}
+                  {% set result.errors = result.errors + ['solar intervals must be a non-empty list'] %}
+                {% else %}
+                  {% set solar_timeline = namespace(first=none, previous_end=none) %}
+                  {% for interval in solar_intervals %}
+                    {% if interval is not mapping %}
+                      {% set result.errors = result.errors + ['each solar interval must be a mapping'] %}
+                    {% else %}
+                      {% set interval_start_ts = as_timestamp(interval.get('start_utc'), 0) | float(0) %}
+                      {% set interval_end_ts = as_timestamp(interval.get('end_utc'), 0) | float(0) %}
+                      {% if interval_start_ts <= 0 or interval_end_ts - interval_start_ts != 900 or interval_start_ts % 900 != 0 %}
+                        {% set result.errors = result.errors + ['solar intervals must be aligned 15-minute UTC intervals'] %}
+                      {% else %}
+                        {% if solar_timeline.first is none %}
+                          {% set solar_timeline.first = interval_start_ts %}
+                        {% elif interval_start_ts != solar_timeline.previous_end %}
+                          {% set result.errors = result.errors + ['solar intervals must be contiguous and ordered'] %}
+                        {% endif %}
+                        {% set solar_timeline.previous_end = interval_end_ts %}
+                      {% endif %}
+                      {% if not is_number(interval.get('global_tilted_irradiance_instant_w_m2')) or
+                            (interval.get('global_tilted_irradiance_instant_w_m2') | float(0)) < 0 %}
+                        {% set result.errors = result.errors + ['solar irradiance values must be numeric and non-negative'] %}
+                      {% endif %}
+                    {% endif %}
+                  {% endfor %}
+                  {% if solar_timeline.first is none or
+                        solar_timeline.first > now_ts or
+                        solar_timeline.previous_end is none or
+                        solar_timeline.previous_end < departure_ts %}
+                    {% set result.errors = result.errors + ['solar intervals do not cover the requested session horizon'] %}
+                  {% endif %}
+                {% endif %}
+              {% endif %}
+
+              {% if result.errors | length == 0 %}
+                {% set capacity_kwh = request.get('usable_capacity_kwh') | float %}
+                {% set start_soc = request.get('start_soc_percent') | float %}
+                {% set target_soc = request.get('target_soc_percent') | float %}
+                {% set delivered_ac_kwh = request.get('measured_ac_energy_delivered_kwh') | float %}
+                {% set charging_phase_count = request.get('charging_phase_count') | int %}
+                {% set phase_voltage_v = request.get('phase_voltage_v') | float %}
+                {% set minimum_charging_current_a = request.get('minimum_charging_current_a') | float | round(0, 'ceil') | int %}
+                {% set maximum_charging_current_a = request.get('maximum_charging_current_a') | float | round(0, 'floor') | int %}
+                {% set vehicle_maximum_ac_kw = request.get('maximum_ac_power_kw') | float %}
+                {% set site_maximum_ac_kw = maximum_charging_current_a * charging_phase_count * phase_voltage_v / 1000 %}
+                {% set maximum_ac_kw = [vehicle_maximum_ac_kw, site_maximum_ac_kw] | min %}
+                {% set efficiency = request.get('charging_efficiency_percent') | float / 100 %}
+                {% set reserve_kwh = request.get('energy_reserve_kwh') | float %}
+                {% set target_already_met = target_soc <= start_soc %}
+                {% set target_delta_kwh = [0, (target_soc - start_soc) * capacity_kwh / 100] | max %}
+                {% set physical_delta_kwh = [0, (100 - start_soc) * capacity_kwh / 100] | max %}
+                {% set goal_battery_kwh = 0 if target_already_met else [target_delta_kwh + reserve_kwh, physical_delta_kwh] | min %}
+                {% set remaining_battery_kwh = [0, goal_battery_kwh - delivered_ac_kwh * efficiency] | max %}
+                {% set required_ac_kwh = remaining_battery_kwh / efficiency %}
+                {% set tariff_intervals = tariff.get('intervals') %}
+                {% set solar_intervals = solar.get('intervals') %}
+                {% set solar_first_start_ts = as_timestamp(solar_intervals[0].get('start_utc'), 0) | int %}
+                {% set candidates = namespace(items=[]) %}
+                {% set price_segments = namespace(items=[]) %}
+                {% for interval in tariff_intervals %}
+                  {% set interval_start_ts = as_timestamp(interval.get('start_utc'), 0) | float(0) %}
+                  {% set interval_end_ts = as_timestamp(interval.get('end_utc'), 0) | float(0) %}
+                  {% set candidate_start_ts = [now_ts, interval_start_ts] | max %}
+                  {% set candidate_end_ts = [departure_ts, interval_end_ts] | min %}
+                  {% if candidate_end_ts > candidate_start_ts %}
+                    {% set solar_slot_start_ts = ((candidate_start_ts | int) // 900) * 900 %}
+                    {% set solar_index = ((solar_slot_start_ts - solar_first_start_ts) // 900) | int %}
+                    {% set solar_interval = solar_intervals[solar_index] %}
+                    {% set irradiance = solar_interval.get('global_tilted_irradiance_instant_w_m2') | float %}
+                    {% set estimated_pv_kw = [request.get('pv_capacity_kwp') | float * irradiance / 1000, request.get('pv_inverter_limit_kw') | float] | min %}
+                    {# Only PV above the constant household load is modeled as available to the EV. #}
+                    {% set estimated_surplus_kw = [estimated_pv_kw - request.get('household_base_load_kw') | float, 0] | max %}
+                    {% set solar_fraction = [estimated_surplus_kw / maximum_ac_kw, 1] | min %}
+                    {% set import_price = interval.get('import_price_eur_per_kwh') | float %}
+                    {% set export_price = interval.get('export_price_eur_per_kwh') | float %}
+                    {% set effective_price = import_price * (1 - solar_fraction) + export_price * solar_fraction %}
+                    {% set slot_duration_seconds = candidate_end_ts - candidate_start_ts %}
+                    {% set maximum_energy_kwh = (maximum_ac_kw * slot_duration_seconds / 3600) | round(6, 'floor') %}
+                    {% set estimated_solar_energy_kwh = [
+                      maximum_energy_kwh, estimated_surplus_kw * slot_duration_seconds / 3600
+                    ] | min %}
+                    {% set details = {
+                      'start_utc': candidate_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                      'end_utc': candidate_end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                      'rate_band': interval.get('rate_band'),
+                      'slot_duration_seconds': slot_duration_seconds,
+                      'maximum_energy_kwh': maximum_energy_kwh,
+                      'allowed_energy_kwh': 0,
+                      'priority_rank': 0,
+                      'required_current_a': 0,
+                      'target_current_a': 0,
+                      'target_power_kw': 0,
+                      'planned_active_duration_seconds': 0,
+                      'planned_charge_start_utc': none,
+                      'planned_charge_end_utc': none,
+                      'import_price_eur_per_kwh': import_price | round(6),
+                      'export_price_eur_per_kwh': export_price | round(6),
+                      'estimated_pv_power_kw': estimated_pv_kw | round(3),
+                      'estimated_pv_surplus_kw': estimated_surplus_kw | round(3),
+                      'estimated_solar_fraction': solar_fraction | round(6),
+                      'effective_price_eur_per_kwh': effective_price | round(6)
+                    } %}
+                    {# Price forecast solar and the remaining grid energy separately when their marginal costs are ordered. #}
+                    {% set parts = [] %}
+                    {% if export_price <= import_price %}
+                      {% if estimated_solar_energy_kwh > 0 %}
+                        {% set parts = parts + [{
+                          'price': export_price | round(6),
+                          'energy_kwh': estimated_solar_energy_kwh
+                        }] %}
+                      {% endif %}
+                      {% if maximum_energy_kwh > estimated_solar_energy_kwh %}
+                        {% set parts = parts + [{
+                          'price': import_price | round(6),
+                          'energy_kwh': maximum_energy_kwh - estimated_solar_energy_kwh
+                        }] %}
+                      {% endif %}
+                    {% elif maximum_energy_kwh > 0 %}
+                      {# Inverted tariffs retain the full-power weighted score without treating grid energy as available before solar. #}
+                      {% set parts = [{
+                        'price': effective_price | round(6),
+                        'energy_kwh': maximum_energy_kwh
+                      }] %}
+                    {% endif %}
+                    {% set candidates.items = candidates.items + [{'details': details, 'parts': parts}] %}
+                    {% set price_segments.items = price_segments.items + parts %}
+                  {% endif %}
+                {% endfor %}
+                {% set max_plannable_ac_kwh = candidates.items | sum(attribute='details.maximum_energy_kwh') %}
+                {% set result.target_battery_energy_kwh = goal_battery_kwh | round(6) %}
+                {% set result.remaining_battery_energy_kwh = remaining_battery_kwh | round(6) %}
+                {% set result.required_ac_energy_kwh = required_ac_kwh | round(6) %}
+                {% set result.max_plannable_ac_energy_kwh = max_plannable_ac_kwh | round(6) %}
+
+                {% if target_already_met or remaining_battery_kwh <= 0.000001 %}
+                  {% set result.status = 'target_met' %}
+                  {% set result.available = true %}
+                  {% set result.unmet_battery_energy_kwh = 0 %}
+                {% else %}
+                  {# Find the marginal price at which the remaining AC energy is satisfied. #}
+                  {% set energy_to_allocate = [required_ac_kwh, max_plannable_ac_kwh] | min %}
+                  {% set cutoff = namespace(price=none, energy=0) %}
+                  {% for part in price_segments.items | sort(attribute='price') %}
+                    {% if cutoff.price is none %}
+                      {% set cutoff.energy = cutoff.energy + part.get('energy_kwh') %}
+                      {% if cutoff.energy + 0.000000001 >= energy_to_allocate %}
+                        {% set cutoff.price = part.get('price') %}
+                      {% endif %}
+                    {% endif %}
+                  {% endfor %}
+                  {% set allocations = namespace(items=[], base_energy=0) %}
+                  {% for candidate in candidates.items %}
+                    {% set level = namespace(base=0, available=0) %}
+                    {% for part in candidate.get('parts') %}
+                      {% if part.get('price') < cutoff.price %}
+                        {% set level.base = level.base + part.get('energy_kwh') %}
+                      {% elif part.get('price') == cutoff.price %}
+                        {% set level.available = level.available + part.get('energy_kwh') %}
+                      {% endif %}
+                    {% endfor %}
+                    {% set allocations.base_energy = allocations.base_energy + level.base %}
+                    {% set allocations.items = allocations.items + [{
+                      'details': candidate.get('details'),
+                      'base_kwh': level.base,
+                      'available_kwh': level.available
+                    }] %}
+                  {% endfor %}
+                  {% set tier_energy = [0, energy_to_allocate - allocations.base_energy] | max %}
+
+                  {# Share equally priced energy by available slot time while keeping cheaper allocations intact. #}
+                  {% set waterline = namespace(low=0, high=maximum_ac_kw) %}
+                  {% for iteration in range(36) %}
+                    {% set midpoint = (waterline.low + waterline.high) / 2 %}
+                    {% set trial = namespace(energy=0) %}
+                    {% for allocation in allocations.items %}
+                      {% set slot_hours = allocation.get('details').get('slot_duration_seconds') / 3600 %}
+                      {% set contribution = [
+                        allocation.get('available_kwh'),
+                        [0, midpoint * slot_hours - allocation.get('base_kwh')] | max
+                      ] | min %}
+                      {% set trial.energy = trial.energy + contribution %}
+                    {% endfor %}
+                    {% if trial.energy < tier_energy %}
+                      {% set waterline.low = midpoint %}
+                    {% else %}
+                      {% set waterline.high = midpoint %}
+                    {% endif %}
+                  {% endfor %}
+
+                  {# Keep equal-price allocations near adjacent whole-amp levels to avoid unnecessary short charging windows. #}
+                  {% set kw_per_amp = charging_phase_count * phase_voltage_v / 1000 %}
+                  {% set balanced_current_a = (waterline.high / kw_per_amp) | round(9) %}
+                  {% if balanced_current_a < minimum_charging_current_a %}
+                    {% set lower_level_kw = waterline.high %}
+                    {% set upper_level_kw = waterline.high %}
+                  {% else %}
+                    {% set lower_level_kw = [
+                      maximum_ac_kw, (balanced_current_a | round(0, 'floor')) * kw_per_amp
+                    ] | min %}
+                    {% set upper_level_kw = [
+                      maximum_ac_kw, (balanced_current_a | round(0, 'ceil')) * kw_per_amp
+                    ] | min %}
+                  {% endif %}
+                  {% set balancing = namespace(items=[], energy=0) %}
+                  {% for allocation in allocations.items %}
+                    {% set slot_hours = allocation.get('details').get('slot_duration_seconds') / 3600 %}
+                    {% set lower_tier = [
+                      allocation.get('available_kwh'),
+                      [0, lower_level_kw * slot_hours - allocation.get('base_kwh')] | max
+                    ] | min %}
+                    {% set upper_tier = [
+                      allocation.get('available_kwh'),
+                      [0, upper_level_kw * slot_hours - allocation.get('base_kwh')] | max
+                    ] | min %}
+                    {% set baseline_kwh = allocation.get('base_kwh') + lower_tier %}
+                    {% set balancing.energy = balancing.energy + baseline_kwh %}
+                    {% set balancing.items = balancing.items + [{
+                      'details': allocation.get('details'),
+                      'baseline_kwh': baseline_kwh,
+                      'extra_kwh': [0, upper_tier - lower_tier] | max
+                    }] %}
+                  {% endfor %}
+                  {% set upgrades = namespace(remaining=[0, energy_to_allocate - balancing.energy] | max, items=[]) %}
+                  {% for allocation in balancing.items | sort(attribute='details.start_utc', reverse=true) | sort(attribute='details.estimated_pv_surplus_kw') %}
+                    {% set extra_kwh = [allocation.get('extra_kwh'), upgrades.remaining] | min %}
+                    {% set upgrades.remaining = [0, upgrades.remaining - extra_kwh] | max %}
+                    {% set upgrades.items = upgrades.items + [{
+                      'details': allocation.get('details'),
+                      'allocated_kwh': allocation.get('baseline_kwh') + extra_kwh
+                    }] %}
+                  {% endfor %}
+
+                  {# Convert the balanced energy into the existing whole-amp target and active-window contract. #}
+                  {% set allocator = namespace(items=[]) %}
+                  {% for allocation in upgrades.items | sort(attribute='details.effective_price_eur_per_kwh') %}
+                    {% set candidate = allocation.get('details') %}
+                    {% set slot_duration_seconds = candidate.get('slot_duration_seconds') | float %}
+                    {# Preserve enough energy precision to avoid raising a full-slot whole-amp target through rounding. #}
+                    {% set allowed_energy_kwh = allocation.get('allocated_kwh') | round(9, 'floor') %}
+                    {% set required_current_a = allowed_energy_kwh * 3600000 / (slot_duration_seconds * charging_phase_count * phase_voltage_v)
+                      if allowed_energy_kwh > 0 else 0 %}
+                    {% set target_current_a = [
+                      maximum_charging_current_a,
+                      [minimum_charging_current_a, required_current_a | round(9) | round(0, 'ceil') | int] | max
+                    ] | min if allowed_energy_kwh > 0 else 0 %}
+                    {% set target_power_kw = [
+                      target_current_a * charging_phase_count * phase_voltage_v / 1000,
+                      maximum_ac_kw
+                    ] | min if target_current_a > 0 else 0 %}
+                    {% set planned_active_duration_seconds = (allowed_energy_kwh * 3600 / target_power_kw) | round(3)
+                      if allowed_energy_kwh > 0 and target_power_kw > 0 else 0 %}
+                    {% set planned_charge_end_ts = [
+                      as_timestamp(candidate.get('end_utc'), 0),
+                      as_timestamp(candidate.get('start_utc'), 0) + planned_active_duration_seconds
+                    ] | min %}
+                    {% set estimated_solar_energy_kwh = [
+                      allowed_energy_kwh,
+                      candidate.get('estimated_pv_surplus_kw') * slot_duration_seconds / 3600
+                    ] | min %}
+                    {% set estimated_grid_energy_kwh = [
+                      0, allowed_energy_kwh - estimated_solar_energy_kwh
+                    ] | max %}
+                    {% set allocator.items = allocator.items + [candidate | combine({
+                      'allowed_energy_kwh': allowed_energy_kwh,
+                      'priority_rank': loop.index,
+                      'required_current_a': required_current_a | round(3),
+                      'target_current_a': target_current_a | int,
+                      'target_power_kw': target_power_kw | round(3),
+                      'estimated_solar_energy_kwh': estimated_solar_energy_kwh | round(6),
+                      'estimated_grid_energy_kwh': estimated_grid_energy_kwh | round(6),
+                      'estimated_grid_cost_eur': (estimated_grid_energy_kwh * candidate.get('import_price_eur_per_kwh')) | round(6),
+                      'estimated_forgone_export_eur': (estimated_solar_energy_kwh * candidate.get('export_price_eur_per_kwh')) | round(6),
+                      'estimated_net_cost_eur': (
+                        estimated_grid_energy_kwh * candidate.get('import_price_eur_per_kwh') +
+                        estimated_solar_energy_kwh * candidate.get('export_price_eur_per_kwh')
+                      ) | round(6),
+                      'planned_active_duration_seconds': planned_active_duration_seconds,
+                      'planned_charge_start_utc': candidate.get('start_utc') if allowed_energy_kwh > 0 else none,
+                      'planned_charge_end_utc': planned_charge_end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false)
+                        if allowed_energy_kwh > 0 else none
+                    })] %}
+                  {% endfor %}
+                  {% set result.status = 'infeasible' if required_ac_kwh > max_plannable_ac_kwh + 0.000001 else 'ready' %}
+                  {% set result.available = result.status == 'ready' %}
+                  {% set result.unmet_battery_energy_kwh = [0, remaining_battery_kwh - max_plannable_ac_kwh * efficiency] | max | round(6)
+                    if result.status == 'infeasible' else 0 %}
+                  {% set result.energy_envelope = allocator.items | sort(attribute='start_utc') %}
+                {% endif %}
+              {% endif %}
+            {% endif %}
+            {{ {
+              'status': result.status,
+              'available': result.available,
+              'energy_unit': 'kWh AC',
+              'current_unit': 'A',
+              'target_battery_energy_kwh': result.target_battery_energy_kwh,
+              'remaining_battery_energy_kwh': result.remaining_battery_energy_kwh,
+              'required_ac_energy_kwh': result.required_ac_energy_kwh,
+              'max_plannable_ac_energy_kwh': result.max_plannable_ac_energy_kwh,
+              'unmet_battery_energy_kwh': result.unmet_battery_energy_kwh,
+              'energy_envelope': result.energy_envelope,
+              'errors': result.errors
+            } }}
+            {%- endfilter -%}
+      - stop: Return the energy envelope
+        response_variable: planner_result
+
+  # Gathers the active session and normalized source data, then returns a plan without changing charger limits.
+  easee_evaluate_smart_session_plan:
+    alias: Easee Evaluate Smart Session Plan
+    description: >-
+      Combines the active session, normalized tariff response, and solar forecast
+      into a planner result for observation and later controller integration.
+    # Queues proposal, observer, and Arm calls in order so the latest inputs are evaluated last instead of dropped.
+    mode: queued
+    fields:
+      allow_inactive:
+        name: Allow preview without an active session
+        description: Allows a read-only proposal to be evaluated before arming.
+        required: false
+      target_soc_percent:
+        name: Target SoC override
+        description: Optional proposed target SoC percentage.
+        required: false
+      departure_utc:
+        name: Departure override
+        description: Optional proposed UTC departure timestamp.
+        required: false
+    sequence:
+      - variables:
+          no_session_result: >-
+            {{ {
+              'status': 'no_session',
+              'available': false,
+              'evaluated_at_utc': as_timestamp(now()) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+              'inputs': {},
+              'tariff': {
+                'status': 'not_requested',
+                'generated_at_utc': none,
+                'source_metadata': {},
+                'errors': []
+              },
+              'solar': {
+                'available': false,
+                'source_updated_at_utc': none,
+                'forecast_start_utc': none,
+                'forecast_end_utc': none
+              },
+              'plan': {
+                'status': 'no_session',
+                'available': false,
+                'energy_unit': 'kWh AC',
+                'current_unit': 'A',
+                'target_battery_energy_kwh': none,
+                'remaining_battery_energy_kwh': none,
+                'required_ac_energy_kwh': none,
+                'max_plannable_ac_energy_kwh': none,
+                'unmet_battery_energy_kwh': none,
+                'energy_envelope': [],
+                'errors': []
+              }
+            } }}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {{ is_state('input_boolean.easee_smart_session_active', 'on') or
+                     (allow_inactive | default(false) == true) }}
+            sequence:
+              - variables:
+                  tariff_request_start_utc: >-
+                    {{ as_timestamp(now()) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+                  session_departure: >-
+                    {% if departure_utc is defined and departure_utc %}
+                      {% set departure_ts = as_timestamp(departure_utc, 0) | int %}
+                    {% else %}
+                      {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) | int %}
+                    {% endif %}
+                    {{ ((departure_ts // 60) * 60) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+                  selected_vehicle_profile: >-
+                    {% set profile_state = state_attr('sensor.easee_selected_vehicle_profile', 'profile') %}
+                    {% if profile_state not in [none, '', 'unknown', 'unavailable'] %}
+                      {{ profile_state | from_json }}
+                    {% else %}
+                      {{ {} }}
+                    {% endif %}
+              - action: script.easee_get_normalized_tariff_intervals
+                data:
+                  start_at: "{{ tariff_request_start_utc }}"
+                  end_at: "{{ session_departure }}"
+                response_variable: tariff_response
+              - variables:
+                  planner_now_utc: >-
+                    {{ as_timestamp(now()) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+                  selected_charging_phase_count: >-
+                    {% set phase_counts = selected_vehicle_profile.get('phase_count_by_supply_and_charger_mode', {})
+                      if selected_vehicle_profile is mapping else {} %}
+                    {% set supply_counts = phase_counts.get(states('sensor.easee_site_electrical_system'), {})
+                      if phase_counts is mapping else {} %}
+                    {{ supply_counts.get(states('input_select.easee_site_charger_mode'))
+                      if supply_counts is mapping else none }}
+                  measured_ac_energy_delivered_kwh: >-
+                    {% set battery_energy = states('sensor.easee_session_estimated_battery_energy') %}
+                    {% set efficiency = states('sensor.easee_planner_charging_efficiency') | float(-1) / 100 %}
+                    {% if not is_state('input_boolean.easee_smart_session_active', 'on') and
+                          (allow_inactive | default(false) == true) %}
+                      0
+                    {% elif is_state('input_boolean.easee_session_energy_tracking_valid', 'on') and
+                          is_number(battery_energy) and battery_energy | float >= 0 and 0 < efficiency <= 1 %}
+                      {# The stateless planner accepts AC energy; convert battery energy back to its AC equivalent so efficiency applies once. #}
+                      {{ battery_energy | float / efficiency }}
+                    {% else %}
+                      {{ -1 }}
+                    {% endif %}
+                  solar_forecast: >-
+                    {% set entity = 'sensor.easee_normalized_solar_forecast' %}
+                    {{ {
+                      'available': has_value(entity),
+                      'interval_minutes': state_attr(entity, 'interval_minutes') | int(0),
+                      'irradiance_unit': state_attr(entity, 'irradiance_unit'),
+                      'source_max_age_seconds': state_attr(entity, 'source_max_age_seconds') | int(0),
+                      'source_updated_at_utc': state_attr(entity, 'source_updated_at_utc'),
+                      'intervals': state_attr(entity, 'intervals')
+                    } }}
+              - action: script.easee_plan_charging_energy
+                data:
+                  planner_input: >-
+                    {{ {
+                      'now_utc': planner_now_utc,
+                      'departure_utc': as_timestamp(session_departure, 0) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                      'usable_capacity_kwh': selected_vehicle_profile.get('usable_capacity_kwh') if selected_vehicle_profile is mapping else none,
+                      'start_soc_percent': states('input_number.easee_session_start_soc_percent') | float(-1),
+                      'target_soc_percent': target_soc_percent | default(states('input_number.easee_session_target_soc_percent')) | float(-1),
+                      'measured_ac_energy_delivered_kwh': measured_ac_energy_delivered_kwh | float(-1),
+                      'maximum_ac_power_kw': states('sensor.easee_selected_vehicle_maximum_ac_power') | float(-1),
+                      'charging_phase_count': selected_charging_phase_count | int(-1),
+                      'phase_voltage_v': 230,
+                      'minimum_charging_current_a': states('sensor.easee_site_minimum_charging_current') | float(-1),
+                      'maximum_charging_current_a': states('sensor.easee_site_maximum_charger_current') | float(-1),
+                      'charging_efficiency_percent': states('sensor.easee_planner_charging_efficiency') | float(-1),
+                      'energy_reserve_kwh': states('sensor.easee_planner_energy_reserve') | float(-1),
+                      'pv_capacity_kwp': states('sensor.easee_site_pv_capacity') | float(-1),
+                      'pv_inverter_limit_kw': states('sensor.easee_site_pv_inverter_limit') | float(-1),
+                      'household_base_load_kw': states('sensor.easee_site_household_base_load') | float(-1000) / 1000,
+                      'tariff': tariff_response,
+                      'solar': solar_forecast
+                    } }}
+                response_variable: planner_response
+              - variables:
+                  session_plan_result: >-
+                    {{ {
+                      'status': planner_response.get('status', 'unavailable'),
+                      'available': planner_response.get('available', false),
+                      'evaluated_at_utc': planner_now_utc,
+                      'inputs': {
+                        'vehicle': states('input_select.easee_session_vehicle'),
+                        'supply_system': states('sensor.easee_site_electrical_system'),
+                        'charger_mode': states('input_select.easee_site_charger_mode'),
+                        'usable_capacity_kwh': selected_vehicle_profile.get('usable_capacity_kwh') if selected_vehicle_profile is mapping else none,
+                        'start_soc_percent': states('input_number.easee_session_start_soc_percent'),
+                        'target_soc_percent': target_soc_percent | default(states('input_number.easee_session_target_soc_percent')),
+                        'departure_utc': as_timestamp(session_departure, 0) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                        'charger_session_energy_kwh': states('sensor.easee_control_charger_session_energy'),
+                        'integrated_energy_kwh': states('sensor.easee_charger_integrated_energy'),
+                        'session_energy_baseline_kwh': states('input_text.easee_session_energy_baseline_kwh'),
+                        'measured_battery_energy_delivered_kwh': states('sensor.easee_session_estimated_battery_energy') | float(-1),
+                        'energy_checkpoint': state_attr('sensor.easee_session_estimated_battery_energy', 'checkpoint'),
+                        'measured_ac_energy_delivered_kwh': measured_ac_energy_delivered_kwh | float(-1),
+                        'maximum_ac_power_kw': states('sensor.easee_selected_vehicle_maximum_ac_power'),
+                        'charging_phase_count': selected_charging_phase_count,
+                        'phase_voltage_v': 230,
+                        'minimum_charging_current_a': states('sensor.easee_site_minimum_charging_current'),
+                        'maximum_charging_current_a': states('sensor.easee_site_maximum_charger_current'),
+                        'charging_efficiency_percent': states('sensor.easee_planner_charging_efficiency'),
+                        'energy_reserve_kwh': states('sensor.easee_planner_energy_reserve'),
+                        'pv_capacity_kwp': states('sensor.easee_site_pv_capacity'),
+                        'pv_inverter_limit_kw': states('sensor.easee_site_pv_inverter_limit'),
+                        'household_base_load_w': states('sensor.easee_site_household_base_load')
+                      },
+                      'tariff': {
+                        'status': tariff_response.get('status'),
+                        'generated_at_utc': tariff_response.get('generated_at_utc'),
+                        'requested_start_utc': tariff_response.get('requested_start_utc'),
+                        'requested_end_utc': tariff_response.get('requested_end_utc'),
+                        'interval_count': tariff_response.get('intervals', []) | count
+                          if tariff_response.get('intervals', []) is sequence and
+                             tariff_response.get('intervals', []) is not string
+                          else 0,
+                        'source_metadata': tariff_response.get('source_metadata', {}),
+                        'errors': tariff_response.get('errors', [])
+                      },
+                      'solar': {
+                        'available': solar_forecast.get('available'),
+                        'interval_minutes': solar_forecast.get('interval_minutes'),
+                        'irradiance_unit': solar_forecast.get('irradiance_unit'),
+                        'source_max_age_seconds': solar_forecast.get('source_max_age_seconds'),
+                        'source_updated_at_utc': solar_forecast.get('source_updated_at_utc'),
+                        'forecast_start_utc': state_attr('sensor.easee_normalized_solar_forecast', 'forecast_start_utc'),
+                        'forecast_end_utc': state_attr('sensor.easee_normalized_solar_forecast', 'forecast_end_utc'),
+                        'interval_count': solar_forecast.get('intervals', []) | count
+                          if solar_forecast.get('intervals', []) is sequence and
+                             solar_forecast.get('intervals', []) is not string
+                          else 0
+                      },
+                      'plan': planner_response
+                    } }}
+              - stop: Return the combined session plan
+                response_variable: session_plan_result
+      - stop: Return the no-session status
+        response_variable: no_session_result
+
+automation:
+  # Evaluates the proposal on every relevant input change; queued runs finish in order, so the newest inputs land last.
+  - id: easee_evaluate_smart_charging_proposal
+    alias: Easee Evaluate Smart Charging Proposal
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: homeassistant
+        event: start
+      - trigger: time_pattern
+        minutes: "/15"
+      - trigger: state
+        entity_id:
+          - input_number.easee_session_start_soc_percent
+          - input_number.easee_session_target_soc_percent
+          - input_number.easee_session_proposed_target_soc_percent
+          - input_datetime.easee_session_departure
+          - input_select.easee_session_vehicle
+          - input_select.easee_site_charger_mode
+          # Reevaluate after derived vehicle inputs settle, including attribute-only profile updates.
+          - sensor.easee_selected_vehicle_profile
+          - sensor.easee_selected_vehicle_maximum_ac_power
+          - sensor.easee_normalized_solar_forecast
+          - sensor.easee_control_charger_status
+    actions:
+      - action: script.easee_evaluate_smart_session_plan
+        data:
+          allow_inactive: true
+          target_soc_percent: "{{ states('input_number.easee_session_proposed_target_soc_percent') }}"
+          departure_utc: >-
+            {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) %}
+            {{ departure_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false)
+               if departure_ts > 0 else '' }}
+        response_variable: planner_proposal
+      # Hands the result to sensor.easee_smart_charging_proposal.
+      - event: easee_smart_charging_proposal_evaluated
+        event_data:
+          proposal: "{{ planner_proposal }}"
+
+  # Serializes active-plan reevaluations so corrections arriving during another evaluation are not dropped.
+  - id: easee_evaluate_smart_charging_plan
+    alias: Easee Evaluate Smart Charging Plan
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: homeassistant
+        event: start
+        id: startup
+      - trigger: time_pattern
+        minutes: "/15"
+        id: quarter_hour
+      - trigger: state
+        entity_id: input_boolean.easee_smart_session_active
+        id: session
+      - trigger: state
+        entity_id: sensor.easee_normalized_solar_forecast
+        id: solar_forecast
+      # Wait for the corrected battery sensor's state and checkpoint attributes before replanning.
+      - trigger: state
+        entity_id: sensor.easee_session_estimated_battery_energy
+        attribute: checkpoint
+        id: energy_correction
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ is_state('input_boolean.easee_smart_session_active', 'on') or
+             trigger.id in ['startup', 'session'] }}
+    actions:
+      - action: script.easee_evaluate_smart_session_plan
+        response_variable: planner_observation
+      - event: easee_smart_charging_plan_evaluated
+        event_data:
+          observation: "{{ planner_observation }}"
+
+template:
+  - triggers:
+      - trigger: event
+        event_type: easee_smart_charging_plan_evaluated
+    variables:
+      planner_observation: "{{ trigger.event.data.observation }}"
+    sensor:
+      # Records the planner's current-slot target current and full energy envelope in Home Assistant history.
+      - name: Easee Smart Charging Plan
+        default_entity_id: sensor.easee_smart_charging_plan
+        unique_id: easee_smart_charging_plan_history
+        device_class: current
+        state_class: measurement
+        unit_of_measurement: A
+        availability: "{{ planner_observation is mapping }}"
+        state: >-
+          {% set plan = planner_observation.get('plan', {}) %}
+          {% set envelope = plan.get('energy_envelope', []) %}
+          {% if plan.get('status') in ['ready', 'infeasible'] and
+                envelope is sequence and
+                envelope is not string and
+                envelope | length > 0 %}
+            {{ envelope[0].get('target_current_a') }}
+          {% elif plan.get('status') == 'target_met' %}
+            0
+          {% else %}
+            {{ none }}
+          {% endif %}
+        attributes:
+          plan_status: "{{ planner_observation.get('status', 'unavailable') }}"
+          plan_available: "{{ planner_observation.get('available', false) }}"
+          evaluated_at_utc: "{{ planner_observation.get('evaluated_at_utc') }}"
+          session_started_at_utc: >-
+            {% if is_state('input_boolean.easee_smart_session_active', 'on') and
+                  as_timestamp(states('input_datetime.easee_session_started_at'), 0) > 0 %}
+              {{ as_timestamp(states('input_datetime.easee_session_started_at')) |
+                 timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          inputs: "{{ planner_observation.get('inputs', {}) }}"
+          tariff_status: "{{ planner_observation.get('tariff', {}).get('status') }}"
+          tariff_generated_at_utc: "{{ planner_observation.get('tariff', {}).get('generated_at_utc') }}"
+          tariff_source_metadata: "{{ planner_observation.get('tariff', {}).get('source_metadata', {}) }}"
+          tariff_errors: "{{ planner_observation.get('tariff', {}).get('errors', []) }}"
+          solar: "{{ planner_observation.get('solar', {}) }}"
+          target_battery_energy_kwh: "{{ planner_observation.get('plan', {}).get('target_battery_energy_kwh') }}"
+          remaining_battery_energy_kwh: "{{ planner_observation.get('plan', {}).get('remaining_battery_energy_kwh') }}"
+          required_ac_energy_kwh: "{{ planner_observation.get('plan', {}).get('required_ac_energy_kwh') }}"
+          max_plannable_ac_energy_kwh: "{{ planner_observation.get('plan', {}).get('max_plannable_ac_energy_kwh') }}"
+          unmet_battery_energy_kwh: "{{ planner_observation.get('plan', {}).get('unmet_battery_energy_kwh') }}"
+          estimated_grid_cost_eur: >-
+            {% set plan = planner_observation.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {{ envelope | sum(attribute='estimated_grid_cost_eur') | round(2)
+               if plan.get('status') in ['ready', 'infeasible', 'target_met'] else none }}
+          estimated_forgone_export_eur: >-
+            {% set plan = planner_observation.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {{ envelope | sum(attribute='estimated_forgone_export_eur') | round(2)
+               if plan.get('status') in ['ready', 'infeasible', 'target_met'] else none }}
+          estimated_total_cost_eur: >-
+            {% set plan = planner_observation.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {{ envelope | sum(attribute='estimated_net_cost_eur') | round(2)
+               if plan.get('status') in ['ready', 'infeasible', 'target_met'] else none }}
+          target_current_a: >-
+            {% set plan = planner_observation.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {% if plan.get('status') in ['ready', 'infeasible'] and envelope is sequence and
+                  envelope is not string and envelope | length > 0 %}
+              {{ envelope[0].get('target_current_a') }}
+            {% elif plan.get('status') == 'target_met' %}
+              0
+            {% else %}
+              {{ none }}
+            {% endif %}
+          planned_active_duration_seconds: >-
+            {% set plan = planner_observation.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {% if plan.get('status') in ['ready', 'infeasible'] and envelope is sequence and
+                  envelope is not string and envelope | length > 0 %}
+              {{ envelope[0].get('planned_active_duration_seconds') }}
+            {% elif plan.get('status') == 'target_met' %}
+              0
+            {% else %}
+              {{ none }}
+            {% endif %}
+          planned_charge_start_utc: >-
+            {% set plan = planner_observation.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {% if plan.get('status') in ['ready', 'infeasible'] and envelope is sequence and
+                  envelope is not string and envelope | length > 0 %}
+              {{ envelope[0].get('planned_charge_start_utc') }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          planned_charge_end_utc: >-
+            {% set plan = planner_observation.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {% if plan.get('status') in ['ready', 'infeasible'] and envelope is sequence and
+                  envelope is not string and envelope | length > 0 %}
+              {{ envelope[0].get('planned_charge_end_utc') }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          current_role: planned_slot_setpoint
+          energy_envelope: "{{ planner_observation.get('plan', {}).get('energy_envelope', []) }}"
+          errors: "{{ planner_observation.get('plan', {}).get('errors', []) }}"
+
+  # Publishes the latest proposal evaluation; template actions run in single mode, so evaluation happens in a queued automation.
+  - triggers:
+      - trigger: event
+        event_type: easee_smart_charging_proposal_evaluated
+    variables:
+      planner_proposal: "{{ trigger.event.data.proposal }}"
+    sensor:
+      # Evaluates the adjustable SoC and departure proposal without arming or changing the live session.
+      - name: Easee Smart Charging Proposal
+        unique_id: easee_smart_charging_proposal
+        icon: mdi:calendar-clock
+        availability: "{{ planner_proposal is mapping }}"
+        # Reports a past proposed departure as its own status instead of the planner's cascading input errors.
+        state: >-
+          {% set original_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) %}
+          {% if original_ts > 0 and original_ts <= now().timestamp() %}
+            departure_passed
+          {% else %}
+            {{ planner_proposal.get('status', 'unavailable') }}
+          {% endif %}
+        attributes:
+          # Gives one readable reason for statuses that cannot be armed.
+          status_message: >-
+            {% set original_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) %}
+            {% set status = planner_proposal.get('status', 'unavailable') %}
+            {% if original_ts > 0 and original_ts <= now().timestamp() %}
+              Departure {{ original_ts | timestamp_custom('%a %d %b %H:%M', true) }} is in the past; choose a later departure.
+            {% elif status in ['ready', 'target_met'] %}
+              {{ none }}
+            {% elif status == 'infeasible' %}
+              About {{ planner_proposal.get('plan', {}).get('unmet_battery_energy_kwh', 0) | float(0) | round(1) }} kWh short of the target before departure.
+            {% else %}
+              {{ planner_proposal.get('plan', {}).get('errors', []) | join('; ') or none }}
+            {% endif %}
+          target_soc_percent: "{{ planner_proposal.get('inputs', {}).get('target_soc_percent') }}"
+          departure_utc: "{{ planner_proposal.get('inputs', {}).get('departure_utc') }}"
+          departure_local: >-
+            {% set departure = planner_proposal.get('inputs', {}).get('departure_utc') %}
+            {{ as_timestamp(departure, 0) | timestamp_custom('%Y-%m-%d %H:%M', true)
+               if departure else none }}
+          target_battery_energy_kwh: "{{ planner_proposal.get('plan', {}).get('target_battery_energy_kwh') }}"
+          required_ac_energy_kwh: "{{ planner_proposal.get('plan', {}).get('required_ac_energy_kwh') }}"
+          max_plannable_ac_energy_kwh: "{{ planner_proposal.get('plan', {}).get('max_plannable_ac_energy_kwh') }}"
+          unmet_battery_energy_kwh: "{{ planner_proposal.get('plan', {}).get('unmet_battery_energy_kwh') }}"
+          estimated_grid_cost_eur: >-
+            {% set plan = planner_proposal.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {{ envelope | sum(attribute='estimated_grid_cost_eur') | round(2)
+               if plan.get('status') in ['ready', 'target_met'] else none }}
+          estimated_forgone_export_eur: >-
+            {% set plan = planner_proposal.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {{ envelope | sum(attribute='estimated_forgone_export_eur') | round(2)
+               if plan.get('status') in ['ready', 'target_met'] else none }}
+          estimated_total_cost_eur: >-
+            {% set plan = planner_proposal.get('plan', {}) %}
+            {% set envelope = plan.get('energy_envelope', []) %}
+            {{ envelope | sum(attribute='estimated_net_cost_eur') | round(2)
+               if plan.get('status') in ['ready', 'target_met'] else none }}
+          # Shows the highest active EV grid rate after forecast household-adjusted solar, not the home's billed quarter-hour peak.
+          estimated_peak_grid_power_kw: >-
+            {% set plan = planner_proposal.get('plan', {}) %}
+            {% set peak = namespace(kw=0) %}
+            {% if plan.get('status') in ['ready', 'target_met'] %}
+              {% for slot in plan.get('energy_envelope', []) %}
+                {% if slot.get('allowed_energy_kwh', 0) > 0 %}
+                  {% set grid_kw = [0, slot['target_power_kw'] - slot['estimated_pv_surplus_kw']] | max %}
+                  {% set peak.kw = [peak.kw, grid_kw] | max %}
+                {% endif %}
+              {% endfor %}
+              {{ peak.kw | round(2) }}
+            {% else %}
+              {{ none }}
+            {% endif %}
+          energy_envelope: "{{ planner_proposal.get('plan', {}).get('energy_envelope', []) }}"
+          tariff_status: "{{ planner_proposal.get('tariff', {}).get('status') }}"
+          solar: "{{ planner_proposal.get('solar', {}) }}"
+          errors: "{{ planner_proposal.get('plan', {}).get('errors', []) }}"

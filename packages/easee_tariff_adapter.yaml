@@ -1,0 +1,310 @@
+# Static tariff policy and its provider-neutral interval response belong together.
+# The planner should call script.easee_get_normalized_tariff_intervals, not read provider sensors.
+
+# These tariff bands are independent of the mapped import and export price sources.
+schedule:
+  easee_tariff_peak:
+    name: Easee Tariff Peak
+    icon: mdi:clock-alert-outline
+    monday:
+      - from: "07:00:00"
+        to: "11:00:00"
+      - from: "17:00:00"
+        to: "22:00:00"
+    tuesday:
+      - from: "07:00:00"
+        to: "11:00:00"
+      - from: "17:00:00"
+        to: "22:00:00"
+    wednesday:
+      - from: "07:00:00"
+        to: "11:00:00"
+      - from: "17:00:00"
+        to: "22:00:00"
+    thursday:
+      - from: "07:00:00"
+        to: "11:00:00"
+      - from: "17:00:00"
+        to: "22:00:00"
+    friday:
+      - from: "07:00:00"
+        to: "11:00:00"
+      - from: "17:00:00"
+        to: "22:00:00"
+    saturday: []
+    sunday: []
+  easee_tariff_off_peak:
+    name: Easee Tariff Off-peak
+    icon: mdi:clock-outline
+    monday:
+      - from: "00:00:00"
+        to: "01:00:00"
+      - from: "11:00:00"
+        to: "17:00:00"
+      - from: "22:00:00"
+        to: "24:00"
+    tuesday:
+      - from: "00:00:00"
+        to: "01:00:00"
+      - from: "11:00:00"
+        to: "17:00:00"
+      - from: "22:00:00"
+        to: "24:00"
+    wednesday:
+      - from: "00:00:00"
+        to: "01:00:00"
+      - from: "11:00:00"
+        to: "17:00:00"
+      - from: "22:00:00"
+        to: "24:00"
+    thursday:
+      - from: "00:00:00"
+        to: "01:00:00"
+      - from: "11:00:00"
+        to: "17:00:00"
+      - from: "22:00:00"
+        to: "24:00"
+    friday:
+      - from: "00:00:00"
+        to: "01:00:00"
+      - from: "11:00:00"
+        to: "17:00:00"
+      - from: "22:00:00"
+        to: "24:00"
+    saturday:
+      - from: "00:00:00"
+        to: "01:00:00"
+      - from: "07:00:00"
+        to: "11:00:00"
+      - from: "17:00:00"
+        to: "24:00"
+    sunday:
+      - from: "00:00:00"
+        to: "01:00:00"
+      - from: "07:00:00"
+        to: "11:00:00"
+      - from: "17:00:00"
+        to: "24:00"
+  easee_tariff_super_off_peak:
+    name: Easee Tariff Super Off-peak
+    icon: mdi:clock-fast
+    monday:
+      - from: "01:00:00"
+        to: "07:00:00"
+    tuesday:
+      - from: "01:00:00"
+        to: "07:00:00"
+    wednesday:
+      - from: "01:00:00"
+        to: "07:00:00"
+    thursday:
+      - from: "01:00:00"
+        to: "07:00:00"
+    friday:
+      - from: "01:00:00"
+        to: "07:00:00"
+    saturday:
+      - from: "01:00:00"
+        to: "07:00:00"
+      - from: "11:00:00"
+        to: "17:00:00"
+    sunday:
+      - from: "01:00:00"
+        to: "07:00:00"
+      - from: "11:00:00"
+        to: "17:00:00"
+
+template:
+  - sensor:
+      # Reports the unique active rate band from the YAML tariff schedules.
+      - name: Easee Current Tariff
+        unique_id: easee_current_tariff
+        availability: >-
+          {% set peak = states('schedule.easee_tariff_peak') %}
+          {% set off_peak = states('schedule.easee_tariff_off_peak') %}
+          {% set super_off_peak = states('schedule.easee_tariff_super_off_peak') %}
+          {{ peak in ['on', 'off'] and
+             off_peak in ['on', 'off'] and
+             super_off_peak in ['on', 'off'] and
+             ([peak, off_peak, super_off_peak] | select('equalto', 'on') | list | count) == 1 }}
+        state: >-
+          {% if is_state('schedule.easee_tariff_peak', 'on') %}
+            Peak
+          {% elif is_state('schedule.easee_tariff_off_peak', 'on') %}
+            Off-peak
+          {% elif is_state('schedule.easee_tariff_super_off_peak', 'on') %}
+            Super off-peak
+          {% else %}
+            {{ none }}
+          {% endif %}
+
+script:
+  # Returns provider-neutral tariff intervals using the YAML schedules and directly configured price sources.
+  easee_get_normalized_tariff_intervals:
+    alias: Easee Get Normalized Tariff Intervals
+    description: >-
+      Returns timestamped 15-minute intervals with EUR/kWh import and export
+      prices. Invoke this script directly with a response_variable.
+    # Queues overlapping planner and cost-estimate requests instead of dropping them.
+    mode: queued
+    fields:
+      start_at:
+        name: Interval start
+        description: Optional ISO timestamp; defaults to the current time.
+        required: false
+      end_at:
+        name: Interval end
+        description: Optional ISO timestamp; defaults to the session departure helper.
+        required: false
+    sequence:
+      - variables:
+          requested_start_ts: >-
+            {{ as_timestamp(start_at | default(now(), true), 0) | int }}
+          requested_end_ts: >-
+            {% if end_at is defined and end_at %}
+              {{ as_timestamp(end_at, 0) | int }}
+            {% else %}
+              {% set departure_ts = as_timestamp(states('input_datetime.easee_session_departure'), 0) | int %}
+              {{ (departure_ts // 60) * 60 }}
+            {% endif %}
+      - action: schedule.get_schedule
+        target:
+          entity_id:
+            - schedule.easee_tariff_peak
+            - schedule.easee_tariff_off_peak
+            - schedule.easee_tariff_super_off_peak
+        response_variable: tariff_schedule_data
+      - variables:
+          tariff_source_data: >-
+            {% set definitions = [
+              {
+                'band': 'peak',
+                'import_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_peak_offtake_price',
+                'export_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_peak_injection_price'
+              },
+              {
+                'band': 'off_peak',
+                'import_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_off_peak_offtake_price',
+                'export_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_off_peak_injection_price'
+              },
+              {
+                'band': 'super_off_peak',
+                'import_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_super_off_peak_offtake_price',
+                'export_entity': 'sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_super_off_peak_injection_price'
+              }
+            ] %}
+            {% set ns = namespace(prices={}, errors=[]) %}
+            {% set max_source_age_seconds = 172800 %}
+            {% for definition in definitions %}
+              {% set band_prices = namespace(values={}) %}
+              {% for side in ['import', 'export'] %}
+                {% set entity = definition['import_entity'] if side == 'import' else definition['export_entity'] %}
+                {% if entity in ['', 'unknown', 'unavailable'] or not has_value(entity) %}
+                  {% set ns.errors = ns.errors + [definition['band'] ~ ' ' ~ side ~ ' price source is missing or unavailable'] %}
+                {% else %}
+                  {% set raw_value = states(entity) %}
+                  {% set unit = state_attr(entity, 'unit_of_measurement') %}
+                  {% set source_state = states[entity] %}
+                  {% set source_updated_ts = as_timestamp(source_state.last_reported, as_timestamp(source_state.last_updated, 0)) %}
+                  {% set source_age_seconds = as_timestamp(now()) - source_updated_ts %}
+                  {% if unit in ['EUR/kWh', '€/kWh'] %}
+                    {% set scale = 1 %}
+                  {% elif unit in ['ct/kWh', 'c€/kWh', 'cent/kWh', 'cents/kWh'] %}
+                    {% set scale = 0.01 %}
+                  {% else %}
+                    {% set scale = none %}
+                  {% endif %}
+                  {% if not is_number(raw_value) %}
+                    {% set ns.errors = ns.errors + [definition['band'] ~ ' ' ~ side ~ ' price source is non-numeric'] %}
+                  {% elif scale is none %}
+                    {% set ns.errors = ns.errors + [definition['band'] ~ ' ' ~ side ~ ' price source has an unsupported unit'] %}
+                  {% elif source_updated_ts <= 0 or source_age_seconds < 0 or source_age_seconds > max_source_age_seconds %}
+                    {% set ns.errors = ns.errors + [definition['band'] ~ ' ' ~ side ~ ' price source is stale or has an invalid timestamp'] %}
+                  {% else %}
+                    {% set band_prices.values = band_prices.values | combine({
+                      side: {
+                        'price_eur_per_kwh': (raw_value | float * scale) | round(6),
+                        'source_unit': unit,
+                        'source_updated_at_utc': source_updated_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                        'source_age_seconds': source_age_seconds | int
+                      }
+                    }) %}
+                  {% endif %}
+                {% endif %}
+              {% endfor %}
+              {% set ns.prices = ns.prices | combine({definition['band']: band_prices.values}) %}
+            {% endfor %}
+            {{ {'prices': ns.prices, 'errors': ns.errors} }}
+      - variables:
+          normalized_tariff_result: >-
+            {% set ns = namespace(intervals=[], errors=tariff_source_data.get('errors', []), schedule_error='') %}
+            {% set start_ts = requested_start_ts | int %}
+            {% set end_ts = requested_end_ts | int %}
+            {% if start_ts <= 0 or end_ts <= 0 %}
+              {% set ns.errors = ns.errors + ['A valid start and end timestamp are required'] %}
+            {% elif end_ts <= start_ts %}
+              {% set ns.errors = ns.errors + ['The requested interval end must be after its start'] %}
+            {% elif end_ts - start_ts > 604800 %}
+              {% set ns.errors = ns.errors + ['The tariff adapter supports a maximum seven-day request'] %}
+            {% endif %}
+            {% if ns.errors | length == 0 %}
+              {% set first_slot_ts = (start_ts // 900) * 900 %}
+              {% for slot_ts in range(first_slot_ts, end_ts, 900) %}
+                {% set interval_start_ts = [start_ts, slot_ts] | max %}
+                {% set interval_end_ts = [end_ts, slot_ts + 900] | min %}
+                {% set day = interval_start_ts | timestamp_custom('%A', true) | lower %}
+                {% set local_time = interval_start_ts | timestamp_custom('%H:%M:%S', true) %}
+                {% set matches = namespace(bands=[]) %}
+                {% for band in ['peak', 'off_peak', 'super_off_peak'] %}
+                  {% set schedule_entity = 'schedule.easee_tariff_' ~ band %}
+                  {% set schedule_days = tariff_schedule_data.get(schedule_entity, {}) %}
+                  {% for block in schedule_days.get(day, []) %}
+                    {% set block_start = block.get('from', '') | string %}
+                    {% set block_end = block.get('to', '') | string %}
+                    {% if local_time >= block_start and local_time < block_end %}
+                      {% set matches.bands = matches.bands + [band] %}
+                    {% endif %}
+                  {% endfor %}
+                {% endfor %}
+                {% if matches.bands | length != 1 %}
+                  {% if ns.schedule_error == '' %}
+                    {% set ns.schedule_error = 'Expected exactly one tariff band at ' ~ (interval_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%S%z', true)) %}
+                  {% endif %}
+                {% else %}
+                  {% set band_prices = tariff_source_data['prices'][matches.bands[0]] %}
+                  {% set import_price = band_prices['import'] %}
+                  {% set export_price = band_prices['export'] %}
+                  {% set ns.intervals = ns.intervals + [{
+                    'start_utc': interval_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                    'end_utc': interval_end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                    'start_local': interval_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%S%z', true),
+                    'end_local': interval_end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%S%z', true),
+                    'rate_band': matches.bands[0],
+                    'import_price_eur_per_kwh': import_price['price_eur_per_kwh'],
+                    'export_price_eur_per_kwh': export_price['price_eur_per_kwh'],
+                    'import_source_updated_at_utc': import_price['source_updated_at_utc'],
+                    'export_source_updated_at_utc': export_price['source_updated_at_utc']
+                  }] %}
+                {% endif %}
+              {% endfor %}
+              {% if ns.schedule_error != '' %}
+                {% set ns.errors = ns.errors + [ns.schedule_error] %}
+              {% endif %}
+            {% endif %}
+            {{ {
+              'status': 'ready' if ns.errors | length == 0 and ns.intervals | length > 0 else 'unavailable',
+              'available': ns.errors | length == 0 and ns.intervals | length > 0,
+              'source': 'YAML tariff schedules plus mapped provider price entities',
+              'unit': 'EUR/kWh',
+              'timezone': 'Europe/Brussels',
+              'interval_minutes': 15,
+              'generated_at_utc': as_timestamp(now()) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+              'requested_start_utc': start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) if start_ts > 0 else none,
+              'requested_end_utc': end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) if end_ts > 0 else none,
+              'source_max_age_seconds': 172800,
+              'source_metadata': tariff_source_data.get('prices', {}),
+              'intervals': ns.intervals if ns.errors | length == 0 else [],
+              'errors': ns.errors
+            } }}
+      - stop: Return normalized provider-neutral tariff intervals
+        response_variable: normalized_tariff_result

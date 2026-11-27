@@ -9,7 +9,7 @@ Smart scheduling must extend the existing charging modes without weakening the s
 ## Decision
 - **Default / Smart:** With no active target session, retain the weekly schedule as a hard allowed charging window. With an active target, plan toward the requested SoC and departure time; grid energy is allowed when needed and feasible, and slots may be scheduled outside the weekly window.
 - **Missing Smart inputs:** Notify and return to existing scheduled behavior when required tariff or forecast data is unavailable. The target is not guaranteed during this fallback.
-- **Solar-only:** Make best-effort progress without importing from the grid and preserve the existing P1/Marstek balancing behavior. If forecast data is unavailable, notify and keep the live no-grid control; never fall back to a schedule that could import grid energy.
+- **Solar-only:** Make best-effort progress without importing from the grid and preserve the existing P1 and aggregate home-battery balancing behavior. If forecast data is unavailable, notify and keep the live no-grid control; never fall back to a schedule that could import grid energy.
 - **Boost:** Charge immediately at the configured maximum, without tariff or forecast scheduling.
 
 The display label versus internal mode value (`Default` or `Smart`) remains an implementation detail to resolve before changing mode entity compatibility.
@@ -39,7 +39,7 @@ The display label versus internal mode value (`Default` or `Smart`) remains an i
 
 ## Implementation Notes
 - [x] The current controller retains Default, Boost, and Solar-only behavior.
-- [ ] Implement and validate target-session behavior and missing-data handling.
+- [ ] Implement and validate target-session behavior and missing-data handling. Implemented in Step 4B (planned floor; schedule fallback with notification; 0 A hold after the target is reached; vehicle maximum when infeasible; auto-stop at departure). Home Assistant session validation is pending.
 - [ ] Resolve the display label versus internal mode value before changing the mode selector.
 
 ## Metadata

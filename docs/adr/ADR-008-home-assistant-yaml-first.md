@@ -19,7 +19,7 @@ Use Home Assistant automations, scripts, helpers, and template entities wherever
 - The planner's implementation language cannot be finalized until its constraints are prototyped.
 
 ### Neutral
-- The live P1/Marstek controller remains in Home Assistant either way.
+- The live P1 and aggregate home-battery controller remains in Home Assistant either way.
 
 ## Alternatives Considered
 - Implement the full planner in Python from the start; rejected because the user prefers Home Assistant YAML.
