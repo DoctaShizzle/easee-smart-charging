@@ -18,7 +18,7 @@ remaining_AC_kWh = max(0, battery_goal_kWh / efficiency_fraction - estimated_AC_
 
 At or below starting SoC the goal is zero; the margin does not create demand. For example, a 60 kWh profile going from 40% to 70%, with zero margin and 90% efficiency, needs 20 kWh AC. If 5 kWh AC has been measured since Arm, the next plan requests 15 kWh. This estimates a battery target; it does not measure battery SoC.
 
-## Forecast inputs: one timeline for both cars
+## Forecast inputs: a shared timeline
 
 | Source | Contract used by the planner |
 |---|---|
@@ -37,7 +37,7 @@ The deadline is the start of the selected departure minute, even if a restored H
 
 **Allocation.** Within each interval a car is either off or at a legal whole-amp setting at or above the EV minimum. The planner can divide an interval between settings. For example, on one phase a 6 A window lasting five minutes delivers 0.115 kWh; that is the same energy as 2 A for fifteen minutes, but only the first is a usable EV command.
 
-**One enabled point:** allocate cheaper energy first, then spread energy at the cutoff price over the available slot durations. Prefer adjacent whole-amp levels, giving later slots the extra amps when solar conditions are equal. Below the EV minimum, run at the minimum for a shorter window. A newly connected second car does not select this algorithm: it is the number of enabled points in the installation, not current plug status, that selects it.
+**One enabled point:** allocate cheaper energy first, then spread energy at the cutoff price over the available slot durations. Prefer adjacent whole-amp levels, giving later slots the extra amps when solar conditions are equal. Below the EV minimum, run at the minimum for a shorter window. The planner selects this algorithm from the number of enabled points in the installation, not from how many cars are currently plugged in.
 
 **Multiple enabled points:** for the first two eligible demands the planner considers pairs of legal grants before each deadline. It first places energy by marginal price: grid energy costs the import price; forecast solar costs the export income forgone. In Balanced mode, if that placement would leave too little time for the second target, it tries moving the first car's energy to windows that sacrifice less of the second car's possible delivery. For example, a later-departing car can use a later window instead of occupying the only window available to the earlier departure. A named priority protects that eligible point's placement first. With three or more demands, remaining requests use residual amps and solar in ranked deadline order; this is a heuristic, not a guarantee of global feasibility or lowest cost.
 
@@ -47,7 +47,7 @@ The published plan refreshes at startup, every 15 minutes and on relevant sessio
 
 ### Reading a point in `sensor.easee_shared_plan`
 
-The old single-charger sensor's state was the current slot's target in amps, with a detailed row for every slot. The shared sensor's state is a **status**, not a current. Open `points` and select the charger key (for example `primary`). The new snapshot does not publish per-slot tariff rows or exact future switching times.
+The shared sensor's state is a **status**, not a current. Open `points` and select the charger key (for example `primary`). It does not publish per-slot tariff rows or exact future switching times.
 
 | Point field | How to read it |
 |---|---|
@@ -90,9 +90,9 @@ There is **one serialized writer**. `sensor.easee_shared_distribution` describes
 
 ## Session measurement and cost attribution
 
-The [session package](../packages/easee_charging_sessions.yaml) tracks **progress** separately from **cost**. For progress it integrates the previous valid charger watts on each sample or 30-second tick: `estimated_AC_kWh += watts × seconds / 3,600,000`. A quiet but still numeric on-change power sensor does not expire this estimate. A missing/invalid power reading, a missed sampling interval longer than `charger_max_age_s`, a source change or an HA restart breaks continuity. Do not equate an estimate from unchanged power with proof of billable energy.
+The [session package](../packages/easee_charging_sessions.yaml) tracks **progress** separately from **cost**. For progress it integrates the previous valid charger watts on each sample or 30-second tick: `estimated_AC_kWh += watts × seconds / 3,600,000`. An unchanged numeric power value continues to contribute while its source remains fresh; a missing or invalid reading, a sampling gap longer than `charger_max_age_s`, a source change or an HA restart breaks continuity. This estimate is not proof of billable energy.
 
-As on the single-charger installation, the Easee session counter is assumed to measure **battery-side kWh** and a changed report is treated as current on arrival. Arm starts the estimate at zero. If the last counter report predates Arm (or is absent), the first new numeric change establishes a counter anchor without crediting a delta that might include pre-Arm charging. After pairing, a counter advance **replaces** the power estimate since the anchor: `new_AC_equivalent = anchored_AC_equivalent + battery_counter_delta / efficiency_fraction`. At 90% efficiency, a 0.90 kWh counter increase replaces that segment with 1.00 kWh AC-equivalent, not an extra 1.00 kWh on top of the estimate. The power estimate then resumes from the new anchor. Duplicates do nothing; a counter decrease during continuous tracking keeps the current estimate and starts a new counter segment.
+The Easee session counter is assumed to measure **battery-side kWh**, and each changed report is treated as current on arrival. Arm starts the estimate at zero. If the last counter report predates Arm (or is absent), the first new numeric change establishes a counter anchor without crediting a delta that might include pre-Arm charging. After pairing, a counter advance **replaces** the power estimate since the anchor: `new_AC_equivalent = anchored_AC_equivalent + battery_counter_delta / efficiency_fraction`. At 90% efficiency, a 0.90 kWh counter increase replaces that segment with 1.00 kWh AC-equivalent, not an extra 1.00 kWh on top of the estimate. The power estimate then resumes from the new anchor. Duplicates do nothing; a counter decrease during continuous tracking keeps the current estimate and starts a new counter segment.
 
 After a restart or actual continuity break, an advancing Easee counter cannot prove the car remained in the same plug session. Stop and re-arm with the car's current SoC. Progress corrections do not change the separate measured AC integral or reconstruct missing cost samples.
 

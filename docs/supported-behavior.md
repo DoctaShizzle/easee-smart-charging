@@ -15,6 +15,8 @@ With more than one point the writer establishes local 0 A holds on startup and c
 | **Boost** | Requests the configured Boost limit now, without waiting for the schedule or surplus. It does not reserve the circuit or guarantee that current. |
 | **Solar only** | Uses measured household surplus up to the Solar-only maximum. It waits if surplus cannot start the EV. There is no intentional grid-funded minimum, but a sudden load change can cause transient import. |
 
+With one enabled point, Default and Solar only adjust surplus by at most 1 A per cycle. A running EV may remain at the minimum through a surplus shortfall and briefly import; a stopped EV still needs the full minimum from surplus to start. See the [algorithm](algorithm.md) for allocation details.
+
 The weekly charging schedule is separate from the provider's peak, off-peak and super-off-peak schedules. Those supply prices for planning and estimates; they are not permission to charge.
 
 ## Smart session: from plug-in to departure
@@ -23,13 +25,11 @@ The weekly charging schedule is separate from the provider's peak, off-peak and 
 2. **Preview** checks that request alongside the other armed Default requests. It displays the last result and estimated plan cost when available. It does not change mode, reserve current or start a session. If the target is infeasible, try a lower target or later departure. If the plan is unavailable, check the reported input or connection problem instead.
 3. **Arm Smart** evaluates the current form again. It requires a feasible or already-met target, a confirmed connection and a valid power-integral baseline. Success selects Default and starts estimating this point's progress from zero. A failed Arm leaves the session inactive.
 4. **Adjust or override.** While armed and short of the target, edit the target or departure directly on the card; the joint plan is recalculated. To change the car or correct the starting SoC, stop and arm a new session. Switching to Boost or Solar only overrides the plan without disarming it. Energy delivered still counts; returning to Default resumes Smart control.
-5. **Stop Smart** ends only this point's session and returns it to ordinary Default charging; it is not a command to stop all charging. An unmet session also ends at departure. A reported disconnect clears the point and restores Default. These resets set starting SoC to 0%, target to 100% and departure to now, so enter fresh values next time. Unknown or unavailable status is not an unplug: the session is retained and Stop remains available.
+5. **Stop Smart** ends only this point's session and returns it to ordinary Default charging; it is not a command to stop all charging. An unmet session also ends at departure. A reported disconnect that persists for 10 seconds clears the point and restores Default; this delay protects session state from a brief false unplug, not charging permission. These resets set starting SoC to 0%, target to 100% and departure to now, so enter fresh values next time. Unknown or unavailable status is not an unplug: the session is retained and Stop remains available.
 
 ### Reading the Smart status
 
 After you edit an armed target or departure, Default holds the point while its current plan still describes the old request. It does not spend the old window on the new target.
-
-A disconnect must persist for **10 seconds** before the session is cleared. Charging permission does not wait for this timer; it protects session state from a brief false unplug. With one enabled point, Default and Solar only adjust surplus charging by at most 1 A per cycle and can hold the EV minimum through a shortfall rather than immediately stopping. This can temporarily import power. Without a scheduled or Smart floor, starting a stopped EV still requires the full minimum from surplus.
 
 | Status on this point | What to expect |
 |---|---|
