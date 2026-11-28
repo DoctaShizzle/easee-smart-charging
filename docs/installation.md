@@ -83,6 +83,8 @@ Existing Manual cards keep the YAML you pasted. To pick up dashboard changes, ed
 
 On each point card, the checkmark shows that charger's selected mode, not whether the car is drawing power.
 
+**Power** shows kW rounded to two decimal places (1363 W is 1.36 kW, or 1,36 kW with Belgian number formatting). Charging decisions still use unrounded power.
+
 **Session Energy** shows the charger's last reported counter in kWh. It can stay at zero after power starts flowing, until the charger reports again. An old numeric reading remains visible; a missing or invalid source still shows `unknown`. Smart accounting keeps its separate freshness checks.
 
 Power and charger session energy appear only for a connected vehicle. In Default mode, select a vehicle to see the proposal form. Forecast costs, peak and Arm appear only for a ready or already-met proposal; colored alerts explain other outcomes. While armed, vehicle and starting SoC are read-only. Target and departure remain editable in Default until the target is reached. Stop remains available even if the connection is lost or another mode overrides Smart. After updating the point packages, check configuration and restart HA before pasting the new cards so the display entities and attributes exist.

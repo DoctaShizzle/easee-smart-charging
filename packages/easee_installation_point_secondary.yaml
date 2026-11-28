@@ -122,9 +122,11 @@ template:
                .get(states('sensor.easee_site_electrical_system'),{}).get(states('input_select.easee_secondary_phase_mode')) }}
       - name: Easee Secondary Power
         unique_id: easee_secondary_power
-        unit_of_measurement: W
+        unit_of_measurement: kW
         device_class: power
-        state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('power_w') }}"
+        state: >-
+          {% set w = (state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('power_w') %}
+          {{ (w / 1000) | round(2) if w is number else none }}
       - name: Easee Secondary Charger Session Energy
         unique_id: easee_secondary_charger_session_energy
         unit_of_measurement: kWh

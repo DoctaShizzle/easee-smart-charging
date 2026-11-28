@@ -45,6 +45,18 @@ class States(dict):
 
 
 class SessionTests(unittest.TestCase):
+    def test_station_power_displays_rounded_kw_without_rounding_control_readings(self):
+        for key in ("primary", "secondary"):
+            point = yaml.safe_load((ROOT / f"easee_installation_point_{key}.yaml").read_text(encoding="utf-8"))
+            sensor = next(s for group in point["template"] for s in group.get("sensor", [])
+                          if s.get("unique_id") == f"easee_{key}_power")
+            self.assertEqual(sensor["unit_of_measurement"], "kW")
+            for watts, expected in ((1363, 1.36), (1488, 1.49), (0, 0.0), ("unavailable", None)):
+                self.set(f"sensor.{key}_w", watts, unit_of_measurement="W")
+                row = self.readings()[key]
+                self.assertEqual(row["power_w"], watts if expected is not None else None)
+                self.assertEqual(self.render(sensor["state"], {}), expected)
+
     def test_stale_session_counter_is_displayed_but_not_used_for_accounting(self):
         self.set("sensor.primary_e", 0, unit_of_measurement="kWh")
         self.t += 47.8 * 60
