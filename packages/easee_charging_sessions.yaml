@@ -65,8 +65,9 @@ template:
               {% set raw = states(p.energy_entity) %}
               {% set age = as_timestamp(now()) - as_timestamp(states[p.energy_entity].last_reported, 0)
                  if has_value(p.energy_entity) else max_age + 1 %}
-              {% set meter = raw | float / (1000 if unit == 'Wh' else 1)
-                 if unit in ['kWh','Wh'] and is_number(raw) and raw | float >= 0 and 0 <= age <= 1800 else none %}
+              {% set reported_meter = raw | float / (1000 if unit == 'Wh' else 1)
+                 if unit in ['kWh','Wh'] and is_number(raw) and raw | float >= 0 else none %}
+              {% set meter = reported_meter if 0 <= age <= 1800 else none %}
               {% set power = states(p.power_entity) %}
               {% set power_unit = state_attr(p.power_entity,'unit_of_measurement') %}
               {% set checkpoint = states('input_text.easee_' ~ p.key ~ '_meter_checkpoint') | from_json({}) %}
@@ -83,7 +84,7 @@ template:
                  is_number(ac) and row.epoch == checkpoint.get('epoch') and ac >= checkpoint.b >= 0 and
                  meter is not none and meter >= checkpoint.h >= 0 and
                  (not checkpoint.get('id') or checkpoint.id == identity) %}
-              {% set ns.points = dict(ns.points, **{p.key: {'status': states(p.status_entity), 'meter': meter,
+              {% set ns.points = dict(ns.points, **{p.key: {'status': states(p.status_entity), 'meter': meter, 'reported_meter': reported_meter,
                  'power_w':power|float * (1000 if power_unit=='kW' else 1)
                     if power_unit in ['W','kW'] and is_number(power) and power|float >= 0 else none,
                  'recovery_id':identity, 'delivered': ((ac - checkpoint.b + checkpoint.get('offset',0)) | round(6)) if valid else none}}) %}

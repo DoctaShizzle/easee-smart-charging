@@ -45,6 +45,17 @@ class States(dict):
 
 
 class SessionTests(unittest.TestCase):
+    def test_stale_session_counter_is_displayed_but_not_used_for_accounting(self):
+        self.set("sensor.primary_e", 0, unit_of_measurement="kWh")
+        self.t += 47.8 * 60
+        rows = self.readings()
+        for key, expected in (("primary", 0), ("secondary", 8)):
+            self.assertIsNone(rows[key]["meter"])
+            point = yaml.safe_load((ROOT / f"easee_installation_point_{key}.yaml").read_text(encoding="utf-8"))
+            sensor = next(s for group in point["template"] for s in group.get("sensor", [])
+                          if s.get("unique_id") == f"easee_{key}_charger_session_energy")
+            self.assertEqual(self.render(sensor["state"], {}), expected)
+
     def test_idle_status_and_display_power_survive_report_silence(self):
         self.set("sensor.primary_s","disconnected")
         self.set("sensor.primary_w",0,unit_of_measurement="kW")

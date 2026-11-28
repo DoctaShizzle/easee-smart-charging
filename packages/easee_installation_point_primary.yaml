@@ -129,7 +129,7 @@ template:
         unique_id: easee_primary_charger_session_energy
         unit_of_measurement: kWh
         device_class: energy
-        state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('primary', {}).get('meter') }}"
+        state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('primary', {}).get('reported_meter') }}"
       - name: Easee Primary Commanded Limit
         unique_id: easee_primary_commanded_limit
         unit_of_measurement: A
