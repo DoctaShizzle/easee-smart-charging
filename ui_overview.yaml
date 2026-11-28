@@ -1,6 +1,6 @@
 # Paste once per circuit. Add ui_primary.yaml once per installed point.
 type: entities
-title: Shared charging circuit
+title: EV Charging Circuit
 show_header_toggle: false
 entities:
   - type: conditional
