@@ -223,7 +223,12 @@ cards:
             {% if is_state('input_boolean.easee_primary_target_reached','on') or s=='target_met' %}
             <ha-alert alert-type="success">Target reached. Default holds until Stop or unplug.</ha-alert>
             {% elif s=='ready' %}
-            <ha-alert alert-type="success">Smart plan ready. Charging follows the planned windows.</ha-alert>
+            {% set floor = states('input_number.easee_primary_grid_floor_sent') | int(-1) %}
+            {% if floor >= 0 %}
+            <ha-alert alert-type="success">Following plan. Last allocation: {{ floor ~ ' A minimum' if floor > 0 else 'solar surplus only' }}.</ha-alert>
+            {% else %}
+            <ha-alert alert-type="info">Smart session armed; current allocation unavailable.</ha-alert>
+            {% endif %}
             {% elif s=='infeasible' %}
             <ha-alert alert-type="warning">Best effort: target not reachable by departure.{% if is_number(plan.get('unmet_kwh')) %} Shortfall: {{ plan.unmet_kwh|round(2) }} kWh AC.{% endif %}</ha-alert>
             {% elif s=='completed' %}

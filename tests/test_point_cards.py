@@ -89,6 +89,22 @@ class PointCardTests(unittest.TestCase):
                         states=lambda e: states.get(e,"unknown"),state_attr=lambda *_:None)
                     self.assertIn(f'alert-type="{color}"', text)
 
+    def test_armed_ready_alert_explains_each_points_grid_allocation(self):
+        for key in ("primary", "secondary"):
+            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            stem = f"easee_{key}_"
+            states = {f"input_select.{stem}mode":"Default", f"input_boolean.{stem}active":"on",
+                      f"sensor.{stem}status":"charging", f"sensor.{stem}smart_status":"ready"}
+            alert = next(c["content"] for c in visible(card, states) if c["type"]=="markdown"
+                         and "Best effort:" in c["content"])
+            for floor, text in [("8.0", "8 A minimum"), ("0", "solar surplus only"),
+                                ("unavailable", "allocation unavailable")]:
+                states[f"input_number.{stem}grid_floor_sent"] = floor
+                rendered = Environment().from_string(alert).render(
+                    states=lambda e: states.get(e,"unknown"), is_state=lambda e,s: states.get(e)==s,
+                    state_attr=lambda *_:None)
+                self.assertIn(text, rendered)
+
     def test_only_selected_mode_has_checkmark_and_each_button_targets_its_point(self):
         for key in ("primary", "secondary"):
             card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))

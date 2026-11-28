@@ -91,6 +91,8 @@ Power and charger session energy appear only for a connected vehicle. In Default
 
 **Charger priority** is hidden unless at least two points are enabled. It then lists `Balanced` plus the enabled point keys, whether or not a car is plugged in. Pasting a Secondary card does not enable the point. **Controller status** is read-only: `cold` means not initialized or blocked by configuration, `confirming` means current increases are held pending valid inputs (and confirmed 0 A charger limits for a multi-point installation), and `running` means normal allocation is enabled. It is not a measurement of current or a guarantee a car is drawing power.
 
+For an armed, ready session, the green message shows the controller's last allocation for that charger: a minimum in amps, or solar surplus only. This is not a measurement of what the car draws; use **Power** for that.
+
 ## 5. Commission before unattended use
 
 With one connected, unarmed point, change the target and verify its proposed cost and peak refresh without arming it. Move the departure slider forward and back to zero: the original departure should return. Run **Easee: test phone mode choices (no charging changes)** with a registered phone at home and check for the persistent reply result. If a configured Shelly indicator is unavailable for 30 seconds, check the named switch in the persistent warning and verify the warning clears after recovery. No Shelly is required for a dashboard-only point.

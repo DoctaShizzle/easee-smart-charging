@@ -45,6 +45,21 @@ The deadline is the start of the selected departure minute, even if a restored H
 
 The published plan refreshes at startup, every 15 minutes and on relevant session, delivery, forecast, price and priority changes. The writer only uses a Smart decision for a matching active session, device, vehicle and phase mode, in Default, with valid measured delivery and an evaluation no older than 20 minutes.
 
+### Reading a point in `sensor.easee_shared_plan`
+
+The old single-charger sensor's state was the current slot's target in amps, with a detailed row for every slot. The shared sensor's state is a **status**, not a current. Open `points` and select the charger key (for example `primary`). The new snapshot does not publish per-slot tariff rows or exact future switching times.
+
+| Point field | How to read it |
+|---|---|
+| `evaluated_ts`, `departure_ts`, `session_id` | Unix timestamps in seconds: the evaluation time, departure deadline and activation timestamp identifying this session. Use HA's local timezone when comparing with the dashboard. |
+| `baseline_delivered_kwh`, `required_kwh` | Measured AC delivery since Arm at evaluation, and AC energy **still needed** at that time. The baseline has already been deducted; do not subtract it again. |
+| `start_ts`, `end_ts`, `first_slot_windows` | Bounds of the **current planning interval**, not the whole session. Each window inside it has its own start (inclusive), end (exclusive) and planned amps. `floor_a` is a plan value, not charger readback; use the windows and remaining slot energy to interpret it. |
+| `slot_kwh`, `slot_energy_kwh` | AC energy assigned to the current interval, and a sparse map of interval index to allocated AC kWh. Index `0` is the current (possibly partial) interval; subsequent indices follow the planning timeline. An omitted index has no allocation. Indices are relative to this evaluation and shift when replanned. |
+| `max_a`, `watts_per_amp`, `peak_grid_kw` | The point's planning ceiling, modeled watts per amp, and highest estimated **EV grid power** across its plan. None is a measured current or a household peak. |
+| `planned_kwh`, `unmet_kwh`, energy and cost split | Total remaining AC allocated and any shortfall. `grid_kwh` and `solar_kwh` split that allocation; `cost_eur` sums `grid_cost_eur` and `solar_cost_eur`. These are forecasts, not the session's accumulated cost. |
+
+**Example: why arming may not change the amps.** A one-phase car needs 17.84 kWh AC at 02:11:30, with equally cheap grid energy until 07:00 and a 09:00 departure. Spreading that demand over the cheap time takes about 16.13 A at 230 V. The first 210 seconds at 16 A contribute 0.21467 kWh; a full quarter at 16 A contributes 0.92 kWh, and one at 17 A contributes 0.9775 kWh. The planner uses mostly 16 A, with later upgrades. If the weekly minimum was also 16 A, the **number** initially stays the same, but the **reason** changes: a valid armed plan replaces the schedule floor; it does not inherit it. Later replans use measured delivery, so future allocations can change.
+
 ## Live control: floors, surplus and priority
 
 The [controller](../packages/easee_charging_controller_automations.yaml) runs every ten seconds and on relevant events. It builds a *floor* (current allowed to use grid energy) and a *ceiling* (maximum request) for each point before sharing the circuit. A floor is a request, not guaranteed capacity.
