@@ -15,7 +15,7 @@ With more than one point the writer establishes local 0 A holds on startup and c
 | **Boost** | Requests the configured Boost limit now, without waiting for the schedule or surplus. It does not reserve the circuit or guarantee that current. |
 | **Solar only** | Uses measured household surplus up to the Solar-only maximum. It waits if surplus cannot start the EV. There is no intentional grid-funded minimum, but a sudden load change can cause transient import. |
 
-With one enabled point, Default and Solar only adjust surplus by at most 1 A per cycle. A running EV may remain at the minimum through a surplus shortfall and briefly import; a stopped EV still needs the full minimum from surplus to start. See the [algorithm](algorithm.md) for allocation details.
+With one enabled point, Default and Solar only adjust the single circuit command by at most 1 A per controller cycle in response to surplus. With multiple enabled points, each non-Boost point can increase by at most 1 A per cycle above its previous limit, unless an eligible floor or EV minimum requires more. This limit is per point: two points can each increase by 1 A in one cycle, raising the combined circuit command by 2 A. Starting from zero can jump directly to the EV minimum, and eligible floors can take effect immediately. Boost bypasses this ramp. See the [algorithm](algorithm.md) for allocation details.
 
 The weekly charging schedule is separate from the provider's peak, off-peak and super-off-peak schedules. Those supply prices for planning and estimates; they are not permission to charge.
 
