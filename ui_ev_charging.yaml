@@ -1,9 +1,7 @@
-# Paste into the EV Charging tab's view YAML editor.
 type: sections
 title: EV Charging
 path: ev-charging
 icon: mdi:ev-station
-max_columns: 1
 sections:
   - type: grid
     cards:
@@ -12,10 +10,17 @@ sections:
           - type: button
             name: Primary
             icon: mdi:ev-station
-            tap_action: {action: navigate, navigation_path: /lovelace/ev-primary}
+            tap_action:
+              action: navigate
+              navigation_path: /lovelace/ev-primary
           - type: button
             name: Secondary
             icon: mdi:ev-station
-            tap_action: {action: navigate, navigation_path: /lovelace/ev-secondary}
+            tap_action:
+              action: navigate
+              navigation_path: /lovelace/ev-secondary
       - type: markdown
         content: "Edit this card in the YAML editor and replace its entire contents with ui_overview.yaml."
+cards: []
+show_icon_and_title: true
+max_columns: 1
