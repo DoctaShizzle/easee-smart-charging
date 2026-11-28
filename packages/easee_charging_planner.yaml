@@ -86,10 +86,9 @@ script:
                 {% elif is_state(connection, 'completed') %}
                   {% set status = 'completed' %}
                   {% set error = 'Charger reports completed; target SoC is not confirmed' %}
-                {# The per-session sensor validates measured AC evidence, including power between counter reports.
-                   Do not reject it based on the slower raw cumulative energy entity's reporting cadence. #}
+                {# Progress is AC-equivalent kWh: power since the last battery-counter correction. #}
                 {% elif not is_number(measured) or measured < 0 %}
-                  {% set error = 'Measured energy unavailable or stale' %}
+                  {% set error = 'Session energy estimate unavailable; check power continuity and the session checkpoint' %}
                 {% elif not (is_number(capacity) and capacity > 0 and is_number(kw) and kw > 0 and
                              count is integer and count in [1,2,3]) %}
                   {% set error = 'Vehicle capacity or phase profile unconfirmed' %}

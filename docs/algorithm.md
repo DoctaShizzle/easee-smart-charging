@@ -13,7 +13,7 @@ For an armed Smart session, starting SoC is a manual observation. If target SoC 
 ```text
 battery_goal_kWh = min(usable_capacity_kWh × (target_pct - start_pct) / 100 + margin_kWh,
                        usable_capacity_kWh × (100 - start_pct) / 100)
-remaining_AC_kWh = max(0, battery_goal_kWh / efficiency_fraction - measured_AC_since_Arm_kWh)
+remaining_AC_kWh = max(0, battery_goal_kWh / efficiency_fraction - estimated_AC_equivalent_since_Arm_kWh)
 ```
 
 At or below starting SoC the goal is zero; the margin does not create demand. For example, a 60 kWh profile going from 40% to 70%, with zero margin and 90% efficiency, needs 20 kWh AC. If 5 kWh AC has been measured since Arm, the next plan requests 15 kWh. This estimates a battery target; it does not measure battery SoC.
@@ -52,7 +52,7 @@ The old single-charger sensor's state was the current slot's target in amps, wit
 | Point field | How to read it |
 |---|---|
 | `evaluated_ts`, `departure_ts`, `session_id` | Unix timestamps in seconds: the evaluation time, departure deadline and activation timestamp identifying this session. Use HA's local timezone when comparing with the dashboard. |
-| `baseline_delivered_kwh`, `required_kwh` | Measured AC delivery since Arm at evaluation, and AC energy **still needed** at that time. The baseline has already been deducted; do not subtract it again. |
+| `baseline_delivered_kwh`, `required_kwh` | Corrected AC-equivalent session progress at evaluation, and AC energy **still needed** at that time. The baseline has already been deducted; do not subtract it again. |
 | `start_ts`, `end_ts`, `first_slot_windows` | Bounds of the **current planning interval**, not the whole session. Each window inside it has its own start (inclusive), end (exclusive) and planned amps. `floor_a` is a plan value, not charger readback; use the windows and remaining slot energy to interpret it. |
 | `slot_kwh`, `slot_energy_kwh` | AC energy assigned to the current interval, and a sparse map of interval index to allocated AC kWh. Index `0` is the current (possibly partial) interval; subsequent indices follow the planning timeline. An omitted index has no allocation. Indices are relative to this evaluation and shift when replanned. |
 | `max_a`, `watts_per_amp`, `peak_grid_kw` | The point's planning ceiling, modeled watts per amp, and highest estimated **EV grid power** across its plan. None is a measured current or a household peak. |
@@ -90,9 +90,11 @@ There is **one serialized writer**. `sensor.easee_shared_distribution` describes
 
 ## Session measurement and cost attribution
 
-The [session package](../packages/easee_charging_sessions.yaml) integrates each point's charger power. Between valid reports it credits the **previous** watts for the elapsed seconds: `AC_kWh += watts × seconds / 3,600,000`. Arm snapshots the integral, its continuity identifier and the hardware energy counter. A restart breaks the integral; the algorithm never projects old watts across a gap.
+The [session package](../packages/easee_charging_sessions.yaml) tracks **progress** separately from **cost**. For progress it integrates the previous valid charger watts on each sample or 30-second tick: `estimated_AC_kWh += watts × seconds / 3,600,000`. A quiet but still numeric on-change power sensor does not expire this estimate. A missing/invalid power reading, a missed sampling interval longer than `charger_max_age_s`, a source change or an HA restart breaks continuity. Do not equate an estimate from unchanged power with proof of billable energy.
 
-With [session-identified AC counter recovery](installation.md) configured, a fresh advancing reading during uninterrupted measurement pairs a meter value with the delivered AC at that instant. After a gap, a **new advance for the same device, source and physical session** restores `paired delivered AC + counter change since the pair`. Power integration resumes from that point, so the two measurements are not added twice. A changed identity, counter rollback or missing pair is not proof of delivery. Without usable evidence, stop and re-arm with the car's current SoC. Energy recovery does not reconstruct missing cost samples.
+As on the single-charger installation, the Easee session counter is assumed to measure **battery-side kWh** and a changed report is treated as current on arrival. Arm starts the estimate at zero. If the last counter report predates Arm (or is absent), the first new numeric change establishes a counter anchor without crediting a delta that might include pre-Arm charging. After pairing, a counter advance **replaces** the power estimate since the anchor: `new_AC_equivalent = anchored_AC_equivalent + battery_counter_delta / efficiency_fraction`. At 90% efficiency, a 0.90 kWh counter increase replaces that segment with 1.00 kWh AC-equivalent, not an extra 1.00 kWh on top of the estimate. The power estimate then resumes from the new anchor. Duplicates do nothing; a counter decrease during continuous tracking keeps the current estimate and starts a new counter segment.
+
+After a restart or actual continuity break, an advancing Easee counter cannot prove the car remained in the same plug session. Stop and re-arm with the car's current SoC. Progress corrections do not change the separate measured AC integral or reconstruct missing cost samples.
 
 **Accumulated cost uses one household sample**, distinct from remaining forecast cost. For a valid interval, take the changes in the P1 import and export energy counters and subtract the configured household base-load energy. Clamp the resulting grid share between zero and total measured charger energy; price that share at import and the remainder at forgone export. Split this cost in proportion to each point's measured energy, using interval-duration-weighted rates if a sample crosses tariff boundaries. For example, if two cars received 1 and 3 kWh over the same sample, their shares are one quarter and three quarters, not two copies of the household total.
 

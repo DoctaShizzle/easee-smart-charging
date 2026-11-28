@@ -1,7 +1,6 @@
 """Exercise the shared point package's actual Jinja and action branches (no HA services)."""
 
 import ast
-import hashlib
 import json
 import math
 import unittest
@@ -88,7 +87,6 @@ class SessionTests(unittest.TestCase):
         self.env = NativeEnvironment(undefined=StrictUndefined)
         self.env.filters.update(from_json=parse, to_json=json.dumps)
         self.env.globals.update(
-            sha256=lambda value: hashlib.sha256(value.encode()).hexdigest(),
             states=self.states, has_value=lambda k: self.states(k) not in ("unknown", "unavailable"),
             state_attr=lambda k, a: self.states[k].attributes.get(a) if k in self.states else None,
             is_state=lambda k, v: self.states(k) == v,
@@ -96,6 +94,7 @@ class SessionTests(unittest.TestCase):
             as_timestamp=lambda v, default=0: v.timestamp() if isinstance(v, datetime) else float(v or default),
         )
         self.set("sensor.easee_circuit_installation", "ok", points=self.points)
+        self.set("sensor.easee_planner_charging_efficiency", 90)
         for p in self.points:
             k = p["key"]
             self.set(p["power_entity"], 4, unit_of_measurement="kW")
@@ -415,9 +414,35 @@ class SessionTests(unittest.TestCase):
         self.t += 36
         self.tick()
         self.assertAlmostEqual(self.readings()["primary"]["delivered"], .11)
-        self.dispatch("meter", observed_ts=self.t, observed_kwh=7.5)
+        # The Arm counter predated Arm. The first advance may include pre-Arm energy.
         self.set("sensor.primary_e", 9000, unit_of_measurement="Wh")
-        self.assertIsNone(self.readings()["primary"]["delivered"])
+        self.dispatch("meter", observed_ts=self.t, observed_kwh=9)
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .11)
+        self.t += 60
+        self.tick()
+        self.set("sensor.primary_e", 9090, unit_of_measurement="Wh")
+        self.dispatch("meter", observed_ts=self.t, observed_kwh=9.09)
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .21)
+
+    def test_quiet_power_then_battery_counter_corrects_estimate_not_cost_integral(self):
+        self.dispatch("sync")
+        self.dispatch("arm")
+        for _ in range(32):
+            self.t += 30
+            self.tick()
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], 4*960/3600, places=6)
+        self.assertIsNone(self.states["sensor.easee_point_power_integrals"].attributes["traces"]["primary"]["w"])
+        self.set("sensor.primary_e", 8.72, unit_of_measurement="kWh")
+        self.dispatch("meter", observed_ts=self.t, observed_kwh=8.72)
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .8)
+        self.t += 90
+        self.tick()
+        self.dispatch("meter", observed_ts=self.t, observed_kwh=8.72)
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .9)
+        self.set("sensor.primary_e", .01, unit_of_measurement="kWh")
+        self.dispatch("meter", observed_ts=self.t, observed_kwh=.01)
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .9)
+        self.assertIsNone(self.readings()["secondary"]["delivered"])
 
     def test_loss_of_power_continuity_is_not_silently_counted_as_zero(self):
         self.dispatch("sync")
@@ -484,7 +509,7 @@ class SessionTests(unittest.TestCase):
                 self.dispatch("sync")
                 self.assertEqual(self.states("input_boolean.easee_primary_active"), "on" if armed and not ends else "off")
                 self.assertEqual(self.states("input_boolean.easee_secondary_active"), "on")
-                summaries = [n for n in self.notifications if "Measured AC" in n["message"]]
+                summaries = [n for n in self.notifications if "Estimated AC equivalent" in n["message"]]
                 self.assertEqual([n["key"] for n in summaries], ["primary"] if reports else [])
                 if reports:
                     self.assertIn("80% by tomorrow", summaries[0]["message"])
@@ -514,33 +539,24 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(self.notifications), count)
         self.assertEqual(self.notices, {"easee_secondary_smart_plan_fallback": "secondary"})
 
-    def test_recover_only_from_new_same_session_counter_after_restart(self):
-        self.points[0]["recovery_session_id_attribute"] = "session_id"
-        def meter(value, session):
-            self.set("sensor.primary_e", value, unit_of_measurement="kWh", session_id=session)
-        meter(8, "one")
+    def test_counter_advance_after_restart_does_not_restore_progress(self):
+        def meter(value):
+            self.set("sensor.primary_e", value, unit_of_measurement="kWh")
+        meter(8)
         self.readings()
         self.dispatch("sync")
         self.dispatch("arm")
         self.t += 90
-        meter(8.1, "one")
+        meter(8.1)
         self.tick()
         self.dispatch("meter", observed_ts=self.t, observed_kwh=8.1)
         self.t += 10
         self.tick("restart")
         self.assertIsNone(self.readings()["primary"]["delivered"])
         self.t += 10
-        meter(8.2, "one")
+        meter(8.2)
         self.readings()
         self.dispatch("meter", observed_ts=self.t, observed_kwh=8.2)
-        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .2)
-        self.t += 90
-        self.tick()
-        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .3)
-        meter(8.2, "other")
-        self.assertIsNone(self.readings()["primary"]["delivered"])
-        self.dispatch("meter", observed_ts=self.t, observed_kwh=8.2)
-        meter(8.2, "one")
         self.assertIsNone(self.readings()["primary"]["delivered"])
 
     def test_only_a_current_sessions_result_can_latch_or_announce(self):

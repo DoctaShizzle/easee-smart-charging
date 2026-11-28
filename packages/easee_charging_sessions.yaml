@@ -29,14 +29,20 @@ template:
               {% set unit = event.unit if sampled else state_attr(p.power_entity,'unit_of_measurement') %}
               {% set reported = event.ts if sampled else
                    (as_timestamp(states[p.power_entity].last_reported,0) if has_value(p.power_entity) else 0) %}
-              {% set w = raw | float * (1000 if unit == 'kW' else 1) if unit in ['kW','W'] and
-                   is_number(raw) and raw | float >= 0 and 0 <= ts-reported <= limit else none %}
+              {% set power = raw | float * (1000 if unit == 'kW' else 1) if unit in ['kW','W'] and
+                   is_number(raw) and raw | float >= 0 else none %}
+              {% set w = power if 0 <= ts-reported <= limit else none %}
               {% set prior = old.get(p.key, {}) %}
               {% set continuous = trigger.id != 'restart' and prior.get('source') == p.power_entity and
                    is_number(prior.get('w')) and is_number(w) and 0 <= ts-prior.ts <= limit and
                    reported - prior.reported <= limit %}
               {% set energy = prior.kwh + prior.w * (ts-prior.ts) / 3600000 if continuous else 0 %}
+              {# Progress estimates hold a valid on-change power; billable samples above still require fresh evidence. #}
+              {% set tracking = trigger.id != 'restart' and prior.get('source') == p.power_entity and
+                   is_number(prior.get('power')) and is_number(power) and 0 <= ts-prior.ts <= limit %}
               {% set ns.rows = dict(ns.rows, **{p.key: dict(kwh=energy, ts=ts, reported=reported, w=w,
+                   estimate=prior.estimate + prior.power*(ts-prior.ts)/3600000 if tracking else 0,
+                   progress_epoch=prior.progress_epoch if tracking else ts, power=power,
                    epoch=prior.epoch if continuous else ts, source=p.power_entity)}) %}
             {% endfor %}
             {{ ns.rows }}
@@ -71,23 +77,17 @@ template:
               {% set power = states(p.power_entity) %}
               {% set power_unit = state_attr(p.power_entity,'unit_of_measurement') %}
               {% set checkpoint = states('input_text.easee_' ~ p.key ~ '_meter_checkpoint') | from_json({}) %}
-              {% set attr = p.get('recovery_session_id_attribute') %}
-              {% set sid = state_attr(p.energy_entity,attr) if attr else none %}
-              {% set identity = sha256([p.device_id,p.energy_entity,attr,sid]|to_json) if
-                 (sid is string or sid is integer) and sid|string|trim not in ['','unknown','unavailable'] else none %}
               {% set row = (state_attr('sensor.easee_point_power_integrals','traces') or {}).get(p.key,{}) %}
               {% set elapsed = as_timestamp(now()) - row.get('ts',0) %}
-              {% set ac = row.kwh + row.w * elapsed / 3600000 if is_number(row.get('w')) and
-                   0 <= elapsed <= max_age and as_timestamp(now()) - row.reported <= max_age else none %}
+              {% set ac = row.estimate + row.power * elapsed / 3600000 if is_number(row.get('power')) and
+                   0 <= elapsed <= max_age else none %}
               {% set valid = is_state('input_boolean.easee_' ~ p.key ~ '_active','on') and
-                 checkpoint is mapping and is_number(checkpoint.get('b')) and is_number(checkpoint.get('h')) and
-                 is_number(ac) and row.epoch == checkpoint.get('epoch') and ac >= checkpoint.b >= 0 and
-                 meter is not none and meter >= checkpoint.h >= 0 and
-                 (not checkpoint.get('id') or checkpoint.id == identity) %}
+                 checkpoint is mapping and is_number(checkpoint.get('b')) and
+                 is_number(ac) and row.progress_epoch == checkpoint.get('epoch') and ac >= checkpoint.b >= 0 %}
               {% set ns.points = dict(ns.points, **{p.key: {'status': states(p.status_entity), 'meter': meter, 'reported_meter': reported_meter,
                  'power_w':power|float * (1000 if power_unit=='kW' else 1)
                     if power_unit in ['W','kW'] and is_number(power) and power|float >= 0 else none,
-                 'recovery_id':identity, 'delivered': ((ac - checkpoint.b + checkpoint.get('offset',0)) | round(6)) if valid else none}}) %}
+                 'delivered': ((ac - checkpoint.b + checkpoint.get('offset',0)) | round(6)) if valid else none}}) %}
             {% endfor %}
             {{ ns.points }}
 
@@ -433,35 +433,28 @@ script:
                      and is_number(observed_kwh) }}
               - variables:
                   old: "{{ states(checkpoint) | from_json({}) }}"
-                  seen_id: "{{ observed_identity | default(reading.get('recovery_id')) }}"
-                  changed_car: "{{ old is mapping and old.get('id') and seen_id not in [none,old.id] }}"
               - condition: template
-                value_template: "{{ old is mapping and is_number(old.get('h')) and (observed_kwh != old.h or changed_car) }}"
+                value_template: "{{ old is mapping and is_number(old.get('b')) and observed_kwh >= 0 and observed_kwh != old.get('h') }}"
               - variables:
                   row: "{{ (state_attr('sensor.easee_point_power_integrals','traces') or {}).get(key,{}) }}"
                   limit: "{{ state_attr('sensor.easee_circuit_installation','charger_max_age_s') | float(300) }}"
                   ac: >-
-                    {{ row.kwh + row.w*(observed_ts-row.ts)/3600000 if is_number(row.get('w')) and
-                       0 <= observed_ts-row.ts <= limit and 0 <= observed_ts-row.reported <= limit else none }}
-                  paired: >-
-                    {{ old.get('id') and seen_id == old.id and reading.get('recovery_id') == old.id and
-                       reading.get('meter') == observed_kwh and reading.get('status') in connected and
-                       states(p.status_entity) in connected and is_number(ac) and
-                       0 <= as_timestamp(now())-observed_ts <= limit }}
+                    {% set elapsed = as_timestamp(now()) - row.get('ts',0) %}
+                    {{ row.estimate + row.power*elapsed/3600000 if is_number(row.get('power')) and
+                       0 <= elapsed <= limit else none }}
+                  efficiency: "{{ states('sensor.easee_planner_charging_efficiency') | float(0) / 100 }}"
+              - condition: template
+                value_template: >-
+                  {{ states(p.status_entity) in connected and is_number(ac) and ac >= old.b and
+                     row.progress_epoch == old.get('epoch') and 0 < efficiency <= 1 and
+                     0 <= as_timestamp(now())-observed_ts <= limit }}
               - action: input_text.set_value
                 target: {entity_id: "{{ checkpoint }}"}
                 data: >-
-                  {% if observed_kwh < old.h or changed_car %}
-                    {% set updated = {} %}
-                  {% elif paired and row.epoch == old.epoch and ac >= old.b %}
-                    {% set updated = dict(old,h=observed_kwh,m=observed_kwh,d=(ac-old.b+old.get('offset',0))|round(6)) %}
-                  {% elif paired and row.epoch != old.epoch and observed_ts > row.epoch and is_number(old.get('m')) %}
-                    {% set delivered = (old.d+observed_kwh-old.m)|round(6) %}
-                    {% set updated = dict(old,h=observed_kwh,m=observed_kwh,d=delivered,
-                                          b=ac,epoch=row.epoch,offset=delivered) %}
-                  {% else %}
-                    {% set updated = dict(old,h=observed_kwh) %}
-                  {% endif %}
+                  {% set delta = (observed_kwh-old.h)/efficiency if is_number(old.get('h')) and
+                       observed_kwh > old.h and old.get('anchored') else ac-old.b %}
+                  {% set updated = dict(b=ac,h=observed_kwh,epoch=row.progress_epoch,
+                       offset=old.get('offset',0)+delta,anchored=true) %}
                   {{ {'value': updated | to_json} }}
 
           - conditions: "{{ operation == 'clear_stale_prompts' }}"
@@ -546,8 +539,8 @@ script:
                   baseline: >-
                     {% set t = as_timestamp(now()) %}
                     {% set limit = state_attr('sensor.easee_circuit_installation','charger_max_age_s') | float(300) %}
-                    {{ row.kwh + row.w * (t-row.ts) / 3600000 if is_number(row.get('w')) and
-                       0 <= t-row.ts <= limit and 0 <= t-row.reported <= limit else none }}
+                    {{ row.estimate + row.power * (t-row.ts) / 3600000 if is_number(row.get('power')) and
+                       0 <= t-row.ts <= limit else none }}
                   valid_preview: >-
                     {{ result.get('status') in ['ready','target_met'] and result.get('device_id') == p.device_id and
                        result.get('vehicle') == states('select.' ~ prefix ~ 'vehicle') and
@@ -556,7 +549,7 @@ script:
                        result.get('start_soc') == states('input_number.' ~ prefix ~ 'start_soc') | float(-1) and
                        result.get('target_soc') == states('input_number.' ~ prefix ~ 'target_soc') | float(-1) and
                        states(p.status_entity) in connected and as_timestamp(states[p.status_entity].last_changed,0) == status_changed and
-                       is_number(meter) and is_number(baseline) and states(plug).startswith(('p-','used-p-')) }}
+                       is_number(baseline) and states(plug).startswith(('p-','used-p-')) }}
                   message: >-
                     {{ 'Armed' if operation == 'arm' and valid_preview else
                        ('Not armed' if operation == 'arm' else 'Last preview') }}: {{ result.get('status','unavailable') }}.
@@ -575,7 +568,9 @@ script:
                     data: {notification_id: "easee_{{ key }}_smart_session_input_error"}
                   - action: input_text.set_value
                     target: {entity_id: "{{ checkpoint }}"}
-                    data: "{{ {'value': dict(b=baseline,h=meter,epoch=row.epoch,id=reading.get('recovery_id')) | to_json} }}"
+                    data: >-
+                      {% set anchored = is_number(meter) and as_timestamp(states[p.energy_entity].last_reported,0) >= as_timestamp(now()) %}
+                      {{ {'value': dict(b=baseline,h=meter,epoch=row.progress_epoch,anchored=anchored) | to_json} }}
                   - action: "input_boolean.turn_{{ 'on' if result.status == 'target_met' else 'off' }}"
                     target: {entity_id: "{{ latch }}"}
                   - action: input_boolean.turn_on
@@ -656,7 +651,7 @@ script:
                       title: "{{ p.name }} Smart session"
                       message: >-
                         {{ message }} {{ request }} Target SoC is not measured.
-                        Measured AC: {{ (delivered | round(2) ~ ' kWh') if is_number(delivered) else 'unavailable' }}.
+                        Estimated AC equivalent: {{ (delivered | round(2) ~ ' kWh') if is_number(delivered) else 'unavailable' }}.
                         Estimated cost: {% set value = (sample | default({})).get('cost_eur') %}
                         {{ (value | round(2) ~ ' EUR') if is_number(value) else 'unavailable' }}.
 
@@ -787,12 +782,6 @@ automation:
                             operation: meter
                             observed_ts: "{{ as_timestamp(trigger.event.time_fired) }}"
                             observed_kwh: "{{ raw | float / (1000 if unit == 'Wh' else 1) }}"
-                            observed_identity: >-
-                              {% set p = repeat.item %}
-                              {% set attr = p.get('recovery_session_id_attribute') %}
-                              {% set sid = trigger.event.data.new_state.attributes.get(attr) if attr else none %}
-                              {{ sha256([p.device_id,p.energy_entity,attr,sid]|to_json) if
-                                 (sid is string or sid is integer) and sid|string|trim not in ['','unknown','unavailable'] else none }}
 
   - id: easee_shared_point_reconcile
     alias: "Easee: reconcile point sessions, departures and Smart notifications"

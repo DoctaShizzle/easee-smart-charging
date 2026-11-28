@@ -37,7 +37,7 @@ With **two or more points**, enable the **dynamic charger current limit** sensor
 
 No per-charger wiring map is needed. The controller assumes the points may share lines: on a 32 A circuit, a 20 A grant to Primary leaves at most 12 A for Secondary. Keep the supply type and vehicle phase mode configured so the planner can convert amps to expected energy.
 
-**Optional automatic energy recovery:** If the point's mapped `energy_entity` measures cumulative charger-side AC energy for the current plug session, and its readings carry a stable, unique session ID, add `recovery_session_id_attribute='session_id'` to that point's `dict(...)` (substitute the actual attribute name). Confirm in Developer Tools that counter changes represent current, not backfilled, measurements and the ID changes for every new session. A device ID or charger serial number is **not** a session ID. Leave this option absent if the integration cannot supply that evidence. It is not required for normal Smart charging.
+**Smart progress:** Map the Easee session-energy counter for each charger. Its advancing readings are treated as battery-side kWh and correct the power-based estimate during uninterrupted tracking. There is no physical session ID to configure. If HA restarts or power tracking loses continuity, stop and re-arm with the car's current SoC. Unchanged, valid power alone does not require re-arming.
 
 | Number | Inventory and priority | Packages and UI |
 |---|---|---|
