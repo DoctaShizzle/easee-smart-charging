@@ -167,6 +167,16 @@ class SharedAdapterTest(unittest.TestCase):
                           point["baseline_delivered_kwh"], point["floor_a"]), ("Primary", "id-primary", NOW - 30, NOW, 2, 6))
         self.assertEqual((point["start_ts"], point["end_ts"]), (NOW, QUARTER + 900))
 
+    def test_nighttime_proposal_accepts_ha_text_interval_minutes(self):
+        self.attrs[SUN, "interval_minutes"] = "15"
+        for row in self.attrs[SUN, "intervals"]:
+            row["global_tilted_irradiance_instant_w_m2"] = 0
+        self.states["input_boolean.easee_primary_active"] = "off"
+        self.assertEqual(self.evaluate(preview_key="primary")["points"]["primary"]["status"], "ready")
+        self.assertTrue(all(slot["solar_w"] == 0 for slot in self.calls[-1][1]["slots"]))
+        self.attrs[SUN, "interval_minutes"] = "15.5"
+        self.assertIn("Normalized solar forecast unavailable or stale", self.evaluate(preview_key="primary")["errors"])
+
     def test_single_installed_point_preserves_exact_vehicle_watts(self):
         self.attrs[REG, "points"] = self.attrs[REG, "points"][:1]
         self.evaluate()

@@ -144,6 +144,7 @@ class PointCardTests(unittest.TestCase):
                                       if a.get("target", {}).get("entity_id") == f"input_select.{stem}mode"},
                                      {"Default", "Solar only", "Boost"})
                     ops = {a["data"]["operation"] for a in actions if a["data"].get("key") == key}
+                    self.assertNotIn("preview", ops)
                     self.assertEqual("arm" in ops, arm)
                     self.assertEqual("stop" in ops, stop)
                     inputs = [e if isinstance(e, str) else e.get("entity")

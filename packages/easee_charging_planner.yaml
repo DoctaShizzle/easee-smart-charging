@@ -156,7 +156,7 @@ script:
                   tariff.get('unit') != 'EUR/kWh' or tariff.get('interval_minutes') != 15 %}
               {% set ns.error = 'Normalized tariffs unavailable' %}
             {% elif not has_value(forecast) or not (0 <= age <= solar_age <= 1800 and solar_age > 0)
-                  or state_attr(forecast,'interval_minutes') != 15 or state_attr(forecast,'irradiance_unit') != 'W/m²'
+                  or state_attr(forecast,'interval_minutes') not in [15, '15'] or state_attr(forecast,'irradiance_unit') != 'W/m²'
                   or solar is not sequence or solar is mapping or solar is string or not solar %}
               {% set ns.error = 'Normalized solar forecast unavailable or stale' %}
             {% elif not (is_number(pv) and pv > 0 and is_number(inverter) and inverter > 0 and is_number(load) and load >= 0) %}

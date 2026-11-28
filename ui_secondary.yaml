@@ -149,30 +149,18 @@ cards:
               {% set color = {'ready':'success','target_met':'success','infeasible':'error','departure_passed':'error'}.get(s,'warning') %}
               {% set label = {'ready':'Plan ready','target_met':'Target already met','infeasible':'Target not reachable','departure_passed':'Departure in the past','completed':'Charger reports completed'}.get(s,'Plan unavailable') %}
               <ha-alert alert-type="{{ color }}">{{ label }}{% if color!='success' and state_attr(e,'reason') %}: {{ state_attr(e,'reason') | e }}{% endif %}</ha-alert>
-        - type: horizontal-stack
-          cards:
-            - type: conditional
-              conditions: [{condition: state, entity: select.easee_secondary_vehicle, state_not: [Select vehicle, unknown, unavailable]}]
-              card:
-                type: button
-                name: Preview
-                icon: mdi:calendar-search
-                tap_action:
-                  action: perform-action
-                  perform_action: script.easee_point_session
-                  data: {key: secondary, operation: preview}
-            - type: conditional
-              conditions:
-                - {condition: state, entity: select.easee_secondary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
-                - {condition: state, entity: sensor.easee_secondary_proposal, state: [ready, target_met]}
-              card:
-                type: button
-                name: Arm Proposed Smart Session
-                icon: mdi:car-clock
-                tap_action:
-                  action: perform-action
-                  perform_action: script.easee_point_session
-                  data: {key: secondary, operation: arm}
+        - type: conditional
+          conditions:
+            - {condition: state, entity: select.easee_secondary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
+            - {condition: state, entity: sensor.easee_secondary_proposal, state: [ready, target_met]}
+          card:
+            type: button
+            name: Arm Proposed Smart Session
+            icon: mdi:car-clock
+            tap_action:
+              action: perform-action
+              perform_action: script.easee_point_session
+              data: {key: secondary, operation: arm}
   - type: conditional
     conditions:
       - {condition: state, entity: input_select.easee_secondary_mode, state: Default}
