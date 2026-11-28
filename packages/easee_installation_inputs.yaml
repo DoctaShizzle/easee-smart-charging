@@ -1,7 +1,34 @@
 # Edit this file for your installation. Search for "Easee Circuit Installation" for the
 # complete primary and secondary records. Set secondary's enabled=false for one charger.
 # Only a new point key needs a copy of easee_installation_point_primary.yaml.
-
+rest:
+  - resource: https://api.open-meteo.com/v1/forecast
+    params:
+      latitude: "{{ state_attr('zone.home', 'latitude') }}"
+      longitude: "{{ state_attr('zone.home', 'longitude') }}"
+      # Static panel orientation: REST can poll before the installation sensor exists.
+      tilt: "20"
+      azimuth: "45"
+      minutely_15: global_tilted_irradiance_instant
+      timezone: Europe/Brussels
+      timeformat: unixtime
+      forecast_minutely_15: "288"
+    scan_interval: 900
+    timeout: 20
+    sensor:
+      - name: Easee Open-Meteo Raw Solar Forecast
+        unique_id: easee_open_meteo_raw_solar_forecast
+        value_template: >-
+          {% set forecast = value_json.get('minutely_15', {}) %}
+          {% set times = forecast.get('time', []) if forecast is mapping else [] %}
+          {{ times | count if times is sequence and times is not string else 0 }}
+        unit_of_measurement: samples
+        json_attributes:
+          - minutely_15
+          - minutely_15_units
+          - utc_offset_seconds
+          - timezone
+          - timezone_abbreviation
 
 template:
   - select:
@@ -27,8 +54,6 @@ template:
           use_home_batteries: "{{ true }}"
           import_energy_entity: sensor.p1_meter_power_import_energy_import
           export_energy_entity: sensor.p1_meter_power_import_energy_export
-          pv_tilt_deg: "{{ 20 }}"
-          pv_azimuth_deg: "{{ 45 }}"
           # P1 live-control report age, then Smart energy-accounting continuity window.
           meter_max_age_s: "{{ 60 }}"
           charger_max_age_s: "{{ 300 }}"

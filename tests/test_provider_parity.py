@@ -4,7 +4,6 @@ import json
 import unittest
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
 
 from jinja2 import Environment, StrictUndefined
 
@@ -194,15 +193,9 @@ class ProviderParityTests(unittest.TestCase):
                           circuit["import_energy_entity"], circuit["export_energy_entity"]),
                          ("sensor.p1_meter_power_import_power", "sensor.home_batteries_power_import",
                           "sensor.p1_meter_power_import_energy_import", "sensor.p1_meter_power_import_energy_export"))
-        for attr, value in circuit.items():
-            self.attrs["sensor.easee_circuit_installation", attr] = self.render(value)
         primary = next(p for p in self.render(circuit["points"]) if p["key"] == circuit["primary_key"])
         self.assertEqual((primary["status_entity"], primary["power_entity"], primary["energy_entity"], primary["max_a"]),
                          ("sensor.easee_charger_status", "sensor.easee_charger_power", "sensor.easee_charger_session_energy", 32))
-        self.attrs["zone.home", "latitude"], self.attrs["zone.home", "longitude"] = 50, 4
-        params = parse_qs(urlsplit(self.render(SOLAR["rest"][0]["resource_template"])).query)
-        self.assertEqual(params, {k: [v] for k, v in dict(latitude="50", longitude="4", tilt="20", azimuth="45",
-                         timezone="Europe/Brussels", timeformat="unixtime", minutely_15=IRR, forecast_minutely_15="288").items()})
         for uid, attr, expected in [("easee_site_pv_capacity", "site_pv_capacity_kwp", 9),
                                     ("easee_site_pv_inverter_limit", "site_pv_inverter_limit_kw", 8),
                                     ("easee_site_household_base_load", "site_household_base_load_w", 400)]:
@@ -212,6 +205,14 @@ class ProviderParityTests(unittest.TestCase):
             self.assertEqual(self.render(definition["state"]), expected)
             self.attrs["sensor.easee_installation_defaults", attr] = -1
             self.assertFalse(self.render(definition["availability"]))
+
+    def test_open_meteo_request_before_circuit_sensor_exists(self):
+        self.attrs["zone.home", "latitude"], self.attrs["zone.home", "longitude"] = 50, 4
+        request, = SITE["rest"]
+        self.assertEqual(request["resource"], "https://api.open-meteo.com/v1/forecast")
+        self.assertEqual({k: str(self.render(v)) for k, v in request["params"].items()},
+                         dict(latitude="50", longitude="4", tilt="20", azimuth="45", timezone="Europe/Brussels",
+                              timeformat="unixtime", minutely_15=IRR, forecast_minutely_15="288"))
 
     def test_point_vehicle_selection_uses_installation_profile_capacities_and_phase_facts(self):
         encoded = self.render(sensor(SITE, "easee_installation_defaults")["attributes"]["vehicle_profiles"])
