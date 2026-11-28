@@ -32,19 +32,20 @@ def visible(card, states):
 
 class PointCardTests(unittest.TestCase):
     def test_ev_tab_links_to_both_subviews_and_marks_where_to_paste_cards(self):
-        dashboard = yaml.safe_load((ROOT / "ui_ev_charging.yaml").read_text(encoding="utf-8"))
-        home, *subviews = dashboard["views"]
+        home = yaml.safe_load((ROOT / "ui_ev_charging.yaml").read_text(encoding="utf-8"))
+        self.assertEqual((home["type"], home["path"]), ("sections", "ev-charging"))
         navigation, shared = home["sections"][0]["cards"]
         self.assertEqual(shared["type"], "markdown")
         self.assertIn("ui_overview.yaml", shared["content"])
-        targets = {v["path"]: v for v in subviews}
         self.assertEqual([b["name"] for b in navigation["cards"]], ["Primary", "Secondary"])
         for button in navigation["cards"]:
             self.assertNotIn("visibility", button)
             action = button["tap_action"]
             self.assertEqual(action["action"], "navigate")
             base, path = action["navigation_path"].rsplit("/", 1)
-            view = targets[path]
+            key = button["name"].lower()
+            view = yaml.safe_load((ROOT / f"ui_ev_{key}_view.yaml").read_text(encoding="utf-8"))
+            self.assertEqual((view["type"], view["path"]), ("sections", path))
             self.assertTrue(view["subview"])
             self.assertEqual(view["back_path"], f"{base}/{home['path']}")
             self.assertIn(f"ui_{button['name'].lower()}.yaml", view["sections"][0]["cards"][0]["content"])

@@ -64,14 +64,27 @@ To equip a point, copy Primary's `shelly` block into **that point**, set `enable
 
 ## 4. Install the dashboard (manual, stock Lovelace)
 
-**EV Charging tab with charger subviews (desktop and mobile).** Use [ui_ev_charging.yaml](../ui_ev_charging.yaml) at the **dashboard** level, not in a Manual card or the editor for a single view.
+### Option A: One visible EV Charging tab, with a separate page for each charger
 
-1. In **Edit dashboard → ⋮ → Raw configuration editor**, copy your current configuration as a backup. Under the existing `views:` key, replace your existing `path: ev-charging` view with the template's three list entries (or append them if the tab is new). Keep unrelated views and don't paste a second `views:` key.
-2. Match the four navigation URLs to your dashboard. For example, if the tab URL is `/dashboard-home/ev-charging`, replace `/lovelace/` with `/dashboard-home/` in both `navigation_path` and both `back_path` values. Save.
-3. On **EV Charging**, edit the placeholder **card** below the charger buttons. In its code editor, replace all its YAML with [ui_overview.yaml](../ui_overview.yaml). Then open **Primary** and replace its placeholder with [ui_primary.yaml](../ui_primary.yaml); repeat for **Secondary** with [ui_secondary.yaml](../ui_secondary.yaml).
-4. Exit edit mode and check that each button opens the corresponding charger and the back arrow returns to **EV Charging**. Both buttons stay visible before onboarding; opening Secondary does not enable its hardware. To add another charger later, copy a button and a subview, give them a matching unique path, and paste that point's card.
+Use your **existing dashboard**. On desktop and Android, the **EV Charging** tab shows two buttons above the shared controls. Tap **Primary** or **Secondary** to open that charger's page; use the back arrow to return. These pages are *subviews*: they do not appear in the tab bar or alongside the overview. If you want all three cards on screen together, use Option B instead.
 
-**Alternative: individual cards on an existing view.**
+Each row below is **one page**. Install the middle column first, then the right column. Do not paste any of these files into the dashboard's raw configuration editor.
+
+| Page | View YAML (defines the page) | Card YAML (replaces the text box on that page) |
+|---|---|---|
+| EV Charging | [ui_ev_charging.yaml](../ui_ev_charging.yaml) | [ui_overview.yaml](../ui_overview.yaml) |
+| Primary | [ui_ev_primary_view.yaml](../ui_ev_primary_view.yaml) | [ui_primary.yaml](../ui_primary.yaml) |
+| Secondary | [ui_ev_secondary_view.yaml](../ui_ev_secondary_view.yaml) | [ui_secondary.yaml](../ui_secondary.yaml) |
+
+1. **Create the pages.** Choose **Edit dashboard**. For an existing EV Charging tab, use the pencil next to its **tab title**. If it contains a layout you want to keep, copy its view YAML before replacing it. For a new page, use **Add view (+)** in the tab bar. Open the **view's YAML editor**, paste the entire middle-column file for that page, and save. Repeat for the other two pages; edit existing subviews instead of creating duplicates.
+2. **Match the links to your dashboard.** The templates assume your overview URL ends in `/lovelace/ev-charging`. If it ends in `/dashboard-home/ev-charging`, for example, use `/dashboard-home/` instead of `/lovelace/` in the overview's two `navigation_path` values and each subview's `back_path`. Leave `ev-charging`, `ev-primary` and `ev-secondary` unchanged. Exit edit mode.
+3. **Fill the overview card.** On **EV Charging**, choose **Edit dashboard** and click the pencil on the **text box below the buttons**, not the tab or section pencil. Choose **Show code editor**. Select everything, including `type: markdown` and `content:`, and replace it with the entire right-column file for EV Charging. Choose **Save → Done**. The box should now show **Shared charging circuit**.
+4. **Fill the charger cards.** Tap **Primary**, then repeat step 3 on that page's text box using the Primary card file. Go back, tap **Secondary**, and do the same with the Secondary card file. Both buttons remain visible even before the second charger is onboarded; installing its card does not enable its hardware.
+5. **Verify.** With edit mode off, open each button and check the station title and back arrow. If a button opens the wrong page, compare its `navigation_path` with the actual dashboard URL and the destination view's `path`. Dashboard-only edits do not require a Home Assistant restart.
+
+For another charger, copy a navigation button and a subview, give them a matching unique destination, and paste the new point's card into that subview.
+
+### Option B: All cards together on one page, without subviews
 
 1. **Edit dashboard → Add card → Manual**. Paste [ui_overview.yaml](../ui_overview.yaml) **once**. It owns the persistent priority selection and circuit settings.
 2. Add another **Manual** card and paste [ui_primary.yaml](../ui_primary.yaml).

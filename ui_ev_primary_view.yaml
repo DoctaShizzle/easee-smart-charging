@@ -1,0 +1,11 @@
+type: sections
+title: Primary
+path: ev-primary
+subview: true
+back_path: /lovelace/ev-charging
+max_columns: 1
+sections:
+  - type: grid
+    cards:
+      - type: markdown
+        content: "Edit this card in the YAML editor and replace its entire contents with ui_primary.yaml."

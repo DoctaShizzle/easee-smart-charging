@@ -1,46 +1,21 @@
-# Dashboard template, not a Manual card. For an existing dashboard, merge the
-# three entries into its existing views list. See docs/installation.md section 4.
-# Replace /lovelace in navigation_path and back_path if your dashboard URL differs.
-views:
-  - type: sections
-    title: EV Charging
-    path: ev-charging
-    icon: mdi:ev-station
-    max_columns: 1
-    sections:
-      - type: grid
+# Paste into the EV Charging tab's view YAML editor.
+type: sections
+title: EV Charging
+path: ev-charging
+icon: mdi:ev-station
+max_columns: 1
+sections:
+  - type: grid
+    cards:
+      - type: horizontal-stack
         cards:
-          - type: horizontal-stack
-            cards:
-              - type: button
-                name: Primary
-                icon: mdi:ev-station
-                tap_action: {action: navigate, navigation_path: /lovelace/ev-primary}
-              - type: button
-                name: Secondary
-                icon: mdi:ev-station
-                tap_action: {action: navigate, navigation_path: /lovelace/ev-secondary}
-          - type: markdown
-            content: "Edit this card in the YAML editor and replace its entire contents with ui_overview.yaml."
-  - type: sections
-    title: Primary
-    path: ev-primary
-    subview: true
-    back_path: /lovelace/ev-charging
-    max_columns: 1
-    sections:
-      - type: grid
-        cards:
-          - type: markdown
-            content: "Edit this card in the YAML editor and replace its entire contents with ui_primary.yaml."
-  - type: sections
-    title: Secondary
-    path: ev-secondary
-    subview: true
-    back_path: /lovelace/ev-charging
-    max_columns: 1
-    sections:
-      - type: grid
-        cards:
-          - type: markdown
-            content: "Edit this card in the YAML editor and replace its entire contents with ui_secondary.yaml."
+          - type: button
+            name: Primary
+            icon: mdi:ev-station
+            tap_action: {action: navigate, navigation_path: /lovelace/ev-primary}
+          - type: button
+            name: Secondary
+            icon: mdi:ev-station
+            tap_action: {action: navigate, navigation_path: /lovelace/ev-secondary}
+      - type: markdown
+        content: "Edit this card in the YAML editor and replace its entire contents with ui_overview.yaml."
