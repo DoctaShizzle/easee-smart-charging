@@ -112,7 +112,7 @@ template:
           # Constant household consumption that forecast PV must cover before any surplus reaches the EV.
           site_household_base_load_w: "{{ 400 }}"
           # Estimates the share of charger-delivered AC energy stored in the EV battery (90% means 1 kWh delivered adds about 0.9 kWh to the car), not home-battery DC/AC efficiency.
-          planner_ev_ac_to_battery_efficiency_percent: "{{ 90 }}"
+          planner_ev_ac_to_battery_efficiency_percent: "{{ 92 }}"
           # Adds this many stored kWh above the requested EV target (unless already met), capped at 100% SoC; this is not a home-battery reserve.
           planner_ev_target_energy_margin_kwh: "{{ 0 }}"
           vehicle_profiles: >-
