@@ -53,7 +53,7 @@ A failed or interrupted check leaves reconciliation `blocked`, requests zero and
 
 No per-charger wiring map is needed. The controller assumes the points may share lines: on a 32 A circuit, a 20 A grant to Primary leaves at most 12 A for Secondary. Keep the supply type and vehicle phase mode configured so the planner can convert amps to expected energy.
 
-**Smart progress:** Map the Easee session-energy counter for each charger. Its advancing readings are treated as battery-side kWh and correct the power-based estimate during uninterrupted tracking. There is no physical session ID to configure. If HA restarts or power tracking loses continuity, stop and re-arm with the car's current SoC. Unchanged, valid power alone does not require re-arming.
+**Smart progress:** Map the Easee session-energy counter for each charger. Its advancing readings are treated as charger-side AC kWh and correct the power-based estimate one-for-one during uninterrupted tracking. There is no physical session ID to configure. If HA restarts or power tracking loses continuity, stop and re-arm with the car's current SoC. Unchanged, valid power alone does not require re-arming.
 
 | Number | Inventory and priority | Packages and UI |
 |---|---|---|

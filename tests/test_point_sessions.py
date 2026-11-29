@@ -423,9 +423,9 @@ class SessionTests(unittest.TestCase):
         self.tick()
         self.set("sensor.primary_e", 9090, unit_of_measurement="Wh")
         self.dispatch("meter", observed_ts=self.t, observed_kwh=9.09)
-        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .21)
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .20)
 
-    def test_quiet_power_then_battery_counter_corrects_estimate_not_cost_integral(self):
+    def test_quiet_power_then_ac_counter_corrects_estimate_not_cost_integral(self):
         self.dispatch("sync")
         self.dispatch("arm")
         for _ in range(32):
@@ -435,14 +435,14 @@ class SessionTests(unittest.TestCase):
         self.assertIsNone(self.states["sensor.easee_point_power_integrals"].attributes["traces"]["primary"]["w"])
         self.set("sensor.primary_e", 8.72, unit_of_measurement="kWh")
         self.dispatch("meter", observed_ts=self.t, observed_kwh=8.72)
-        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .8)
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .72)
         self.t += 90
         self.tick()
         self.dispatch("meter", observed_ts=self.t, observed_kwh=8.72)
-        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .9)
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .82)
         self.set("sensor.primary_e", .01, unit_of_measurement="kWh")
         self.dispatch("meter", observed_ts=self.t, observed_kwh=.01)
-        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .9)
+        self.assertAlmostEqual(self.readings()["primary"]["delivered"], .82)
         self.assertIsNone(self.readings()["secondary"]["delivered"])
 
     def test_loss_of_power_continuity_is_not_silently_counted_as_zero(self):

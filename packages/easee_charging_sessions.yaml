@@ -456,16 +456,15 @@ script:
                     {% set elapsed = as_timestamp(now()) - row.get('ts',0) %}
                     {{ row.estimate + row.power*elapsed/3600000 if is_number(row.get('power')) and
                        0 <= elapsed <= limit else none }}
-                  efficiency: "{{ states('sensor.easee_planner_charging_efficiency') | float(0) / 100 }}"
               - condition: template
                 value_template: >-
                   {{ states(p.status_entity) in connected and is_number(ac) and ac >= old.b and
-                     row.progress_epoch == old.get('epoch') and 0 < efficiency <= 1 and
+                     row.progress_epoch == old.get('epoch') and
                      0 <= as_timestamp(now())-observed_ts <= limit }}
               - action: input_text.set_value
                 target: {entity_id: "{{ checkpoint }}"}
                 data: >-
-                  {% set delta = (observed_kwh-old.h)/efficiency if is_number(old.get('h')) and
+                  {% set delta = observed_kwh-old.h if is_number(old.get('h')) and
                        observed_kwh > old.h and old.get('anchored') else ac-old.b %}
                   {% set updated = dict(b=ac,h=observed_kwh,epoch=row.progress_epoch,
                        offset=old.get('offset',0)+delta,anchored=true) %}

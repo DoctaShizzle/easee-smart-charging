@@ -88,7 +88,7 @@ script:
                 {% elif is_state(connection, 'completed') %}
                   {% set status = 'completed' %}
                   {% set error = text['planner.error.completed'] %}
-                {# Progress is AC-equivalent kWh: power since the last battery-counter correction. #}
+                {# Progress is charger-side AC kWh: corrected counter increments plus power since the last anchor. #}
                 {% elif not is_number(measured) or measured < 0 %}
                   {% set error = text['planner.error.energy'] %}
                 {% elif not (is_number(capacity) and capacity > 0 and is_number(kw) and kw > 0 and
