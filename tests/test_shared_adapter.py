@@ -167,6 +167,84 @@ class SharedAdapterTest(unittest.TestCase):
                           point["baseline_delivered_kwh"], point["floor_a"]), ("Primary", "id-primary", NOW - 30, NOW, 2, 6))
         self.assertEqual((point["start_ts"], point["end_ts"]), (NOW, QUARTER + 900))
 
+    def test_infeasible_target_uses_whole_percent_margin_and_delivered_energy(self):
+        self.attrs[REG, "points"] = self.attrs[REG, "points"][:1]
+        for active in (False, True):
+            self.states["input_boolean.easee_primary_active"] = "on" if active else "off"
+            args = {} if active else {"preview_key":"primary"}
+            initial = self.evaluate(real_services=True, **args)["points"]["primary"]
+            self.assertEqual(initial["status"], "infeasible")
+            # 25 minutes at 7.9 kW, 80% efficiency, 1 kWh margin, 50 kWh battery.
+            expected = 31 if active else 28
+            self.assertEqual(initial["reachable_target_soc"], expected)
+            for target, status in [(expected, "ready"), (expected+1, "infeasible")]:
+                r = self.evaluate(real_services=True, trial_key="primary", trial_target=target, **args)
+                self.assertEqual(r["points"]["primary"]["status"], status)
+                self.assertEqual(r["points"]["primary"]["departure_ts"], initial["departure_ts"])
+
+    def test_apply_reachable_target_changes_only_target_and_notifies_only_armed_point(self):
+        steps = PACKAGE["script"]["easee_adjust_unreachable_target"]["sequence"]
+        self.attrs[REG, "points"] = self.attrs[REG, "points"][:1]
+        target = "input_number.easee_primary_target_soc"
+        active = "input_boolean.easee_primary_active"
+        self.states.update({"sensor.easee_primary_status":"charging", "input_boolean.easee_primary_target_reached":"off"})
+
+        def apply(phase):
+            for step in phase:
+                if "variables" in step:
+                    for k,v in step["variables"].items():
+                        ctx[k] = self.render(v, ctx) if isinstance(v,str) else v
+                elif step.get("condition") == "template":
+                    if not self.render(step["value_template"],ctx):
+                        return
+                elif "repeat" in step:
+                    i = 0
+                    while self.render(step["repeat"]["while"],ctx):
+                        i += 1
+                        self.assertLess(i, 10)
+                        ctx["repeat"] = {"index":i}
+                        apply(step["repeat"]["sequence"])
+                elif "if" in step:
+                    if self.render(step["if"],ctx):
+                        apply(step["then"])
+                elif step.get("action") == "script.easee_evaluate_shared_plan":
+                    data = {k:self.render(v,ctx) for k,v in step["data"].items()}
+                    ctx[step["response_variable"]] = self.evaluate(real_services=True, **data)
+                elif step.get("action") == "input_number.set_value":
+                    entity = self.render(step["target"]["entity_id"],ctx)
+                    self.assertEqual(entity,target)
+                    self.states[entity] = str(self.render(step["data"]["value"],ctx))
+                elif "event" in step or step.get("action") == "script.easee_point_notify":
+                    effects.append(step.get("event",step.get("action")))
+                else:
+                    self.fail(step)
+
+        for armed,expected in [(False,28),(True,31)]:
+            self.states.update({target:"45",active:"on" if armed else "off"})
+            original = self.evaluate(real_services=True, preview_key="" if armed else "primary")
+            ctx = dict(point=original["points"]["primary"], peers=original["points"])
+            effects = []
+            apply(steps)
+            apply(steps)  # queued duplicate evaluation must not send a second notification
+            self.assertEqual(self.states(target),str(expected))
+            self.assertEqual(self.states(active),"on" if armed else "off")
+            self.assertEqual(effects,["easee_target_adjusted"] + (["script.easee_point_notify"] if armed else []))
+            self.assertIn(f"Target lowered to {expected}%.",ctx["message"])
+
+        # A queued result may be obsolete by the time the adjustment runs.
+        self.states[target] = "45"
+        self.attrs[SUN,"source_updated_at_utc"] = _iso_utc(NOW-1801)
+        effects.clear()
+        apply(steps)
+        self.assertEqual((self.states(target),effects),("45",[]))
+
+    def test_infeasible_without_another_whole_percent_has_no_replacement(self):
+        self.attrs[REG, "points"] = self.attrs[REG, "points"][:1]
+        self.attrs["input_datetime.easee_primary_departure","timestamp"] = NOW+60
+        point = self.evaluate(real_services=True)["points"]["primary"]
+        self.assertEqual(point["status"],"infeasible")
+        self.assertIsNone(point["reachable_target_soc"])
+
     def test_nighttime_proposal_accepts_ha_text_interval_minutes(self):
         self.attrs[SUN, "interval_minutes"] = "15"
         for row in self.attrs[SUN, "intervals"]:
@@ -344,7 +422,8 @@ class SharedAdapterTest(unittest.TestCase):
         self.assertEqual(result["points"]["primary"]["status"], "ready")
 
     def test_refresh_matches_mapped_inputs_and_prices_but_not_own_sensor(self):
-        template = PACKAGE["automation"][0]["conditions"][0]["value_template"]
+        refresh = next(a for a in PACKAGE["automation"] if a["id"] == "easee_refresh_shared_plan")
+        template = refresh["conditions"][0]["value_template"]
         def changed(entity, unit=None):
             event = dict(entity_id=entity, old_state=None, new_state=dict(attributes={"unit_of_measurement": unit}))
             return self.render(template, dict(trigger=dict(id="mapped_input", event=dict(data=event))))

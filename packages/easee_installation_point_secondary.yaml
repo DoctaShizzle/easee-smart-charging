@@ -174,7 +174,21 @@ template:
           grid_cost_eur: "{{ trigger.event.data.point.get('grid_cost_eur') | round(2,default=none) }}"
           solar_cost_eur: "{{ trigger.event.data.point.get('solar_cost_eur') | round(2,default=none) }}"
           peak_grid_kw: "{{ 0 if trigger.event.data.point.get('status')=='target_met' else trigger.event.data.point.get('peak_grid_kw') | round(2,default=none) }}"
-          reason: "{{ (trigger.event.data.point.get('errors') or []) | first | default('') }}"
+          reason: >-
+            {% set p = trigger.event.data.point %}
+            {{ 'No higher whole-percent target fits before departure.' if p.get('status')=='infeasible' and
+               p.get('reachable_target_soc') is none else (p.get('errors') or []) | first | default('') }}
+  - triggers:
+      - {trigger: event, event_type: easee_target_adjusted, event_data: {key: secondary}, id: adjusted}
+      - trigger: state
+        entity_id: [select.easee_secondary_vehicle, input_select.easee_secondary_phase_mode, input_select.easee_secondary_mode,
+                    input_number.easee_secondary_start_soc, input_number.easee_secondary_target_soc,
+                    input_datetime.easee_secondary_departure, input_boolean.easee_secondary_active, binary_sensor.easee_secondary_connected]
+        to: null
+    sensor:
+      - name: Easee Secondary Target Adjustment
+        unique_id: easee_secondary_target_adjustment
+        state: "{{ trigger.event.data.message if trigger.id=='adjusted' else '' }}"
 automation:
   - id: easee_secondary_smart_warning
     alias: "Easee: Secondary persistent Smart warning"

@@ -145,7 +145,9 @@ cards:
               {% set s = states(e) %}
               {% set color = {'ready':'success','target_met':'success','infeasible':'error','departure_passed':'error'}.get(s,'warning') %}
               {% set label = {'ready':'Plan ready','target_met':'Target already met','infeasible':'Target not reachable','departure_passed':'Departure in the past','completed':'Charger reports completed'}.get(s,'Plan unavailable') %}
-              <ha-alert alert-type="{{ color }}">{{ label }}{% if color!='success' and state_attr(e,'reason') %}: {{ state_attr(e,'reason') | e }}{% endif %}</ha-alert>
+              {% set adjustment = states('sensor.easee_secondary_target_adjustment') %}
+              {% if adjustment not in ['','unknown','unavailable'] %}<ha-alert alert-type="error">{{ adjustment | e }}</ha-alert>{% endif %}
+              {% if color!='success' or adjustment in ['','unknown','unavailable'] %}<ha-alert alert-type="{{ color }}">{{ label }}{% if color!='success' and state_attr(e,'reason') %}: {{ state_attr(e,'reason') | e }}{% endif %}</ha-alert>{% endif %}
         - type: conditional
           conditions:
             - {condition: state, entity: select.easee_secondary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
@@ -217,6 +219,8 @@ cards:
           content: >-
             {% set s = states('sensor.easee_secondary_smart_status') %}
             {% set plan = (state_attr('sensor.easee_shared_plan','points') or {}).get('secondary',{}) %}
+            {% set adjustment = states('sensor.easee_secondary_target_adjustment') %}
+            {% if adjustment not in ['','unknown','unavailable'] %}<ha-alert alert-type="error">{{ adjustment | e }}</ha-alert>{% endif %}
             {% if is_state('input_boolean.easee_secondary_target_reached','on') or s=='target_met' %}
             <ha-alert alert-type="success">Target reached. Default holds until Stop or unplug.</ha-alert>
             {% elif s=='ready' %}

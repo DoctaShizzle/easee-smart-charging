@@ -151,7 +151,7 @@ Vehicle AC ceilings are explicit profile values selected by the installed supply
 - **Solar-only:** Best-effort progress without grid import; preserve the existing P1 and aggregate home-battery balancing behavior. If forecast data is missing, notify and retain the live no-grid control. Never fall back to a schedule that could import grid energy.
 - **Boost:** Charge immediately at the configured maximum, without tariff or forecast scheduling.
 - **Session setup:** On plug-in, continue scheduled behavior and notify the user. The notification links to a dashboard form for car, SoC, and departure inputs. Only Start arms the session and switches it to Smart.
-- Invalid or infeasible session inputs must not silently start a plan. The mobile notification is a prompt/link, not a general dropdown-and-slider form.
+- Invalid or infeasible session inputs must not silently start a plan. The fixed-departure adjustment lowers only the affected point's target after a fresh joint feasibility check; an unarmed proposal still requires Arm. An already armed session continues and notifies the user of each applied reduction. See [supported behavior](supported-behavior.md). The mobile notification is a prompt/link, not a general dropdown-and-slider form.
 - Resolve whether the UI should display “Smart” while retaining the internal `Default` mode value, or rename the internal option, before changing selector compatibility.
 
 ### Configuration conventions

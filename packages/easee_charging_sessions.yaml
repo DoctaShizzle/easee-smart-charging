@@ -674,7 +674,10 @@ script:
                 data:
                   key: "{{ key }}"
                   title: "{{ p.name }} Smart session"
-                  message: "{{ 'Target infeasible. Adjust target or departure.' if warning_status=='infeasible' else 'Plan unavailable. Default falls back to the schedule.' }}"
+                  message: >-
+                    {% if warning_status!='infeasible' %}Plan unavailable. Default falls back to the schedule.
+                    {% elif session_plan.get('reachable_target_soc') is none %}Target infeasible: no higher whole-percent target is forecast to fit. Best effort continues until departure.
+                    {% else %}Target infeasible. Best effort continues until a lower target is verified.{% endif %}
           - conditions: "{{ operation == 'sync' and current_plan }}"
             sequence:
               - variables:

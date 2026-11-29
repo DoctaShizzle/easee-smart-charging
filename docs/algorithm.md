@@ -45,6 +45,8 @@ The deadline is the start of the selected departure minute, even if a restored H
 
 The published plan refreshes at startup, every 15 minutes and on relevant session, delivery, forecast, price and priority changes. The writer only uses a Smart decision for a matching active session, device, vehicle and phase mode, in Default, with valid measured delivery and an evaluation no older than 20 minutes.
 
+**Fixed-departure target adjustment.** For an `infeasible` point, convert the best-effort `planned_kwh` plus progress since Arm to battery energy using efficiency. Subtract the configured target margin before converting to a whole-percent target (round down). The result must exceed the estimated current SoC; otherwise retain the original goal so best effort isn't mistaken for a reached target. Before writing any target the controller evaluates the original request again and tests the alternative with the joint planner, lowering it further if needed to preserve other points' feasible goals and avoid increasing their existing shortfalls. Trial evaluations never go to the charger writer. A missing input is not a forecast of zero capacity.
+
 ### Reading a point in `sensor.easee_shared_plan`
 
 The shared sensor's state is a **status**, not a current. Open `points` and select the charger key (for example `primary`). It does not publish per-slot tariff rows or exact future switching times.

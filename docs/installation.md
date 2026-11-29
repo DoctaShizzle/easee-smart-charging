@@ -97,6 +97,8 @@ Power and charger session energy appear only for a connected vehicle. In Default
 
 For an armed, ready session, the green message shows the controller's last allocation for that charger: a minimum in amps, or solar surplus only. This is not a measurement of what the car draws; use **Power** for that.
 
+To check automatic target adjustment without starting a session, enter a future departure and a target beyond what the car can reach by then, leaving enough time for at least one whole percent. The target field should move to a verified reachable percentage and the red message should show both values. Departure must not move; Arm remains manual. If an armed target later becomes infeasible, the same correction keeps the session armed and sends a phone notification through the configured Companion App recipients.
+
 ## 5. Commission before unattended use
 
 With one connected, unarmed point, change the target and verify its proposed cost and peak refresh without arming it. Move the departure slider forward and back to zero: the original departure should return. Run **Easee: test phone mode choices (no charging changes)** with a registered phone at home and check for the persistent reply result. If a configured Shelly indicator is unavailable for 30 seconds, check the named switch in the persistent warning and verify the warning clears after recovery. No Shelly is required for a dashboard-only point.

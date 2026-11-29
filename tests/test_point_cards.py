@@ -115,6 +115,23 @@ class PointCardTests(unittest.TestCase):
                     state_attr=lambda *_:None)
                 self.assertIn(text, rendered)
 
+    def test_corrected_ready_proposal_keeps_an_explanation_and_arm_button(self):
+        for key in ("primary","secondary"):
+            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            stem = f"easee_{key}_"
+            note = "90% is not reachable by 07:00. Target lowered to 82%. Arm to accept."
+            states = {f"input_select.{stem}mode":"Default", f"input_boolean.{stem}active":"off",
+                      f"sensor.{stem}status":"charging", f"select.{stem}vehicle":"Car",
+                      f"sensor.{stem}proposal":"ready", f"sensor.{stem}target_adjustment":note}
+            cards = list(visible(card,states))
+            self.assertTrue(any(c.get("tap_action",{}).get("data",{}).get("operation")=="arm" for c in cards))
+            template = next(c["content"] for c in cards if c["type"]=="markdown"
+                            and f"sensor.{stem}proposal" in c["content"])
+            render = Environment().from_string(template).render
+            self.assertIn(f'<ha-alert alert-type="error">{note}</ha-alert>',render(states=states.get,state_attr=lambda *_:None))
+            states[f"sensor.{stem}target_adjustment"] = ""
+            self.assertIn('alert-type="success">Plan ready',render(states=states.get,state_attr=lambda *_:None))
+
     def test_only_selected_mode_has_checkmark_and_each_button_targets_its_point(self):
         for key in ("primary", "secondary"):
             card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))

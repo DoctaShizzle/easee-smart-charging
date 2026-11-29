@@ -48,6 +48,7 @@ script:
               {% set departure = (state_attr('input_datetime.' ~ prefix ~ 'departure', 'timestamp') | int(0) // 60) * 60 %}
               {% set start = states('input_number.' ~ prefix ~ 'start_soc') | float(-1) %}
               {% set target = states('input_number.' ~ prefix ~ 'target_soc') | float(-1) %}
+              {% if trial_key | default('') == key %}{% set target = trial_target %}{% endif %}
               {% set measured = 0 if proposed else states('sensor.' ~ prefix ~ 'delivered_kwh') | float(-1) %}
               {% set session = as_timestamp(states[active_entity].last_changed, 0) if active else 0 %}
               {% set base = dict(key=key, name=p.get('name', key), device_id=p.get('device_id'),
@@ -106,7 +107,8 @@ script:
                   {% set goal = [capacity * (target - start) / 100 + margin, capacity * (100 - start) / 100] | min
                                 if target > start else 0 %}
                   {% set remaining = [0, goal / eff - measured] | max %}
-                  {% set base = dict(base, required_kwh=remaining, max_a=cap, watts_per_amp=wpa) %}
+                  {% set base = dict(base, required_kwh=remaining, max_a=cap, watts_per_amp=wpa,
+                       capacity_kwh=capacity, efficiency=eff, margin_kwh=margin) %}
                   {% if remaining == 0 %}
                     {% set status = 'target_met' %}
                   {% elif cap < minimum_a %}
@@ -216,6 +218,14 @@ script:
               {% set k = request.key %}
               {% set allocation = plan.get('points', {}).get(k) %}
               {% if allocation is mapping and plan.get('status', 'unavailable') != 'unavailable' %}
+                {% if allocation.get('status') == 'infeasible' and is_number(allocation.get('planned_kwh')) %}
+                  {% set p = ns.points[k] %}
+                  {% set current = p.start_soc + 100*p.baseline_delivered_kwh*p.efficiency/p.capacity_kwh %}
+                  {% set best = (current + 100*(allocation.planned_kwh*p.efficiency-p.margin_kwh)/p.capacity_kwh)
+                       | round(8) | round(0,'floor') | int %}
+                  {% set allocation = dict(allocation, current_soc_floor=current|round(0,'floor')|int,
+                       reachable_target_soc=best if current < best < p.target_soc else none) %}
+                {% endif %}
                 {% set ns.points = ns.points | combine({k: dict(ns.points[k] | combine(allocation),
                        start_ts=timeline.slots[0].start_ts, end_ts=timeline.slots[0].end_ts)}) %}
               {% else %}
@@ -225,6 +235,97 @@ script:
             {{ dict(status=plan.get('status', 'unavailable'), points=ns.points, errors=ns.errors, evaluated_ts=evaluated_ts) }}
       - stop: Return shared plan
         response_variable: result
+  easee_adjust_unreachable_target:
+    alias: "Easee: verify and apply a reachable target"
+    mode: queued
+    max: 50
+    sequence:
+      - variables:
+          key: "{{ point.key }}"
+          prefix: "easee_{{ key }}_"
+          target: "input_number.{{ prefix }}target_soc"
+          active: "input_boolean.{{ prefix }}active"
+          armed: "{{ point.session_id != 0 }}"
+      - condition: template
+        value_template: "{{ states(target)|float(-1) == point.target_soc and is_state(active,'on' if armed else 'off') }}"
+      - action: script.easee_evaluate_shared_plan
+        data: {preview_key: "{{ '' if armed else key }}"}
+        response_variable: original
+      - variables:
+          current: "{{ original.points.get(key,{}) }}"
+      - condition: template
+        value_template: >-
+          {{ not original.errors and current.get('status')=='infeasible' and current.get('reachable_target_soc') is integer
+             and current.target_soc==point.target_soc and current.session_id==point.session_id and
+             current.departure_ts==point.departure_ts and current.vehicle==point.vehicle and
+             current.phase_mode==point.phase_mode and current.start_soc==point.start_soc and current.device_id==point.device_id }}
+      - variables:
+          low: "{{ current.current_soc_floor + 1 }}"
+          high: "{{ current.reachable_target_soc }}"
+          best: 0
+      # Start with the maximum supported by this point's allocated energy. If a
+      # different joint allocation no longer fits, search the remaining whole percentages.
+      - repeat:
+          while: "{{ low <= high }}"
+          sequence:
+            - variables:
+                candidate: "{{ high if repeat.index == 1 else (low+high)//2 }}"
+            - action: script.easee_evaluate_shared_plan
+              data:
+                preview_key: "{{ '' if armed else key }}"
+                trial_key: "{{ key }}"
+                trial_target: "{{ candidate }}"
+              response_variable: verified
+            - if: "{{ verified.errors or verified.status != 'ready' }}"
+              then:
+                - stop: No adjustment without valid joint inputs
+            - variables:
+                trial: "{{ verified.points.get(key,{}) }}"
+                fits: >-
+                  {% set ns = namespace(ok=trial.get('status')=='ready' and trial.get('target_soc')==candidate
+                       and trial.get('required_kwh',0)>0 and trial.get('session_id')==point.session_id
+                       and trial.departure_ts==point.departure_ts and trial.vehicle==point.vehicle
+                       and trial.phase_mode==point.phase_mode and trial.start_soc==point.start_soc
+                       and candidate > trial.start_soc+100*trial.baseline_delivered_kwh*trial.efficiency/trial.capacity_kwh) %}
+                  {% for k,previous in peers.items() if k != key %}
+                    {% set other = verified.points.get(k,{}) %}
+                    {% if previous.status=='ready' and other.get('status') not in ['ready','target_met'] or
+                          previous.status=='infeasible' and (other.get('status') not in ['ready','target_met','infeasible']
+                          or other.get('unmet_kwh',0)>previous.unmet_kwh+0.000001) %}
+                      {% set ns.ok=false %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ ns.ok }}
+                best: "{{ candidate if fits else best }}"
+                low: "{{ candidate+1 if fits else low }}"
+                high: "{{ high if fits else candidate-1 }}"
+      - condition: template
+        value_template: >-
+          {{ best > 0 and states(target)|float(-1)==point.target_soc and
+             is_state(active,'on' if armed else 'off') and
+             (not armed or (as_timestamp(states[active].last_changed)==point.session_id and
+                           is_state('input_boolean.' ~ prefix ~ 'target_reached','off'))) and
+             is_state('input_select.' ~ prefix ~ 'mode','Default') and
+             is_state('select.' ~ prefix ~ 'vehicle',point.vehicle) and
+             is_state('input_select.' ~ prefix ~ 'phase_mode',point.phase_mode) and
+             states('input_number.' ~ prefix ~ 'start_soc')|float(-1)==point.start_soc and
+             (state_attr('input_datetime.' ~ prefix ~ 'departure','timestamp')|int(0)//60)*60==point.departure_ts and
+             point.departure_ts > as_timestamp(now()) and
+             states('sensor.' ~ prefix ~ 'status') in ['ready_to_charge','awaiting_start','charging'] }}
+      - action: input_number.set_value
+        target: {entity_id: "{{ target }}"}
+        data: {value: "{{ best }}"}
+      - variables:
+          message: >-
+            {{ point.target_soc|int }}% is not reachable by {{ point.departure_ts|timestamp_custom('%H:%M',true) }}.
+            Target lowered to {{ best }}%. {{ 'Smart charging continues.' if armed else 'Arm to accept.' }}
+      - event: easee_target_adjusted
+        event_data: {key: "{{ key }}", message: "{{ message }}"}
+      - if: "{{ armed }}"
+        then:
+          - action: script.easee_point_notify
+            data: {key: "{{ key }}", title: "{{ point.name }}: Smart target lowered", message: "{{ message }}"}
+
   easee_plan_shared_sessions:
     alias: Easee plan shared sessions
     description: >-
@@ -616,6 +717,29 @@ script:
         response_variable: planner_result
 
 automation:
+  - id: easee_apply_target_adjustments
+    alias: "Easee: adjust infeasible Smart targets"
+    mode: queued
+    max: 50
+    triggers:
+      - {trigger: event, event_type: easee_shared_plan_evaluated, id: live}
+      - {trigger: event, event_type: easee_point_preview, id: proposal}
+    variables:
+      batch: "{{ trigger.event.data.result.points if trigger.id=='live' else trigger.event.data.get('peers',{}) }}"
+      candidates: "{{ batch.values()|list if trigger.id=='live' else [trigger.event.data.point] }}"
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ batch and (trigger.id!='live' or not trigger.event.data.result.errors) and
+             candidates|selectattr('status','equalto','infeasible')|selectattr('reachable_target_soc','defined')
+             |selectattr('reachable_target_soc','number')|list|length > 0 }}
+    actions:
+      - repeat:
+          for_each: "{{ candidates|selectattr('status','equalto','infeasible')|selectattr('reachable_target_soc','defined')|selectattr('reachable_target_soc','number')|list }}"
+          sequence:
+            - action: script.easee_adjust_unreachable_target
+              data: {point: "{{ repeat.item }}", peers: "{{ batch }}"}
+
   - id: easee_refresh_shared_plan
     alias: Easee Refresh Shared Plan
     mode: restart
@@ -696,6 +820,14 @@ automation:
                 - event: easee_point_preview
                   event_data:
                     key: "{{ repeat.item.key }}"
+                    peers: >-
+                      {% set ns = namespace(rows={}) %}
+                      {% if not proposal.errors and not trigger.event.data.result.errors and proposal.points.get(repeat.item.key,{}).get('status')=='infeasible' %}
+                        {% for k,p in trigger.event.data.result.points.items() %}
+                          {% set ns.rows = dict(ns.rows, **{k:dict(status=p.status,unmet_kwh=p.get('unmet_kwh',0))}) %}
+                        {% endfor %}
+                      {% endif %}
+                      {{ ns.rows }}
                     point: >-
                       {% set p = proposal.points.get(repeat.item.key,{}) %}
                       {{ dict(p,errors=p.get('errors') or proposal.errors) if p.get('status','unavailable')=='unavailable' else p }}
