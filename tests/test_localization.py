@@ -9,6 +9,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 
 ROOT = Path(__file__).resolve().parents[1]
+LANGUAGES = ROOT / "languages"
 
 
 class LocalizationTests(unittest.TestCase):
@@ -16,14 +17,14 @@ class LocalizationTests(unittest.TestCase):
         source = ROOT / "packages" / "easee_charging_controller_automations.yaml"
         actions = yaml.safe_load(source.read_text(encoding="utf-8"))["automation"][0]["actions"]
         template = next(a["event_data"]["reasons"] for a in actions if a.get("event") == "easee_shared_allocation")
-        for directory, expected in ((ROOT, "Permitted"), (ROOT / "nl", "Laden toegestaan")):
+        for directory, expected in ((LANGUAGES / "EN", "Permitted"), (LANGUAGES / "NL", "Laden toegestaan")):
             env = Environment(undefined=StrictUndefined, loader=FileSystemLoader(directory / "custom_templates"))
             reasons = env.from_string(template).render(snapshot={"rows": [{"key": "primary", "floor": 16}]},
                         allocation={"caps": {"primary": 16}}, priority="primary", minimum=6)
             self.assertEqual(ast.literal_eval(reasons.strip()), {"primary": expected})
 
     def test_only_cards_and_text_resources_vary_by_language(self):
-        self.assertFalse((ROOT / "nl" / "packages").exists())
+        self.assertFalse(list(LANGUAGES.glob("*/packages")))
         self.assertFalse((ROOT / "localization" / "templates" / "packages").exists())
         subprocess.run([sys.executable, str(ROOT / "localization" / "build.py"), "--check"], check=True)
 
@@ -35,13 +36,13 @@ class LocalizationTests(unittest.TestCase):
                 return [controls(v) for v in value]
             return value
 
-        directory = ROOT / "UI"
         cards = ("overview", "primary", "secondary")
-        self.assertEqual({p.name for p in directory.glob("*.yaml")},
-                         {f"ui_{lang}_{card}.yaml" for lang in ("en", "nl") for card in cards})
+        for lang in ("en", "nl"):
+            directory = LANGUAGES / lang.upper() / "UI"
+            self.assertEqual({p.name for p in directory.glob("*.yaml")}, {f"ui_{lang}_{card}.yaml" for card in cards})
         for card in cards:
             with self.subTest(card=card):
-                english, dutch = (yaml.safe_load((directory / f"ui_{lang}_{card}.yaml").read_text(encoding="utf-8"))
+                english, dutch = (yaml.safe_load((LANGUAGES / lang.upper() / "UI" / f"ui_{lang}_{card}.yaml").read_text(encoding="utf-8"))
                                   for lang in ("en", "nl"))
                 self.assertEqual(controls(english), controls(dutch))
 
@@ -50,7 +51,7 @@ class LocalizationTests(unittest.TestCase):
         script = yaml.safe_load(source.read_text(encoding="utf-8"))["script"]["easee_test_mode_notification"]
         choices = next(a["data"]["choices"] for a in script["sequence"] if "choices" in a.get("data", {}))
         triggers = next(a["wait_for_trigger"] for a in script["sequence"] if "wait_for_trigger" in a)
-        env = Environment(undefined=StrictUndefined, loader=FileSystemLoader(ROOT / "nl" / "custom_templates"))
+        env = Environment(undefined=StrictUndefined, loader=FileSystemLoader(LANGUAGES / "NL" / "custom_templates"))
 
         def render(template):
             return env.from_string(template).render(prefix="test_")

@@ -24,7 +24,7 @@ The repository includes a target-session form and a planner that evaluates norma
 
 ## Local regression tests
 
-Edit dashboard cards directly in [UI](UI/): `ui_en_*.yaml` for English and `ui_nl_*.yaml` for Dutch. There is no third card template or build step. When changing a control, update both cards with the same entity IDs, actions and visibility conditions.
+Each installable language folder contains its message dictionary, entity names and editable cards: [English](languages/EN/) or [Dutch](languages/NL/). Edit cards directly in that language's `UI` folder. There is no third card template or build step. When changing a control, update both cards with the same entity IDs, actions and visibility conditions.
 
 Edit charging logic in [packages](packages/) and package messages and entity labels in [strings.json](localization/strings.json). Run `python localization/build.py` to regenerate the package text resources, or `python localization/build.py --check` to verify them. Neither command writes dashboard cards or controller packages.
 

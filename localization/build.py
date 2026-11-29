@@ -8,7 +8,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 NAMES = HERE / "templates" / "easee_names.yaml"
-BUNDLES = {"en": ROOT, "nl": ROOT / "nl"}
+BUNDLES = {lang: ROOT / "languages" / lang.upper() for lang in ("en", "nl")}
 TOKEN = re.compile(r"@@([\w.-]+)@@")
 
 

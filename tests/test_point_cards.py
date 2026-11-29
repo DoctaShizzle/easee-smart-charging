@@ -5,7 +5,7 @@ import yaml
 from jinja2 import Environment
 
 
-UI = Path(__file__).resolve().parents[1] / "UI"
+UI = Path(__file__).resolve().parents[1] / "languages" / "EN" / "UI"
 
 
 def visible(card, states):

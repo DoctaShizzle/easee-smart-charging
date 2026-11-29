@@ -187,7 +187,7 @@ class ProviderParityTests(unittest.TestCase):
             self.states["sensor."+uid] = SimpleNamespace(value=str(self.render(sensor(SITE, uid)["state"])))
         self.assertEqual([self.render(defaults[k]) for k in ("inside_schedule_min_a", "outside_schedule_min_a",
                          "solar_max_a", "boost_max_a", "solar_only_max_a", "planner_ev_ac_to_battery_efficiency_percent",
-                         "planner_ev_target_energy_margin_kwh")], [6, 0, 32, 32, 32, 90, 0])
+                         "planner_ev_target_energy_margin_kwh")], [6, 0, 32, 32, 32, 92, 0])
         self.assertEqual(self.render(sensor(SITE, "easee_site_electrical_system")["state"]), "3x220 V")
         self.assertEqual((SITE["input_text"]["easee_site_p1_power_entity"]["initial"],
                           SITE["input_text"]["easee_site_home_batteries_power_entity"]["initial"],
@@ -196,7 +196,8 @@ class ProviderParityTests(unittest.TestCase):
                           "sensor.p1_meter_power_import_energy_import", "sensor.p1_meter_power_import_energy_export"))
         primary = next(p for p in self.render(circuit["points"]) if p["key"] == circuit["primary_key"])
         self.assertEqual((primary["status_entity"], primary["power_entity"], primary["energy_entity"], primary["max_a"]),
-                         ("sensor.easee_charger_status", "sensor.easee_charger_power", "sensor.easee_charger_session_energy", 32))
+                         ("sensor.garage_easee_primary_charger_status", "sensor.garage_easee_primary_charger_power",
+                          "sensor.garage_easee_primary_charger_session_energy", 32))
         for uid, attr, expected in [("easee_site_pv_capacity", "site_pv_capacity_kwp", 9),
                                     ("easee_site_pv_inverter_limit", "site_pv_inverter_limit_kw", 8),
                                     ("easee_site_household_base_load", "site_household_base_load_w", 400)]:

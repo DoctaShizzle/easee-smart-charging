@@ -59,7 +59,7 @@ class InstallationTests(unittest.TestCase):
                 self.assertFalse(str(error or "").strip())
 
     def test_copy_recipe_reproduces_supplied_second_point_and_card(self):
-        for path in (PACKAGES / "easee_installation_point_primary.yaml", ROOT / "UI" / "ui_en_primary.yaml"):
+        for path in (PACKAGES / "easee_installation_point_primary.yaml", ROOT / "languages" / "EN" / "UI" / "ui_en_primary.yaml"):
             first = path.read_text(encoding="utf-8").replace("primary", "secondary").replace("Primary", "Secondary")
             second = path.with_name(path.name.replace("primary", "secondary")).read_text(encoding="utf-8")
             self.assertEqual(yaml.safe_load(first), yaml.safe_load(second))
@@ -105,7 +105,7 @@ class InstallationTests(unittest.TestCase):
             if "easee.set_" in path.read_text(encoding="utf-8"):
                 writers.add(path.name)
         self.assertEqual(writers, {"easee_charging_controller_automations.yaml"})
-        for path in (ROOT / "UI").glob("ui_*.yaml"):
+        for path in (ROOT / "languages").glob("*/UI/ui_*.yaml"):
             text = path.read_text(encoding="utf-8")
             for name in re.findall(r"perform_action: script\.(\w+)", text):
                 self.assertIn(name, scripts, path.name)
