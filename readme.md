@@ -12,6 +12,8 @@ Home Assistant YAML/Jinja configuration for controlling Easee EV chargers on **o
 
 The repository includes a target-session form and a planner that evaluates normalized tariff and solar intervals against vehicle and site limits.
 
+**English / Nederlands:** both installations use the same [controller packages](packages/). Choose the dashboard cards and text resources for your installation language using the [installation table](docs/installation.md#1-deploy-one-package-directory). No custom Lovelace cards or translation service are required.
+
 ## Documentation
 
 - [Installation guide](docs/installation.md) — deploy the whole [packages directory](packages), edit [the installation inputs](packages/easee_installation_inputs.yaml), and paste the overview and per-charger cards. For one charger, disable `secondary` in the inventory; no package needs removing.
@@ -21,6 +23,10 @@ The repository includes a target-session form and a planner that evaluates norma
 - [Migration plan](docs/smart-charging-migration-plan.md) — phase history and outstanding live acceptance checks.
 
 ## Local regression tests
+
+Edit dashboard cards directly in [UI](UI/): `ui_en_*.yaml` for English and `ui_nl_*.yaml` for Dutch. There is no third card template or build step. When changing a control, update both cards with the same entity IDs, actions and visibility conditions.
+
+Edit charging logic in [packages](packages/) and package messages and entity labels in [strings.json](localization/strings.json). Run `python localization/build.py` to regenerate the package text resources, or `python localization/build.py --check` to verify them. Neither command writes dashboard cards or controller packages.
 
 Charging runs as Home Assistant YAML/Jinja and has no Python runtime dependency. To test its planner, provider adapters, sessions and writer locally with Python 3.10 or later:
 

@@ -61,8 +61,8 @@ automation:
           - action: persistent_notification.create
             data:
               notification_id: easee_shelly_outputs_error
-              title: Easee Shelly outputs unavailable
-              message: "Check the mapped switches: {{ missing | join(', ') }}."
+              title: "{% from 'easee_text.jinja' import text -%}{{ text['shelly.title'] }}"
+              message: "{% from 'easee_text.jinja' import text -%}{{ text['shelly.check'] }}{{ missing | join(', ') }}."
         else:
           - action: persistent_notification.dismiss
             data: {notification_id: easee_shelly_outputs_error}
@@ -70,6 +70,7 @@ automation:
 template:
   - sensor:
       - name: Easee Shelly Indicators
+        default_entity_id: sensor.easee_shelly_indicators
         unique_id: easee_shelly_indicators
         state: configured
         attributes:

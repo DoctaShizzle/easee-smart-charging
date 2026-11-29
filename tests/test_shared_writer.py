@@ -5,12 +5,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import yaml
+from template_loader import ENGLISH_TEMPLATES
 from jinja2 import StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ENV = NativeEnvironment(undefined=StrictUndefined)
+ENV = NativeEnvironment(loader=ENGLISH_TEMPLATES, undefined=StrictUndefined)
 
 
 def load(name):
@@ -118,7 +119,7 @@ class SharedWriterTests(unittest.TestCase):
 
     def snapshot_fixture(self):
         source = next(a["variables"]["snapshot"] for a in self.actions if "snapshot" in a.get("variables", {}))
-        env = NativeEnvironment(undefined=StrictUndefined)
+        env = NativeEnvironment(loader=ENGLISH_TEMPLATES, undefined=StrictUndefined)
         p = dict(key="primary", status_entity="sensor.status", power_entity="sensor.power",
                  limit_entity="sensor.cap", device_id="device", max_a=32)
         class States(dict):

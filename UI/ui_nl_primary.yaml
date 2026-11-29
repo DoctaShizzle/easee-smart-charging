@@ -1,0 +1,265 @@
+# Paste this complete card into a Manual card. Duplicate it and replace "primary"
+# with the other registry key for other charging points. It uses only built-in Lovelace cards.
+type: vertical-stack
+cards:
+  - type: entities
+    title: "Primair laadpunt"
+    show_header_toggle: false
+    entities:
+      - {entity: binary_sensor.easee_primary_connected, name: "Voertuig aangesloten"}
+      - {entity: sensor.easee_primary_status_display, name: "Laadstatus"}
+      - {type: simple-entity, entity: sensor.easee_primary_mode_display, name: "Laadmodus", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+      - type: conditional
+        conditions: [{condition: state, entity: sensor.easee_primary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
+        row: {entity: sensor.easee_primary_power, name: "Laadvermogen"}
+      - type: conditional
+        conditions: [{condition: state, entity: sensor.easee_primary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
+        row: {entity: sensor.easee_primary_charger_session_energy, name: "Geladen energie deze sessie"}
+      - {type: attribute, entity: sensor.easee_primary_commanded_limit, attribute: reported_limit, name: "Dynamische laadstroom", suffix: " A"}
+  - type: markdown
+    text_only: true
+    show_empty: false
+    content: >-
+      {% filter trim %}
+      {% set key = 'primary' %}
+      {% set stem = 'easee_' ~ key ~ '_' %}
+      {% set priority = states('select.easee_charger_priority') %}
+      {% set p = (state_attr('sensor.easee_circuit_installation','points') or []) | selectattr('key','eq',key) | first | default({}) %}
+      {% set status = states('sensor.' ~ stem ~ 'status') %}
+      {% set reasons = state_attr('sensor.easee_shared_distribution','reasons') or {} %}
+      {% set feedback = states('input_text.' ~ stem ~ 'feedback') %}
+      {% if p and status in ['unknown','unavailable'] %}
+      <ha-alert alert-type="warning">De laadstatus is niet beschikbaar. De sessie kan niet worden geactiveerd.</ha-alert>
+      {% elif status in ['charging','completed','ready_to_charge','awaiting_start'] %}
+      {% if not is_state('input_select.easee_circuit_reconciliation','running') %}
+      <ha-alert alert-type="warning">Wachten op de laadregeling.</ha-alert>
+      {% elif reasons.get(key) %}
+      <ha-alert alert-type="info">{{ 'Dit laadpunt heeft voorrang. ' if priority == key and states('sensor.easee_point_readings')|int(0) > 1 else '' }}{{ reasons[key] | e }}</ha-alert>
+      {% endif %}
+      {% if is_state('input_boolean.' ~ stem ~ 'arm_refused','on') %}
+      <ha-alert alert-type="warning">{{ feedback | e }}</ha-alert>
+      {% endif %}
+      {% endif %}
+      {% endfilter %}
+  - type: horizontal-stack
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_primary_mode, state: Default}]
+            card:
+              type: button
+              name: "✓ Standaard"
+              icon: mdi:clock-outline
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_primary_mode}, data: {option: Default}}
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_primary_mode, state_not: Default}]
+            card:
+              type: button
+              name: "Standaard"
+              icon: mdi:clock-outline
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_primary_mode}, data: {option: Default}}
+      - type: vertical-stack
+        cards:
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_primary_mode, state: Boost}]
+            card:
+              type: button
+              name: "✓ Boost"
+              icon: mdi:flash
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_primary_mode}, data: {option: Boost}}
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_primary_mode, state_not: Boost}]
+            card:
+              type: button
+              name: "Boost"
+              icon: mdi:flash
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_primary_mode}, data: {option: Boost}}
+      - type: vertical-stack
+        cards:
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_primary_mode, state: Solar only}]
+            card:
+              type: button
+              name: "✓ Alleen zonne-energie"
+              icon: mdi:white-balance-sunny
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_primary_mode}, data: {option: Solar only}}
+          - type: conditional
+            conditions: [{condition: state, entity: input_select.easee_primary_mode, state_not: Solar only}]
+            card:
+              type: button
+              name: "Alleen zonne-energie"
+              icon: mdi:white-balance-sunny
+              tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_primary_mode}, data: {option: Solar only}}
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: sensor.easee_primary_status
+        state: [charging, completed, ready_to_charge, awaiting_start]
+      - {condition: state, entity: input_select.easee_primary_mode, state: Default}
+      - condition: state
+        entity: input_boolean.easee_primary_active
+        state: "off"
+    card:
+      type: vertical-stack
+      cards:
+        - type: entities
+          title: "Slimme laadsessie"
+          show_header_toggle: false
+          entities:
+            - {type: simple-entity, entity: input_boolean.easee_primary_active, name: "Slimme laadsessie actief", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {entity: select.easee_primary_vehicle_display, name: "Voertuig"}
+        - type: conditional
+          conditions:
+            - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
+          card:
+            type: entities
+            show_header_toggle: false
+            entities:
+              - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: "Maximaal AC-laadvermogen van het voertuig", suffix: " kW"}
+              - {entity: input_number.easee_primary_start_soc, name: "Laadniveau bij de start"}
+              - {entity: input_number.easee_primary_target_soc, name: "Voorgesteld doellaadniveau"}
+              - {entity: input_datetime.easee_primary_departure, name: "Vertrek"}
+              - {entity: input_number.easee_primary_departure_delay, name: "Vertrek uitstellen met"}
+        - type: conditional
+          conditions:
+            - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
+            - {condition: state, entity: sensor.easee_primary_proposal, state: [ready, target_met]}
+          card:
+            type: entities
+            title: "Voorgesteld laadplan"
+            show_header_toggle: false
+            entities:
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: grid_cost_eur, name: "Geschatte kosten voor netstroom", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: solar_cost_eur, name: "Geschatte misgelopen terugleververgoeding", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: cost_eur, name: "Geschatte totale kosten", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: peak_grid_kw, name: "Geschat piekvermogen uit het net voor het voertuig", suffix: " kW"}
+        - type: conditional
+          conditions:
+            - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
+          card:
+            type: markdown
+            text_only: true
+            content: >-
+              {% set e = 'sensor.easee_primary_proposal' %}
+              {% set s = states(e) %}
+              {% set color = {'ready':'success','target_met':'success','infeasible':'error','departure_passed':'error'}.get(s,'warning') %}
+              {% set label = {'ready':'Laadplan gereed','target_met':'Doellaadniveau al bereikt','infeasible':'Doellaadniveau niet haalbaar','departure_passed':'Vertrektijd verstreken','completed':'De lader meldt dat het laden voltooid is'}.get(s,'Laadplan niet beschikbaar') %}
+              {% set adjustment = states('sensor.easee_primary_target_adjustment') %}
+              {% if adjustment not in ['','unknown','unavailable'] %}<ha-alert alert-type="error">{{ adjustment | e }}</ha-alert>{% endif %}
+              {% if color!='success' or adjustment in ['','unknown','unavailable'] %}<ha-alert alert-type="{{ color }}">{{ label }}{% if color!='success' and state_attr(e,'reason') %}: {{ state_attr(e,'reason') | e }}{% endif %}</ha-alert>{% endif %}
+        - type: conditional
+          conditions:
+            - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
+            - {condition: state, entity: sensor.easee_primary_proposal, state: [ready, target_met]}
+          card:
+            type: button
+            name: "Voorgestelde slimme laadsessie activeren"
+            icon: mdi:car-clock
+            tap_action:
+              action: perform-action
+              perform_action: script.easee_point_session
+              data: {key: primary, operation: arm}
+  - type: conditional
+    conditions:
+      - {condition: state, entity: input_select.easee_primary_mode, state: Default}
+      - {condition: state, entity: sensor.easee_primary_status, state_not: disconnected}
+      - condition: state
+        entity: input_boolean.easee_primary_active
+        state: "on"
+      - condition: state
+        entity: input_boolean.easee_primary_target_reached
+        state: "off"
+    card:
+      type: entities
+      title: "Doellaadniveau of vertrektijd aanpassen"
+      show_header_toggle: false
+      entities:
+        - {entity: input_number.easee_primary_target_soc, name: "Doellaadniveau"}
+        - {entity: input_datetime.easee_primary_departure, name: "Vertrek"}
+  - type: conditional
+    conditions:
+      - {condition: state, entity: input_boolean.easee_primary_active, state: "on"}
+      - {condition: state, entity: input_select.easee_primary_mode, state: Default}
+      - {condition: state, entity: sensor.easee_primary_status, state_not: disconnected}
+    card:
+      type: vertical-stack
+      cards:
+        - type: entities
+          title: "Actieve laadsessie"
+          show_header_toggle: false
+          entities:
+            - {type: simple-entity, entity: input_boolean.easee_primary_active, name: "Slimme laadsessie actief", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {type: simple-entity, entity: select.easee_primary_vehicle_display, name: "Voertuig", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: "Maximaal AC-laadvermogen van het voertuig", suffix: " kW"}
+            - {type: attribute, entity: sensor.easee_primary_status, attribute: start_soc, name: "Laadniveau bij de start", suffix: "%"}
+            - type: conditional
+              conditions: [{condition: state, entity: input_boolean.easee_primary_target_reached, state: "on"}]
+              row: {type: simple-entity, entity: input_number.easee_primary_target_soc, name: "Doellaadniveau", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - type: conditional
+              conditions: [{condition: state, entity: input_boolean.easee_primary_target_reached, state: "on"}]
+              row: {type: simple-entity, entity: input_datetime.easee_primary_departure, name: "Vertrek", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {entity: sensor.easee_primary_delivered_kwh, name: "Geladen energie sinds de start van de slimme laadsessie"}
+            - {entity: sensor.easee_primary_estimated_cost, name: "Geschatte sessiekosten"}
+            - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_tracking, name: "Kostenregistratie"}
+        - type: conditional
+          conditions: [{condition: state, entity: sensor.easee_primary_smart_status, state: [ready, target_met, infeasible]}]
+          card:
+            type: entities
+            title: "Resterend laadplan"
+            entities:
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: grid_cost_eur, name: "Resterende kosten voor netstroom", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: solar_cost_eur, name: "Resterende misgelopen terugleververgoeding", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_eur, name: "Resterende totale kosten", prefix: "€ "}
+              - type: conditional
+                conditions: [{condition: state, entity: sensor.easee_primary_smart_status, state: [ready, target_met]}]
+                row: {type: attribute, entity: sensor.easee_primary_smart_status, attribute: peak_grid_kw, name: "Geschat piekvermogen uit het net voor het voertuig", suffix: " kW"}
+        - type: markdown
+          text_only: true
+          content: >-
+            {% set s = states('sensor.easee_primary_smart_status') %}
+            {% set plan = (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}) %}
+            {% set adjustment = states('sensor.easee_primary_target_adjustment') %}
+            {% if adjustment not in ['','unknown','unavailable'] %}<ha-alert alert-type="error">{{ adjustment | e }}</ha-alert>{% endif %}
+            {% if is_state('input_boolean.easee_primary_target_reached','on') or s=='target_met' %}
+            <ha-alert alert-type="success">Doellaadniveau bereikt. De standaardmodus blijft actief totdat je de sessie stopt of de stekker loskoppelt.</ha-alert>
+            {% elif s=='ready' %}
+            {% set floor = states('input_number.easee_primary_grid_floor_sent') | int(-1) %}
+            {% if floor >= 0 %}
+            <ha-alert alert-type="success">Het laadplan wordt gevolgd. Laatste toewijzing: {{ 'minimaal %d A'|format(floor) if floor > 0 else 'alleen het overschot aan zonne-energie' }}.</ha-alert>
+            {% else %}
+            <ha-alert alert-type="info">De slimme laadsessie is geactiveerd; de huidige toewijzing is niet beschikbaar.</ha-alert>
+            {% endif %}
+            {% elif s=='infeasible' %}
+            <ha-alert alert-type="warning">Er wordt zoveel mogelijk geladen: het doellaadniveau is niet haalbaar vóór vertrek.{% if is_number(plan.get('unmet_kwh')) %} Tekort: {{ plan.unmet_kwh|round(2) }} kWh AC.{% endif %}</ha-alert>
+            {% elif s=='completed' %}
+            <ha-alert alert-type="info">De lader meldt dat het laden voltooid is; het doellaadniveau is niet bevestigd.</ha-alert>
+            {% elif s=='unavailable' %}
+            <ha-alert alert-type="warning">Het slimme laadplan is niet beschikbaar. De standaardmodus volgt het weekschema zodra de laadregeling gereed is.{% if plan.get('errors') %} {{ plan.errors[0] | e }}{% endif %}</ha-alert>
+            {% else %}
+            <ha-alert alert-type="info">Wachten op het laadplan voor deze sessie.</ha-alert>
+            {% endif %}
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: input_boolean.easee_primary_active
+        state: "on"
+    card:
+      type: button
+      name: "Slimme laadsessie stoppen"
+      icon: mdi:stop-circle-outline
+      tap_action:
+        action: perform-action
+        perform_action: script.easee_point_session
+        data: {key: primary, operation: stop}
+  - type: history-graph
+    title: "Easee – laadvermogen en laadmodus"
+    hours_to_show: 6
+    entities:
+      - {entity: sensor.easee_primary_power, name: "Laadvermogen"}
+      - {entity: sensor.easee_primary_mode_display, name: "Laadmodus"}
+  - type: entities
+    title: "Instellingen"
+    show_header_toggle: false
+    entities:
+      - {entity: select.easee_primary_phase_mode_display, name: "Fasestand van de lader"}

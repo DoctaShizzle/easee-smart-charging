@@ -1,6 +1,7 @@
 template:
   - sensor:
       - name: Easee Site PV Capacity
+        default_entity_id: sensor.easee_site_pv_capacity
         unique_id: easee_site_pv_capacity
         unit_of_measurement: kWp
         availability: >
@@ -9,6 +10,7 @@ template:
         state: "{{ state_attr('sensor.easee_installation_defaults', 'site_pv_capacity_kwp') | float(0) }}"
 
       - name: Easee Site PV Inverter Limit
+        default_entity_id: sensor.easee_site_pv_inverter_limit
         unique_id: easee_site_pv_inverter_limit
         unit_of_measurement: kW
         availability: >
@@ -17,6 +19,7 @@ template:
         state: "{{ state_attr('sensor.easee_installation_defaults', 'site_pv_inverter_limit_kw') | float(0) }}"
 
       - name: Easee Site Household Base Load
+        default_entity_id: sensor.easee_site_household_base_load
         unique_id: easee_site_household_base_load
         unit_of_measurement: W
         availability: >
@@ -26,6 +29,7 @@ template:
 
       # Publishes valid Open-Meteo intervals as a best-effort forecast without a manual resolution gate.
       - name: Easee Normalized Solar Forecast
+        default_entity_id: sensor.easee_normalized_solar_forecast
         unique_id: easee_normalized_solar_forecast
         availability: >-
           {% set entity = 'sensor.easee_open_meteo_raw_solar_forecast' %}

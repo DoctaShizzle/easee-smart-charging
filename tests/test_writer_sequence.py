@@ -5,6 +5,7 @@ import re
 import unittest
 from types import SimpleNamespace
 
+from template_loader import ENGLISH_TEMPLATES
 from jinja2 import Environment, StrictUndefined
 
 from test_shared_writer import load
@@ -66,7 +67,7 @@ class WriterFixture:
                 self.set(e,value)
         for e in ["sensor.grid","sensor.storage"]:
             self.attrs[e,"unit_of_measurement"] = "W"
-        self.env = Environment(undefined=StrictUndefined)
+        self.env = Environment(loader=ENGLISH_TEMPLATES, undefined=StrictUndefined)
         self.env.filters["regex_match"] = lambda v, regex: bool(re.match(regex,v))
         self.env.globals.update(states=self, state_attr=lambda e,k:self.attrs.get((e,k)),
                                 is_state=lambda e,v:self(e)==v, has_value=lambda e:self(e) not in ["unknown","unavailable"],
@@ -302,7 +303,7 @@ class WriterSequenceTests(unittest.TestCase):
     def test_configured_inventory_commissions_and_addresses_only_its_enabled_points(self):
         source = next(s["attributes"]["points"] for block in load("easee_installation_inputs.yaml")["template"]
                       for s in block.get("sensor",[]) if s["unique_id"]=="easee_circuit_installation")
-        points = ast.literal_eval(Environment().from_string(source).render().strip())
+        points = ast.literal_eval(Environment(loader=ENGLISH_TEMPLATES).from_string(source).render().strip())
         # Substitute a commissioned HA device ID only for the uninstalled charger.
         for p in points:
             if p["key"]=="secondary":

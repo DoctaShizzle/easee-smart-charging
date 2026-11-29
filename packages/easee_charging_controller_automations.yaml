@@ -101,8 +101,8 @@ script:
                 - action: persistent_notification.create
                   data:
                     notification_id: easee_shared_control
-                    title: Easee limit check blocked
-                    message: Circuit-wide zero is not freshly verified on all three phases. No local increase issued.
+                    title: "{% from 'easee_text.jinja' import text -%}{{ text['controller.blocked_title'] }}"
+                    message: "{% from 'easee_text.jinja' import text -%}{{ text['controller.zero_not_verified'] }}"
                 - stop: Circuit hold is not verified
             # Skip a point if its ordinary zero acknowledgement arrived before this check.
             - if: >-
@@ -171,11 +171,12 @@ script:
                     - action: persistent_notification.create
                       data:
                         notification_id: easee_shared_control
-                        title: Easee limit check failed
+                        title: "{% from 'easee_text.jinja' import text -%}{{ text['controller.failed_title'] }}"
                         message: >-
-                          {{ p.key }}: {{ '6 A was not freshly confirmed' if not raised_confirmed else
-                          'the return to 0 A or the circuit hold was not freshly confirmed' }}.
-                          Zero limits remain requested; no further checks or allocations until valid zero feedback recovers.
+                          {% from 'easee_text.jinja' import text -%}
+                          {{ p.key }}: {{ text['controller.six_unconfirmed'] if not raised_confirmed else
+                          text['controller.return_unconfirmed'] }}.
+                          {{ text['controller.zero_requested'] }}
                     - stop: Point limit check failed
       - action: input_select.select_option
         target: {entity_id: input_select.easee_circuit_reconciliation}
@@ -312,15 +313,16 @@ automation:
           ts: "{{ as_timestamp(now()) }}"
           meter_age: "{{ state_attr(site,'meter_max_age_s') | int(0) }}"
           config_error: >-
+            {% from 'easee_text.jinja' import text -%}
             {% set ns = namespace(errors=[]) %}
             {% if points is not sequence or points is string or points is mapping or points | count == 0 or
                   points | select('mapping') | list | count != points | count %}
-              No charger inventory configured.
+              {{ text['controller.no_points'] }}
             {% else %}
               {% for field in ['key','device_id','status_entity','power_entity','energy_entity','limit_entity'] %}
                 {% if points | selectattr(field,'defined') | list | count != points | count or
                       points | map(attribute=field) | unique | list | count != points | count %}
-                  {% set ns.errors = ns.errors + ['Missing or duplicate ' ~ field] %}
+                  {% set ns.errors = ns.errors + [text['controller.missing_field'] ~ field] %}
                 {% endif %}
               {% endfor %}
               {% for p in points %}
@@ -330,12 +332,12 @@ automation:
                       device_id(p.power_entity) != p.device_id or
                       device_id(p.energy_entity) != p.device_id or
                       p.get('max_a') is not integer or not (minimum <= p.max_a <= 32) %}
-                  {% set ns.errors = ns.errors + ['Check device, sources and maximum for ' ~ p.get('key','unnamed point')] %}
+                  {% set ns.errors = ns.errors + [text['controller.check_point'] ~ p.get('key',text['controller.unnamed'])] %}
                 {% endif %}
               {% endfor %}
               {% if primary not in points | map(attribute='device_id') | list or
                     not (1 <= minimum <= budget <= 32) or meter_age <= 0 %}
-                {% set ns.errors = ns.errors + ['Invalid primary, circuit limits or freshness settings'] %}
+                {% set ns.errors = ns.errors + [text['controller.invalid_configuration']] %}
               {% endif %}
               {{ ns.errors | join('; ') }}
             {% endif %}
@@ -344,8 +346,8 @@ automation:
           - action: persistent_notification.create
             data:
               notification_id: easee_shared_control
-              title: Easee shared controller blocked
-              message: "{{ config_error }}. No new limit issued; previous limits can remain active."
+              title: "{% from 'easee_text.jinja' import text -%}{{ text['controller.blocked'] }}"
+              message: "{% from 'easee_text.jinja' import text -%}{{ config_error }}. {{ text['controller.previous_limits'] }}"
           - action: input_select.select_option
             target: {entity_id: input_select.easee_circuit_reconciliation}
             data: {option: cold}
@@ -365,20 +367,21 @@ automation:
           plan: "{{ state_attr('sensor.easee_shared_plan','points') or {} }}"
           plan_ts: "{{ state_attr('sensor.easee_shared_plan','evaluated_ts') | float(0) }}"
           snapshot: >-
+            {% from 'easee_text.jinja' import text -%}
             {% set ns = namespace(rows=[],errors=[]) %}
             {% set site_cap = states('sensor.easee_site_maximum_charger_current') | int(-1) %}
             {% if not (minimum <= site_cap <= 32) %}
-              {% set ns.errors = ns.errors + ['Invalid site current limit'] %}
+              {% set ns.errors = ns.errors + [text['controller.invalid_site_limit']] %}
             {% endif %}
             {% for e in ([p1,battery] if use_battery else [p1]) %}
               {% if not is_number(states(e)) or state_attr(e,'unit_of_measurement') != 'W' or
                     (e==p1 and not (0 <= ts-as_timestamp(states[e].last_reported,0) <= meter_age)) %}
-                {% set ns.errors = ns.errors + [('Invalid or stale P1 meter: ' if e==p1 else 'Invalid battery power: ') ~ e] %}
+                {% set ns.errors = ns.errors + [(text['controller.invalid_p1'] if e==p1 else text['controller.invalid_battery']) ~ e] %}
               {% endif %}
             {% endfor %}
             {% if priority not in ['Balanced'] + (points | map(attribute='key') | list) or
                   not is_state('input_boolean.easee_charging_settings_initialized','on') %}
-              {% set ns.errors = ns.errors + ['Check priority and current settings initialization'] %}
+              {% set ns.errors = ns.errors + [text['controller.check_settings']] %}
             {% endif %}
             {% for p in points %}
               {% set prefix = 'easee_' ~ p.key ~ '_' %}
@@ -386,7 +389,7 @@ automation:
               {% set mode = states('input_select.' ~ prefix ~ 'mode') %}
               {% if (mode=='Default' and (schedule not in ['on','off'] or scheduled < 0 or solar_cap < 0))
                     or (mode=='Boost' and boost < 0) or (mode=='Solar only' and solar_only < 0) %}
-                {% set ns.errors = ns.errors + [p.key ~ ': check the selected mode settings'] %}
+                {% set ns.errors = ns.errors + [p.key ~ text['controller.check_mode']] %}
               {% endif %}
               {% set active = states('input_boolean.' ~ prefix ~ 'active') %}
               {% set vehicle = states('select.' ~ prefix ~ 'vehicle') %}
@@ -414,12 +417,12 @@ automation:
               {% set changed = as_timestamp(states['input_select.' ~ prefix ~ 'mode'].last_changed,0)
                                if has_value('input_select.' ~ prefix ~ 'mode') else ts %}
               {% if point_limits and not valid_limit %}
-                {% set ns.errors = ns.errors + [p.key ~ ': check the Easee dynamic CHARGER limit (A): ' ~ p.limit_entity] %}
+                {% set ns.errors = ns.errors + [p.key ~ text['controller.check_dynamic'] ~ p.limit_entity] %}
               {% endif %}
               {% if status not in ['disconnected','completed','charging','ready_to_charge','awaiting_start'] or
                     not is_number(raw) or watts < 0 or unit not in ['W','kW'] or
                     mode not in ['Default','Boost','Solar only'] or active not in ['on','off'] or prior < 0 or sent < 0 %}
-                {% set ns.errors = ns.errors + [p.key ~ ': invalid status, power or point helpers'] %}
+                {% set ns.errors = ns.errors + [p.key ~ text['controller.invalid_point']] %}
               {% endif %}
               {% set decision = plan.get(p.key,{}) if plan is mapping else {} %}
               {% set delivered = states('sensor.' ~ prefix ~ 'delivered_kwh') | float(-1) %}
@@ -436,7 +439,7 @@ automation:
               {% set previous = sent if point_limits else states('input_number.easee_circuit_limit_sent') | int(-1) %}
               {% if not point_limits %}
                 {% if previous < 0 or previous > 32 %}
-                  {% set ns.errors = ns.errors + ['Invalid last circuit command'] %}
+                  {% set ns.errors = ns.errors + [text['controller.invalid_command']] %}
                 {% endif %}
                 {% set cap = [site_cap,p.max_a]|min %}
                 {% if smart in ['ready','infeasible'] %}
@@ -471,13 +474,13 @@ automation:
                 {% set ceiling = [ceiling,[minimum,previous+1,floor] | max] | min %}
               {% endif %}
               {% set ns.rows = ns.rows + [dict(key=p.key, floor=floor, ceiling=ceiling, protected=protected,
-                  reason=('Disconnected' if status=='disconnected' else 'Charge complete' if status=='completed' else
-                          'Select a supported vehicle/phase profile' if cap<minimum else
-                          'Waiting for updated Smart plan' if mode=='Default' and edited else
-                          'Smart target reached' if smart=='target_met' or (active=='on' and mode=='Default' and
+                  reason=(text['controller.disconnected'] if status=='disconnected' else text['controller.complete'] if status=='completed' else
+                          text['controller.select_profile'] if cap<minimum else
+                          text['controller.wait_plan'] if mode=='Default' and edited else
+                          text['controller.target_reached'] if smart=='target_met' or (active=='on' and mode=='Default' and
                             is_state('input_boolean.' ~ prefix ~ 'target_reached','on')) else
-                          'Waiting for measured surplus' if mode=='Solar only' else
-                          'Waiting for schedule, Smart slot or surplus'),
+                          text['controller.wait_surplus'] if mode=='Solar only' else
+                          text['controller.wait_window']),
                   watts=watts,wpa=wpa,prior_floor_w=prior*wpa,
                   previous_a=previous,
                   surplus_metered=status=='charging' and mode in ['Default','Solar only'] and wpa>0 and has_value(p1) and has_value(p.power_entity) and
@@ -507,11 +510,12 @@ automation:
               - action: persistent_notification.create
                 data:
                   notification_id: easee_shared_control
-                  title: Easee shared charging held
+                  title: "{% from 'easee_text.jinja' import text -%}{{ text['controller.held'] }}"
                   message: >-
-                    {{ snapshot.errors | join('; ') if snapshot.errors else 'Confirming independent zero-amp limits' }}.
-                    {{ 'Check the mapped master circuit feedback and charger limits.' if point_limits else 'Waiting for valid inputs.' }}
-                    A cloud failure does not stop existing draw.
+                    {% from 'easee_text.jinja' import text -%}
+                    {{ snapshot.errors | join('; ') if snapshot.errors else text['controller.confirming'] }}.
+                    {{ text['controller.check_feedback'] if point_limits else text['controller.wait_inputs'] }}
+                    {{ text['controller.cloud'] }}
           - if: >-
               {{ phase in ['confirming','blocked'] and not snapshot.errors and (not point_limits or (
                  circuit_feedback.zero and
@@ -566,8 +570,8 @@ automation:
                   - action: persistent_notification.create
                     data:
                       notification_id: easee_shared_control
-                      title: Easee limit check interrupted
-                      message: Zero limits remain requested. The interrupted check will not be repeated automatically.
+                      title: "{% from 'easee_text.jinja' import text -%}{{ text['controller.interrupted'] }}"
+                      message: "{% from 'easee_text.jinja' import text -%}{{ text['controller.interrupted_message'] }}"
           - stop: Shared circuit reconciles before allocating
       - if: >-
           {{ not point_limits and states(points[0].status_entity) in ['ready_to_charge','awaiting_start','charging']
@@ -587,12 +591,13 @@ automation:
         event_data:
           allocation: "{{ allocation }}"
           reasons: >-
+            {% from 'easee_text.jinja' import text -%}
             {% set ns = namespace(result={}) %}
             {% for p in snapshot.rows %}
-              {% set why = 'Permitted' if allocation.caps[p.key] else
-                   ('Waiting: priority charger has the available current' if priority!='Balanced' and
+              {% set why = text['controller.permitted'] if allocation.caps[p.key] else
+                   (text['controller.wait_priority'] if priority!='Balanced' and
                     p.key!=priority and allocation.caps.get(priority,0)>0 and p.floor>0 else
-                    'Waiting for shared capacity' if p.floor>=minimum else p.reason) %}
+                    text['controller.wait_capacity'] if p.floor>=minimum else p.reason) %}
               {% set ns.result=dict(ns.result, **{p.key:why}) %}
             {% endfor %}
             {{ ns.result }}
@@ -623,8 +628,8 @@ automation:
           - action: persistent_notification.create
             data:
               notification_id: easee_shared_control
-              title: Easee waiting for charger limit confirmation
-              message: Dependent increases are blocked. Check the mapped dynamic charger limit and integration connectivity.
+              title: "{% from 'easee_text.jinja' import text -%}{{ text['controller.wait_confirmation'] }}"
+              message: "{% from 'easee_text.jinja' import text -%}{{ text['controller.confirm_reductions'] }}"
           - repeat:
               for_each: "{{ snapshot.rows }}"
               sequence:
@@ -742,10 +747,10 @@ automation:
           - action: persistent_notification.create
             data:
               notification_id: easee_settings_initialization_error
-              title: Easee settings were not initialized
+              title: "{% from 'easee_text.jinja' import text -%}{{ text['controller.init_failed'] }}"
               message: >-
-                The initialization marker, static defaults, or charger current
-                limit is unavailable or invalid. Check the Easee installation inputs package.
+                {% from 'easee_text.jinja' import text -%}
+                {{ text['controller.init_detail'] }}
 
 template:
   - triggers:
@@ -753,6 +758,7 @@ template:
         event_type: easee_shared_allocation
     sensor:
       - name: Easee Shared Distribution
+        default_entity_id: sensor.easee_shared_distribution
         unique_id: easee_shared_distribution
         state: "{{ trigger.event.data.allocation.circuit }}"
         unit_of_measurement: A

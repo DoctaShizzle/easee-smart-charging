@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from template_loader import ENGLISH_TEMPLATES
 from jinja2 import StrictUndefined
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
@@ -25,7 +26,7 @@ class SharedPlannerTests(unittest.TestCase):
         package = yaml.safe_load((ROOT / "packages" / "easee_charging_planner.yaml").read_text())
         sequence = package["script"]["easee_plan_shared_sessions"]["sequence"]
         response = sequence[1]["response_variable"]
-        env = ImmutableSandboxedEnvironment(undefined=StrictUndefined)
+        env = ImmutableSandboxedEnvironment(loader=ENGLISH_TEMPLATES, undefined=StrictUndefined)
         env.filters["combine"] = lambda a, b: {**a, **b}
         env.globals["is_number"] = lambda x: math.isfinite(float(x))
         cls.template = env.from_string(sequence[0]["variables"][response])

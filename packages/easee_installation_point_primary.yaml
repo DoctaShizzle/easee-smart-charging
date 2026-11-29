@@ -2,92 +2,99 @@
 # All actions, accounting and cross-point decisions live in the shared packages.
 input_select:
   easee_primary_mode:
-    name: Primary charging mode
+    name: "Primary charging mode"
     options: [Default, Boost, Solar only]
   easee_primary_phase_mode:
-    name: Primary charger phase mode (match the installed setting)
+    name: "Primary charger phase mode (match the installed setting)"
     options: [1-phase, Automatic, 3-phase]
 input_boolean:
+  easee_primary_arm_refused:
+    name: "Primary arm refused"
   easee_primary_active:
-    name: Primary Smart session armed
+    name: "Primary Smart session armed"
   easee_primary_target_reached:
-    name: Primary Smart target reached
+    name: "Primary Smart target reached"
 input_datetime:
   easee_primary_departure_reference:
-    name: Primary departure before delay
+    name: "Primary departure before delay"
     has_date: true
     has_time: true
   easee_primary_cap_requested_at:
-    name: Primary last cap request
+    name: "Primary last cap request"
     has_date: true
     has_time: true
   # Tracks retry cadence independently of the outstanding command's confirmation timestamp.
   easee_primary_cap_attempted_at:
-    name: Primary last cap command attempt
+    name: "Primary last cap command attempt"
     has_date: true
     has_time: true
   easee_primary_departure:
-    name: Primary departure
+    name: "Primary departure"
     has_date: true
     has_time: true
 input_number:
   easee_primary_departure_delay:
-    name: Primary departure delay
+    name: "Primary departure delay"
     min: 0
     max: 24
     step: 1
     mode: slider
     unit_of_measurement: h
   easee_primary_start_soc:
-    name: Primary starting SoC
+    name: "Primary starting SoC"
     min: 0
     max: 100
     step: 1
     mode: box
     unit_of_measurement: "%"
   easee_primary_target_soc:
-    name: Primary target SoC
+    name: "Primary target SoC"
     min: 0
     max: 100
     step: 1
     mode: box
     unit_of_measurement: "%"
   easee_primary_cap_sent:
-    name: Primary last commanded cap
+    name: "Primary last commanded cap"
     min: 0
     max: 32
     step: 1
     unit_of_measurement: A
   easee_primary_grid_floor_sent:
-    name: Primary last commanded grid floor
+    name: "Primary last commanded grid floor"
     min: 0
     max: 32
     step: 1
     unit_of_measurement: A
 input_text:
+  easee_primary_feedback_code:
+    name: "Primary session feedback code"
+    max: 255
   easee_primary_saved_vehicle:
-    name: Primary saved vehicle
+    name: "Primary saved vehicle"
     max: 100
   easee_primary_plug:
-    name: Primary plug session token
+    name: "Primary plug session token"
     initial: startup
     max: 64
   easee_primary_meter_checkpoint:
-    name: Primary armed AC baseline and high water (kWh)
+    name: "Primary armed AC baseline and high water (kWh)"
     max: 255
   easee_primary_feedback:
-    name: Primary session feedback
+    name: "Primary session feedback"
     max: 255
 template:
   - binary_sensor:
-      - name: Easee Primary Connected
+      - name: "Easee Primary Connected"
         unique_id: easee_primary_connected
+        default_entity_id: binary_sensor.easee_primary_connected
         icon: mdi:ev-plug-type2
         availability: "{{ has_value('sensor.easee_primary_status') }}"
         state: "{{ states('sensor.easee_primary_status') in ['charging','completed','ready_to_charge','awaiting_start'] }}"
   - select:
-      - name: Easee Primary Vehicle
+      - name: "Easee Primary Vehicle"
         unique_id: easee_primary_vehicle
+        default_entity_id: select.easee_primary_vehicle
         options: >-
           {% set profiles = state_attr('sensor.easee_installation_defaults','vehicle_profiles') %}
           {% set profiles = profiles | from_json({}) if profiles is string else profiles %}
@@ -101,9 +108,76 @@ template:
           - action: input_text.set_value
             target: {entity_id: input_text.easee_primary_saved_vehicle}
             data: {value: "{{ option }}"}
+      - name: "Easee Primary Phase Mode Display"
+        unique_id: easee_primary_phase_mode_display
+        default_entity_id: select.easee_primary_phase_mode_display
+        availability: "{{ has_value('input_select.easee_primary_phase_mode') }}"
+        options: "{% from 'easee_text.jinja' import text -%}{{ [text['cards.state.one_phase'], text['cards.state.automatic'], text['cards.state.three_phase']] }}"
+        state: >-
+          {% from 'easee_text.jinja' import text -%}
+          {{ {'1-phase':text['cards.state.one_phase'], 'Automatic':text['cards.state.automatic'], '3-phase':text['cards.state.three_phase']}
+             .get(states('input_select.easee_primary_phase_mode')) }}
+        select_option:
+          - action: input_select.select_option
+            target: {entity_id: input_select.easee_primary_phase_mode}
+            data:
+              option: "{% from 'easee_text.jinja' import text -%}{{ {text['cards.state.one_phase']:'1-phase', text['cards.state.automatic']:'Automatic', text['cards.state.three_phase']:'3-phase'}[option] }}"
+      - name: "Easee Primary Vehicle Display"
+        unique_id: easee_primary_vehicle_display
+        default_entity_id: select.easee_primary_vehicle_display
+        availability: "{{ has_value('select.easee_primary_vehicle') }}"
+        # Escape only model names colliding with the prompt or the escape prefix.
+        options: >-
+          {% from 'easee_text.jinja' import text -%}
+          {% set prompt = text['cards.state.select_vehicle'] %}
+          {% set ns = namespace(options=[prompt]) %}
+          {% for model in (state_attr('select.easee_primary_vehicle','options') or [])[1:] %}
+            {% set ns.options = ns.options + [('🚗 ' ~ model) if model == prompt or model.startswith('🚗 ') else model] %}
+          {% endfor %}
+          {{ ns.options }}
+        state: >-
+          {% from 'easee_text.jinja' import text -%}
+          {% set model = states('select.easee_primary_vehicle') %}
+          {% set prompt = text['cards.state.select_vehicle'] %}
+          {{ prompt if model == 'Select vehicle' else ('🚗 ' ~ model) if model == prompt or model.startswith('🚗 ') else model }}
+        select_option:
+          - action: select.select_option
+            target: {entity_id: select.easee_primary_vehicle}
+            data:
+              option: "{% from 'easee_text.jinja' import text -%}{{ 'Select vehicle' if option == text['cards.state.select_vehicle'] else option[2:] if option.startswith('🚗 ') else option }}"
   - sensor:
-      - name: Easee Primary Smart status
+      - name: "Easee Primary Mode Display"
+        unique_id: easee_primary_mode_display
+        default_entity_id: sensor.easee_primary_mode_display
+        state: >-
+          {% from 'easee_text.jinja' import text -%}
+          {{ {'Default':text['cards.mode.default'],
+             'Boost':text['cards.mode.boost'],
+             'Solar only':text['cards.mode.solar_only'],
+             'unavailable':text['cards.state.unavailable']}
+             .get(states('input_select.easee_primary_mode'), text['cards.state.unknown']) }}
+      - name: "Easee Primary Status Display"
+        unique_id: easee_primary_status_display
+        default_entity_id: sensor.easee_primary_status_display
+        state: >-
+          {% from 'easee_text.jinja' import text -%}
+          {{ {'charging':text['cards.state.charging'],
+             'completed':text['cards.state.completed'],
+             'disconnected':text['cards.state.disconnected'],
+             'ready_to_charge':text['cards.state.ready_to_charge'],
+             'awaiting_start':text['cards.state.awaiting_start'],
+             'error':text['cards.state.error'],
+             'offline':text['cards.state.offline'],
+             'paused':text['cards.state.paused'],
+             'authorizing':text['cards.state.authorizing'],
+             'deauthenticating':text['cards.state.deauthenticating'],
+             'maintenance':text['cards.state.maintenance'],
+             'standby':text['cards.state.standby'],
+             'unavailable':text['cards.state.unavailable']}
+             .get(states('sensor.easee_primary_status'), text['cards.state.unknown']) }}
+      - name: "Easee Primary Smart status"
         unique_id: easee_primary_smart_status
+        default_entity_id: sensor.easee_primary_smart_status
         state: >-
           {% set p = (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}) %}
           {{ p.get('status','inactive') if is_state('input_boolean.easee_primary_active','on') and
@@ -115,9 +189,10 @@ template:
           solar_cost_eur: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}).get('solar_cost_eur') | round(2,default=none) }}"
           cost_eur: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}).get('cost_eur') | round(2,default=none) }}"
           peak_grid_kw: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('primary',{}).get('peak_grid_kw') | round(2,default=none) }}"
-          cost_tracking: "{{ 'Tracking' if has_value('sensor.easee_primary_estimated_cost') else 'Estimate unavailable' }}"
-      - name: Easee Primary Status
+          cost_tracking: "{% from 'easee_text.jinja' import text -%}{{ text['cards.state.tracking'] if has_value('sensor.easee_primary_estimated_cost') else text['cards.state.no_estimate'] }}"
+      - name: "Easee Primary Status"
         unique_id: easee_primary_status
+        default_entity_id: sensor.easee_primary_status
         state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('primary', {}).get('status', 'unknown') }}"
         attributes:
           vehicle: "{{ states('select.easee_primary_vehicle') }}"
@@ -127,20 +202,23 @@ template:
             {% set profiles = profiles | from_json({}) if profiles is string else profiles %}
             {{ (profiles or {}).get(states('select.easee_primary_vehicle'),{}).get('max_ac_power_kw_by_supply_and_charger_mode',{})
                .get(states('sensor.easee_site_electrical_system'),{}).get(states('input_select.easee_primary_phase_mode')) }}
-      - name: Easee Primary Power
+      - name: "Easee Primary Power"
         unique_id: easee_primary_power
+        default_entity_id: sensor.easee_primary_power
         unit_of_measurement: kW
         device_class: power
         state: >-
           {% set w = (state_attr('sensor.easee_point_readings','points') or {}).get('primary', {}).get('power_w') %}
           {{ (w / 1000) | round(2) if w is number else none }}
-      - name: Easee Primary Charger Session Energy
+      - name: "Easee Primary Charger Session Energy"
         unique_id: easee_primary_charger_session_energy
+        default_entity_id: sensor.easee_primary_charger_session_energy
         unit_of_measurement: kWh
         device_class: energy
         state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('primary', {}).get('reported_meter') }}"
-      - name: Easee Primary Commanded Limit
+      - name: "Easee Primary Commanded Limit"
         unique_id: easee_primary_commanded_limit
+        default_entity_id: sensor.easee_primary_commanded_limit
         unit_of_measurement: A
         state: >-
           {% set points = state_attr('sensor.easee_circuit_installation','points') or [] %}
@@ -150,14 +228,16 @@ template:
           reported_limit: >-
             {% set p = (state_attr('sensor.easee_circuit_installation','points') or []) | selectattr('key','eq','primary') | first | default({}) %}
             {{ states(p.limit_entity)|float(none) if p else none }}
-      - name: Easee Primary Delivered kWh
+      - name: "Easee Primary Delivered kWh"
         unique_id: easee_primary_delivered_kwh
+        default_entity_id: sensor.easee_primary_delivered_kwh
         unit_of_measurement: kWh
         device_class: energy
         availability: "{{ is_number((state_attr('sensor.easee_point_readings','points') or {}).get('primary', {}).get('delivered')) }}"
         state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('primary', {}).get('delivered') }}"
-      - name: Easee Primary Estimated Cost
+      - name: "Easee Primary Estimated Cost"
         unique_id: easee_primary_estimated_cost
+        default_entity_id: sensor.easee_primary_estimated_cost
         unit_of_measurement: EUR
         availability: "{{ is_number((state_attr('sensor.easee_point_cost_ledger','sample') or {}).get('c', {}).get('primary')) }}"
         state: "{{ (state_attr('sensor.easee_point_cost_ledger','sample') or {}).get('c', {}).get('primary') }}"
@@ -166,8 +246,9 @@ template:
         event_type: easee_point_preview
         event_data: {key: primary}
     sensor:
-      - name: Easee Primary Proposal
+      - name: "Easee Primary Proposal"
         unique_id: easee_primary_proposal
+        default_entity_id: sensor.easee_primary_proposal
         state: "{{ trigger.event.data.point.get('status','unavailable') }}"
         attributes:
           cost_eur: "{{ trigger.event.data.point.get('cost_eur') | round(2,default=none) }}"
@@ -175,8 +256,9 @@ template:
           solar_cost_eur: "{{ trigger.event.data.point.get('solar_cost_eur') | round(2,default=none) }}"
           peak_grid_kw: "{{ 0 if trigger.event.data.point.get('status')=='target_met' else trigger.event.data.point.get('peak_grid_kw') | round(2,default=none) }}"
           reason: >-
+            {% from 'easee_text.jinja' import text -%}
             {% set p = trigger.event.data.point %}
-            {{ 'No higher whole-percent target fits before departure.' if p.get('status')=='infeasible' and
+            {{ text['cards.state.no_higher_target'] if p.get('status')=='infeasible' and
                p.get('reachable_target_soc') is none else (p.get('errors') or []) | first | default('') }}
   - triggers:
       - {trigger: event, event_type: easee_target_adjusted, event_data: {key: primary}, id: adjusted}
@@ -186,8 +268,9 @@ template:
                     input_datetime.easee_primary_departure, input_boolean.easee_primary_active, binary_sensor.easee_primary_connected]
         to: null
     sensor:
-      - name: Easee Primary Target Adjustment
+      - name: "Easee Primary Target Adjustment"
         unique_id: easee_primary_target_adjustment
+        default_entity_id: sensor.easee_primary_target_adjustment
         state: "{{ trigger.event.data.message if trigger.id=='adjusted' else '' }}"
 automation:
   - id: easee_primary_smart_warning

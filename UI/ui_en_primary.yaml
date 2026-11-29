@@ -3,19 +3,19 @@
 type: vertical-stack
 cards:
   - type: entities
-    title: Primary Charging Station
+    title: "Primary Charging Station"
     show_header_toggle: false
     entities:
-      - {entity: binary_sensor.easee_primary_connected, name: Charger connected}
-      - {entity: sensor.easee_primary_status, name: Charger Status}
-      - {type: simple-entity, entity: input_select.easee_primary_mode, name: Mode, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+      - {entity: binary_sensor.easee_primary_connected, name: "Charger connected"}
+      - {entity: sensor.easee_primary_status_display, name: "Charger Status"}
+      - {type: simple-entity, entity: sensor.easee_primary_mode_display, name: "Mode", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
       - type: conditional
         conditions: [{condition: state, entity: sensor.easee_primary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
-        row: {entity: sensor.easee_primary_power, name: Power}
+        row: {entity: sensor.easee_primary_power, name: "Power"}
       - type: conditional
         conditions: [{condition: state, entity: sensor.easee_primary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
-        row: {entity: sensor.easee_primary_charger_session_energy, name: Session Energy}
-      - {type: attribute, entity: sensor.easee_primary_commanded_limit, attribute: reported_limit, name: Dynamic Current, suffix: " A"}
+        row: {entity: sensor.easee_primary_charger_session_energy, name: "Session Energy"}
+      - {type: attribute, entity: sensor.easee_primary_commanded_limit, attribute: reported_limit, name: "Dynamic Current", suffix: " A"}
   - type: markdown
     text_only: true
     show_empty: false
@@ -36,7 +36,7 @@ cards:
       {% elif reasons.get(key) %}
       <ha-alert alert-type="info">{{ 'Priority charger. ' if priority == key and states('sensor.easee_point_readings')|int(0) > 1 else '' }}{{ reasons[key] | e }}</ha-alert>
       {% endif %}
-      {% if feedback.startswith('Not armed') %}
+      {% if is_state('input_boolean.' ~ stem ~ 'arm_refused','on') %}
       <ha-alert alert-type="warning">{{ feedback | e }}</ha-alert>
       {% endif %}
       {% endif %}
@@ -56,7 +56,7 @@ cards:
             conditions: [{condition: state, entity: input_select.easee_primary_mode, state_not: Default}]
             card:
               type: button
-              name: Default
+              name: "Default"
               icon: mdi:clock-outline
               tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_primary_mode}, data: {option: Default}}
       - type: vertical-stack
@@ -72,7 +72,7 @@ cards:
             conditions: [{condition: state, entity: input_select.easee_primary_mode, state_not: Boost}]
             card:
               type: button
-              name: Boost
+              name: "Boost"
               icon: mdi:flash
               tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_primary_mode}, data: {option: Boost}}
       - type: vertical-stack
@@ -88,7 +88,7 @@ cards:
             conditions: [{condition: state, entity: input_select.easee_primary_mode, state_not: Solar only}]
             card:
               type: button
-              name: Solar only
+              name: "Solar only"
               icon: mdi:white-balance-sunny
               tap_action: {action: perform-action, perform_action: input_select.select_option, target: {entity_id: input_select.easee_primary_mode}, data: {option: Solar only}}
   - type: conditional
@@ -104,11 +104,11 @@ cards:
       type: vertical-stack
       cards:
         - type: entities
-          title: Smart Charging Session
+          title: "Smart Charging Session"
           show_header_toggle: false
           entities:
-            - {type: simple-entity, entity: input_boolean.easee_primary_active, name: Smart session active, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
-            - {entity: select.easee_primary_vehicle, name: Vehicle}
+            - {type: simple-entity, entity: input_boolean.easee_primary_active, name: "Smart session active", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {entity: select.easee_primary_vehicle_display, name: "Vehicle"}
         - type: conditional
           conditions:
             - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
@@ -116,24 +116,24 @@ cards:
             type: entities
             show_header_toggle: false
             entities:
-              - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: Vehicle AC ceiling, suffix: " kW"}
-              - {entity: input_number.easee_primary_start_soc, name: Starting SoC}
-              - {entity: input_number.easee_primary_target_soc, name: Proposed target SoC}
-              - {entity: input_datetime.easee_primary_departure, name: Departure}
-              - {entity: input_number.easee_primary_departure_delay, name: Delay departure by}
+              - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: "Vehicle AC ceiling", suffix: " kW"}
+              - {entity: input_number.easee_primary_start_soc, name: "Starting SoC"}
+              - {entity: input_number.easee_primary_target_soc, name: "Proposed target SoC"}
+              - {entity: input_datetime.easee_primary_departure, name: "Departure"}
+              - {entity: input_number.easee_primary_departure_delay, name: "Delay departure by"}
         - type: conditional
           conditions:
             - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
             - {condition: state, entity: sensor.easee_primary_proposal, state: [ready, target_met]}
           card:
             type: entities
-            title: Proposed plan
+            title: "Proposed plan"
             show_header_toggle: false
             entities:
-              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: grid_cost_eur, name: Estimated grid cost, prefix: "€ "}
-              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: solar_cost_eur, name: Estimated forgone export value, prefix: "€ "}
-              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: cost_eur, name: Forecast total, prefix: "€ "}
-              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: peak_grid_kw, name: Estimated peak EV grid power, suffix: " kW"}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: grid_cost_eur, name: "Estimated grid cost", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: solar_cost_eur, name: "Estimated forgone export value", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: cost_eur, name: "Forecast total", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: peak_grid_kw, name: "Estimated peak EV grid power", suffix: " kW"}
         - type: conditional
           conditions:
             - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
@@ -154,7 +154,7 @@ cards:
             - {condition: state, entity: sensor.easee_primary_proposal, state: [ready, target_met]}
           card:
             type: button
-            name: Arm Proposed Smart Session
+            name: "Arm Proposed Smart Session"
             icon: mdi:car-clock
             tap_action:
               action: perform-action
@@ -172,11 +172,11 @@ cards:
         state: "off"
     card:
       type: entities
-      title: Adjust the armed target or departure
+      title: "Adjust the armed target or departure"
       show_header_toggle: false
       entities:
-        - {entity: input_number.easee_primary_target_soc, name: Target SoC}
-        - {entity: input_datetime.easee_primary_departure, name: Departure}
+        - {entity: input_number.easee_primary_target_soc, name: "Target SoC"}
+        - {entity: input_datetime.easee_primary_departure, name: "Departure"}
   - type: conditional
     conditions:
       - {condition: state, entity: input_boolean.easee_primary_active, state: "on"}
@@ -186,34 +186,34 @@ cards:
       type: vertical-stack
       cards:
         - type: entities
-          title: Active session
+          title: "Active session"
           show_header_toggle: false
           entities:
-            - {type: simple-entity, entity: input_boolean.easee_primary_active, name: Smart session active, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
-            - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle, name: Vehicle}
-            - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: Vehicle AC ceiling, suffix: " kW"}
-            - {type: attribute, entity: sensor.easee_primary_status, attribute: start_soc, name: Starting SoC, suffix: "%"}
+            - {type: simple-entity, entity: input_boolean.easee_primary_active, name: "Smart session active", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {type: simple-entity, entity: select.easee_primary_vehicle_display, name: "Vehicle", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: "Vehicle AC ceiling", suffix: " kW"}
+            - {type: attribute, entity: sensor.easee_primary_status, attribute: start_soc, name: "Starting SoC", suffix: "%"}
             - type: conditional
               conditions: [{condition: state, entity: input_boolean.easee_primary_target_reached, state: "on"}]
-              row: {type: simple-entity, entity: input_number.easee_primary_target_soc, name: Target SoC, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+              row: {type: simple-entity, entity: input_number.easee_primary_target_soc, name: "Target SoC", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
             - type: conditional
               conditions: [{condition: state, entity: input_boolean.easee_primary_target_reached, state: "on"}]
-              row: {type: simple-entity, entity: input_datetime.easee_primary_departure, name: Departure, tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
-            - {entity: sensor.easee_primary_delivered_kwh, name: Energy since Smart session start}
-            - {entity: sensor.easee_primary_estimated_cost, name: Estimated session cost}
-            - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_tracking, name: Cost tracking}
+              row: {type: simple-entity, entity: input_datetime.easee_primary_departure, name: "Departure", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
+            - {entity: sensor.easee_primary_delivered_kwh, name: "Energy since Smart session start"}
+            - {entity: sensor.easee_primary_estimated_cost, name: "Estimated session cost"}
+            - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_tracking, name: "Cost tracking"}
         - type: conditional
           conditions: [{condition: state, entity: sensor.easee_primary_smart_status, state: [ready, target_met, infeasible]}]
           card:
             type: entities
-            title: Remaining plan
+            title: "Remaining plan"
             entities:
-              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: grid_cost_eur, name: Remaining grid cost, prefix: "€ "}
-              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: solar_cost_eur, name: Remaining forgone export value, prefix: "€ "}
-              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_eur, name: Remaining total, prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: grid_cost_eur, name: "Remaining grid cost", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: solar_cost_eur, name: "Remaining forgone export value", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_eur, name: "Remaining total", prefix: "€ "}
               - type: conditional
                 conditions: [{condition: state, entity: sensor.easee_primary_smart_status, state: [ready, target_met]}]
-                row: {type: attribute, entity: sensor.easee_primary_smart_status, attribute: peak_grid_kw, name: Estimated peak EV grid power, suffix: " kW"}
+                row: {type: attribute, entity: sensor.easee_primary_smart_status, attribute: peak_grid_kw, name: "Estimated peak EV grid power", suffix: " kW"}
         - type: markdown
           text_only: true
           content: >-
@@ -226,7 +226,7 @@ cards:
             {% elif s=='ready' %}
             {% set floor = states('input_number.easee_primary_grid_floor_sent') | int(-1) %}
             {% if floor >= 0 %}
-            <ha-alert alert-type="success">Following plan. Last allocation: {{ floor ~ ' A minimum' if floor > 0 else 'solar surplus only' }}.</ha-alert>
+            <ha-alert alert-type="success">Following plan. Last allocation: {{ '%d A minimum'|format(floor) if floor > 0 else 'solar surplus only' }}.</ha-alert>
             {% else %}
             <ha-alert alert-type="info">Smart session armed; current allocation unavailable.</ha-alert>
             {% endif %}
@@ -246,20 +246,20 @@ cards:
         state: "on"
     card:
       type: button
-      name: Stop Smart Session
+      name: "Stop Smart Session"
       icon: mdi:stop-circle-outline
       tap_action:
         action: perform-action
         perform_action: script.easee_point_session
         data: {key: primary, operation: stop}
   - type: history-graph
-    title: Easee – power & mode
+    title: "Easee – power & mode"
     hours_to_show: 6
     entities:
-      - {entity: sensor.easee_primary_power, name: Charger Power}
-      - {entity: input_select.easee_primary_mode, name: Mode}
+      - {entity: sensor.easee_primary_power, name: "Charger Power"}
+      - {entity: sensor.easee_primary_mode_display, name: "Mode"}
   - type: entities
-    title: Settings
+    title: "Settings"
     show_header_toggle: false
     entities:
-      - {entity: input_select.easee_primary_phase_mode, name: Charger phase mode}
+      - {entity: select.easee_primary_phase_mode_display, name: "Charger phase mode"}

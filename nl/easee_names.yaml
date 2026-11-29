@@ -1,0 +1,219 @@
+binary_sensor.easee_primary_connected:
+  friendly_name: "Easee Primair laadpunt: voertuig aangesloten"
+binary_sensor.easee_secondary_connected:
+  friendly_name: "Easee Secundair laadpunt: voertuig aangesloten"
+input_boolean.easee_charging_settings_initialized:
+  friendly_name: "Easee laadinstellingen geïnitialiseerd"
+input_boolean.easee_primary_active:
+  friendly_name: "Primair laadpunt: slimme laadsessie geactiveerd"
+input_boolean.easee_primary_arm_refused:
+  friendly_name: "Primair laadpunt: activering geweigerd"
+input_boolean.easee_primary_target_reached:
+  friendly_name: "Primair laadpunt: doellaadniveau bereikt"
+input_boolean.easee_secondary_active:
+  friendly_name: "Secundair laadpunt: slimme laadsessie geactiveerd"
+input_boolean.easee_secondary_arm_refused:
+  friendly_name: "Secundair laadpunt: activering geweigerd"
+input_boolean.easee_secondary_target_reached:
+  friendly_name: "Secundair laadpunt: doellaadniveau bereikt"
+input_datetime.easee_circuit_reconciliation_started_at:
+  friendly_name: "Easee begin controle van kringlimieten"
+input_datetime.easee_primary_cap_attempted_at:
+  friendly_name: "Primair laadpunt: laatste poging om de limiet in te stellen"
+input_datetime.easee_primary_cap_requested_at:
+  friendly_name: "Primair laadpunt: laatste limietaanvraag"
+input_datetime.easee_primary_departure:
+  friendly_name: "Primair laadpunt: vertrektijd"
+input_datetime.easee_primary_departure_reference:
+  friendly_name: "Primair laadpunt: vertrektijd vóór uitstel"
+input_datetime.easee_secondary_cap_attempted_at:
+  friendly_name: "Secundair laadpunt: laatste poging om de limiet in te stellen"
+input_datetime.easee_secondary_cap_requested_at:
+  friendly_name: "Secundair laadpunt: laatste limietaanvraag"
+input_datetime.easee_secondary_departure:
+  friendly_name: "Secundair laadpunt: vertrektijd"
+input_datetime.easee_secondary_departure_reference:
+  friendly_name: "Secundair laadpunt: vertrektijd vóór uitstel"
+input_number.easee_boost_max_a:
+  friendly_name: "Easee maximum bij Boost"
+input_number.easee_circuit_limit_sent:
+  friendly_name: "Easee laatst ingestelde kringlimiet"
+input_number.easee_circuit_setpoint_a:
+  friendly_name: "Easee gevraagde kringlimiet"
+input_number.easee_inside_schedule_min_a:
+  friendly_name: "Easee minimum binnen weekschema"
+input_number.easee_outside_schedule_min_a:
+  friendly_name: "Easee minimum buiten weekschema"
+input_number.easee_primary_cap_sent:
+  friendly_name: "Primair laadpunt: laatst ingestelde stroomlimiet"
+input_number.easee_primary_departure_delay:
+  friendly_name: "Primair laadpunt: vertrekuitstel"
+input_number.easee_primary_grid_floor_sent:
+  friendly_name: "Primair laadpunt: laatst ingestelde minimale netstroom"
+input_number.easee_primary_start_soc:
+  friendly_name: "Primair laadpunt: laadniveau bij de start"
+input_number.easee_primary_target_soc:
+  friendly_name: "Primair laadpunt: doellaadniveau"
+input_number.easee_secondary_cap_sent:
+  friendly_name: "Secundair laadpunt: laatst ingestelde stroomlimiet"
+input_number.easee_secondary_departure_delay:
+  friendly_name: "Secundair laadpunt: vertrekuitstel"
+input_number.easee_secondary_grid_floor_sent:
+  friendly_name: "Secundair laadpunt: laatst ingestelde minimale netstroom"
+input_number.easee_secondary_start_soc:
+  friendly_name: "Secundair laadpunt: laadniveau bij de start"
+input_number.easee_secondary_target_soc:
+  friendly_name: "Secundair laadpunt: doellaadniveau"
+input_number.easee_solar_max_a:
+  friendly_name: "Easee maximum bij zonnestroom"
+input_number.easee_solar_only_max_a:
+  friendly_name: "Easee maximum bij uitsluitend zonnestroom"
+input_select.easee_circuit_reconciliation:
+  friendly_name: "Easee controle van kringlimieten"
+input_select.easee_primary_mode:
+  friendly_name: "Primair laadpunt: laadmodus"
+input_select.easee_primary_phase_mode:
+  friendly_name: "Primair laadpunt: fasestand van de lader (volg de installatie-instelling)"
+input_select.easee_secondary_mode:
+  friendly_name: "Secundair laadpunt: laadmodus"
+input_select.easee_secondary_phase_mode:
+  friendly_name: "Secundair laadpunt: fasestand van de lader (volg de installatie-instelling)"
+input_text.easee_primary_feedback:
+  friendly_name: "Primair laadpunt: sessiemelding"
+input_text.easee_primary_feedback_code:
+  friendly_name: "Primair laadpunt: code van de sessiemelding"
+input_text.easee_primary_meter_checkpoint:
+  friendly_name: "Primair laadpunt: AC-beginstand en hoogste meterstand van de sessie (kWh)"
+input_text.easee_primary_plug:
+  friendly_name: "Primair laadpunt: identificatie van de aansluitsessie"
+input_text.easee_primary_saved_vehicle:
+  friendly_name: "Primair laadpunt: opgeslagen voertuig"
+input_text.easee_priority_preference:
+  friendly_name: "Easee opgeslagen laadvoorrang"
+input_text.easee_secondary_feedback:
+  friendly_name: "Secundair laadpunt: sessiemelding"
+input_text.easee_secondary_feedback_code:
+  friendly_name: "Secundair laadpunt: code van de sessiemelding"
+input_text.easee_secondary_meter_checkpoint:
+  friendly_name: "Secundair laadpunt: AC-beginstand en hoogste meterstand van de sessie (kWh)"
+input_text.easee_secondary_plug:
+  friendly_name: "Secundair laadpunt: identificatie van de aansluitsessie"
+input_text.easee_secondary_saved_vehicle:
+  friendly_name: "Secundair laadpunt: opgeslagen voertuig"
+input_text.easee_site_home_batteries_power_entity:
+  friendly_name: "Easee entiteit voor thuisbatterijvermogen"
+input_text.easee_site_p1_power_entity:
+  friendly_name: "Easee entiteit voor P1-vermogen"
+schedule.easee_tariff_off_peak:
+  friendly_name: "Easee daltarief"
+schedule.easee_tariff_peak:
+  friendly_name: "Easee piektarief"
+schedule.easee_tariff_super_off_peak:
+  friendly_name: "Easee superdaltarief"
+script.easee_test_mode_notification:
+  friendly_name: "Easee: test de moduskeuze op je telefoon (het laden verandert niet)"
+select.easee_charger_priority:
+  friendly_name: "Easee voorrang laadpunten"
+select.easee_charger_priority_display:
+  friendly_name: "Easee – laadvoorrang op het dashboard"
+select.easee_primary_phase_mode_display:
+  friendly_name: "Easee Primair laadpunt: fasestand op het dashboard"
+select.easee_primary_vehicle:
+  friendly_name: "Easee Primair laadpunt: voertuig"
+select.easee_primary_vehicle_display:
+  friendly_name: "Easee Primair laadpunt: voertuig op het dashboard"
+select.easee_secondary_phase_mode_display:
+  friendly_name: "Easee Secundair laadpunt: fasestand op het dashboard"
+select.easee_secondary_vehicle:
+  friendly_name: "Easee Secundair laadpunt: voertuig"
+select.easee_secondary_vehicle_display:
+  friendly_name: "Easee Secundair laadpunt: voertuig op het dashboard"
+sensor.easee_circuit_installation:
+  friendly_name: "Easee kringconfiguratie"
+sensor.easee_circuit_reconciliation_display:
+  friendly_name: "Easee – status van de laadregeling"
+sensor.easee_current_tariff:
+  friendly_name: "Easee huidig tarief"
+sensor.easee_current_tariff_display:
+  friendly_name: "Easee – huidig tarief"
+sensor.easee_installation_defaults:
+  friendly_name: "Easee standaardwaarden installatie"
+sensor.easee_normalized_solar_forecast:
+  friendly_name: "Easee verwerkte zonverwachting"
+sensor.easee_open_meteo_raw_solar_forecast:
+  friendly_name: "Easee ruwe zonverwachting van Open-Meteo"
+  unit_of_measurement: "meetpunten"
+sensor.easee_planner_charging_efficiency:
+  friendly_name: "Easee laadplanner: rendement van net naar accu"
+sensor.easee_planner_energy_reserve:
+  friendly_name: "Easee laadplanner: energiemarge voor het laaddoel"
+sensor.easee_point_cost_ledger:
+  friendly_name: "Easee kostenoverzicht per laadpunt"
+sensor.easee_point_power_integrals:
+  friendly_name: "Easee energie uit vermogensmetingen per laadpunt"
+sensor.easee_point_readings:
+  friendly_name: "Easee metingen per laadpunt"
+sensor.easee_primary_charger_session_energy:
+  friendly_name: "Easee Primair laadpunt: geladen energie deze sessie"
+sensor.easee_primary_commanded_limit:
+  friendly_name: "Easee Primair laadpunt: ingestelde stroomlimiet"
+sensor.easee_primary_delivered_kwh:
+  friendly_name: "Easee Primair laadpunt: geleverde energie in kWh"
+sensor.easee_primary_estimated_cost:
+  friendly_name: "Easee Primair laadpunt: geschatte kosten"
+sensor.easee_primary_mode_display:
+  friendly_name: "Easee Primair laadpunt: laadmodus op het dashboard"
+sensor.easee_primary_power:
+  friendly_name: "Easee Primair laadpunt: laadvermogen"
+sensor.easee_primary_proposal:
+  friendly_name: "Easee Primair laadpunt: voorgesteld laadplan"
+sensor.easee_primary_smart_status:
+  friendly_name: "Easee Primair laadpunt: status van de slimme laadsessie"
+sensor.easee_primary_status:
+  friendly_name: "Easee Primair laadpunt: laadstatus"
+sensor.easee_primary_status_display:
+  friendly_name: "Easee Primair laadpunt: laadstatus op het dashboard"
+sensor.easee_primary_target_adjustment:
+  friendly_name: "Easee Primair laadpunt: aanpassing van het doellaadniveau"
+sensor.easee_secondary_charger_session_energy:
+  friendly_name: "Easee Secundair laadpunt: geladen energie deze sessie"
+sensor.easee_secondary_commanded_limit:
+  friendly_name: "Easee Secundair laadpunt: ingestelde stroomlimiet"
+sensor.easee_secondary_delivered_kwh:
+  friendly_name: "Easee Secundair laadpunt: geleverde energie in kWh"
+sensor.easee_secondary_estimated_cost:
+  friendly_name: "Easee Secundair laadpunt: geschatte kosten"
+sensor.easee_secondary_mode_display:
+  friendly_name: "Easee Secundair laadpunt: laadmodus op het dashboard"
+sensor.easee_secondary_power:
+  friendly_name: "Easee Secundair laadpunt: laadvermogen"
+sensor.easee_secondary_proposal:
+  friendly_name: "Easee Secundair laadpunt: voorgesteld laadplan"
+sensor.easee_secondary_smart_status:
+  friendly_name: "Easee Secundair laadpunt: status van de slimme laadsessie"
+sensor.easee_secondary_status:
+  friendly_name: "Easee Secundair laadpunt: laadstatus"
+sensor.easee_secondary_status_display:
+  friendly_name: "Easee Secundair laadpunt: laadstatus op het dashboard"
+sensor.easee_secondary_target_adjustment:
+  friendly_name: "Easee Secundair laadpunt: aanpassing van het doellaadniveau"
+sensor.easee_shared_distribution:
+  friendly_name: "Easee stroomverdeling"
+sensor.easee_shared_plan:
+  friendly_name: "Easee gezamenlijk laadplan"
+sensor.easee_shared_plan_display:
+  friendly_name: "Easee – laadplan op het dashboard"
+sensor.easee_shelly_indicators:
+  friendly_name: "Easee Shelly-indicatoren"
+sensor.easee_site_electrical_system:
+  friendly_name: "Easee elektriciteitsnet"
+sensor.easee_site_household_base_load:
+  friendly_name: "Easee basisverbruik woning"
+sensor.easee_site_maximum_charger_current:
+  friendly_name: "Easee maximale laadstroom"
+sensor.easee_site_minimum_charging_current:
+  friendly_name: "Easee minimale laadstroom"
+sensor.easee_site_pv_capacity:
+  friendly_name: "Easee piekvermogen zonnepanelen"
+sensor.easee_site_pv_inverter_limit:
+  friendly_name: "Easee vermogenslimiet omvormer"

@@ -115,6 +115,7 @@ template:
   - sensor:
       # Reports the unique active rate band from the YAML tariff schedules.
       - name: Easee Current Tariff
+        default_entity_id: sensor.easee_current_tariff
         unique_id: easee_current_tariff
         availability: >-
           {% set peak = states('schedule.easee_tariff_peak') %}
@@ -178,17 +179,20 @@ script:
               import_entity: sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_super_off_peak_offtake_price
               export_entity: sensor.duifhuisstraat_1a_9770_kruishoutem_electricity_super_off_peak_injection_price
           tariff_source_data: >-
+            {% from 'easee_text.jinja' import text -%}
             {% set ns = namespace(prices={}, errors=[]) %}
             {% if tariff_sources | selectattr('band','defined') | map(attribute='band') | sort != ['off_peak','peak','super_off_peak'] %}
-              {% set ns.errors = ['Tariff adapter must map each of the three tariff bands exactly once'] %}
+              {% set ns.errors = [text['tariff.mapping']] %}
             {% endif %}
             {% set max_source_age_seconds = 172800 %}
             {% for definition in tariff_sources if not ns.errors %}
               {% set band_prices = namespace(values={}) %}
               {% for side in ['import', 'export'] %}
+                {% set label = {'peak':text['tariff.peak_period'],'off_peak':text['tariff.off_peak_period'],'super_off_peak':text['tariff.super_off_peak_period']}[definition.band]
+                     ~ ' ' ~ (text['tariff.import'] if side=='import' else text['tariff.export']) %}
                 {% set entity = definition['import_entity'] if side == 'import' else definition['export_entity'] %}
                 {% if entity in ['', 'unknown', 'unavailable'] or not has_value(entity) %}
-                  {% set ns.errors = ns.errors + [definition['band'] ~ ' ' ~ side ~ ' price source is missing or unavailable'] %}
+                  {% set ns.errors = ns.errors + [label ~ text['tariff.missing']] %}
                 {% else %}
                   {% set raw_value = states(entity) %}
                   {% set unit = state_attr(entity, 'unit_of_measurement') %}
@@ -203,11 +207,11 @@ script:
                     {% set scale = none %}
                   {% endif %}
                   {% if not is_number(raw_value) %}
-                    {% set ns.errors = ns.errors + [definition['band'] ~ ' ' ~ side ~ ' price source is non-numeric'] %}
+                    {% set ns.errors = ns.errors + [label ~ text['tariff.nonnumeric']] %}
                   {% elif scale is none %}
-                    {% set ns.errors = ns.errors + [definition['band'] ~ ' ' ~ side ~ ' price source has an unsupported unit'] %}
+                    {% set ns.errors = ns.errors + [label ~ text['tariff.unit']] %}
                   {% elif source_updated_ts <= 0 or source_age_seconds < 0 or source_age_seconds > max_source_age_seconds %}
-                    {% set ns.errors = ns.errors + [definition['band'] ~ ' ' ~ side ~ ' price source is stale or has an invalid timestamp'] %}
+                    {% set ns.errors = ns.errors + [label ~ text['tariff.stale']] %}
                   {% else %}
                     {% set band_prices.values = band_prices.values | combine({
                       side: {
@@ -225,15 +229,16 @@ script:
             {{ {'prices': ns.prices, 'errors': ns.errors} }}
       - variables:
           normalized_tariff_result: >-
+            {% from 'easee_text.jinja' import text -%}
             {% set ns = namespace(intervals=[], errors=tariff_source_data.get('errors', []), schedule_error='') %}
             {% set start_ts = requested_start_ts | int %}
             {% set end_ts = requested_end_ts | int %}
             {% if start_ts <= 0 or end_ts <= 0 %}
-              {% set ns.errors = ns.errors + ['A valid start and end timestamp are required'] %}
+              {% set ns.errors = ns.errors + [text['tariff.timestamps']] %}
             {% elif end_ts <= start_ts %}
-              {% set ns.errors = ns.errors + ['The requested interval end must be after its start'] %}
+              {% set ns.errors = ns.errors + [text['tariff.invalid_end']] %}
             {% elif end_ts - start_ts > 604800 %}
-              {% set ns.errors = ns.errors + ['The tariff adapter supports a maximum seven-day request'] %}
+              {% set ns.errors = ns.errors + [text['tariff.seven_days']] %}
             {% endif %}
             {% if ns.errors | length == 0 %}
               {% set first_slot_ts = (start_ts // 900) * 900 %}
@@ -256,7 +261,7 @@ script:
                 {% endfor %}
                 {% if matches.bands | length != 1 %}
                   {% if ns.schedule_error == '' %}
-                    {% set ns.schedule_error = 'Expected exactly one tariff band at ' ~ (interval_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%S%z', true)) %}
+                    {% set ns.schedule_error = text['tariff.overlap'] ~ (interval_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%S%z', true)) %}
                   {% endif %}
                 {% else %}
                   {% set band_prices = tariff_source_data['prices'][matches.bands[0]] %}

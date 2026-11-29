@@ -1,0 +1,219 @@
+binary_sensor.easee_primary_connected:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.connected@@"
+binary_sensor.easee_secondary_connected:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.connected@@"
+input_boolean.easee_charging_settings_initialized:
+  friendly_name: "@@entity.initialized@@"
+input_boolean.easee_primary_active:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.smart_session_armed@@"
+input_boolean.easee_primary_arm_refused:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.arm_refused@@"
+input_boolean.easee_primary_target_reached:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.smart_target_reached@@"
+input_boolean.easee_secondary_active:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.smart_session_armed@@"
+input_boolean.easee_secondary_arm_refused:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.arm_refused@@"
+input_boolean.easee_secondary_target_reached:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.smart_target_reached@@"
+input_datetime.easee_circuit_reconciliation_started_at:
+  friendly_name: "@@entity.reconciliation_started@@"
+input_datetime.easee_primary_cap_attempted_at:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.last_cap_command_attempt@@"
+input_datetime.easee_primary_cap_requested_at:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.last_cap_request@@"
+input_datetime.easee_primary_departure:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.departure@@"
+input_datetime.easee_primary_departure_reference:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.departure_before_delay@@"
+input_datetime.easee_secondary_cap_attempted_at:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.last_cap_command_attempt@@"
+input_datetime.easee_secondary_cap_requested_at:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.last_cap_request@@"
+input_datetime.easee_secondary_departure:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.departure@@"
+input_datetime.easee_secondary_departure_reference:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.departure_before_delay@@"
+input_number.easee_boost_max_a:
+  friendly_name: "@@entity.boost_max@@"
+input_number.easee_circuit_limit_sent:
+  friendly_name: "@@entity.limit_sent@@"
+input_number.easee_circuit_setpoint_a:
+  friendly_name: "@@entity.setpoint@@"
+input_number.easee_inside_schedule_min_a:
+  friendly_name: "@@entity.inside@@"
+input_number.easee_outside_schedule_min_a:
+  friendly_name: "@@entity.outside@@"
+input_number.easee_primary_cap_sent:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.last_commanded_cap@@"
+input_number.easee_primary_departure_delay:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.departure_delay@@"
+input_number.easee_primary_grid_floor_sent:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.last_commanded_grid_floor@@"
+input_number.easee_primary_start_soc:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.starting_soc@@"
+input_number.easee_primary_target_soc:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.target_soc@@"
+input_number.easee_secondary_cap_sent:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.last_commanded_cap@@"
+input_number.easee_secondary_departure_delay:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.departure_delay@@"
+input_number.easee_secondary_grid_floor_sent:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.last_commanded_grid_floor@@"
+input_number.easee_secondary_start_soc:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.starting_soc@@"
+input_number.easee_secondary_target_soc:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.target_soc@@"
+input_number.easee_solar_max_a:
+  friendly_name: "@@entity.solar_max@@"
+input_number.easee_solar_only_max_a:
+  friendly_name: "@@entity.solar_only_max@@"
+input_select.easee_circuit_reconciliation:
+  friendly_name: "@@entity.reconciliation@@"
+input_select.easee_primary_mode:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.charging_mode@@"
+input_select.easee_primary_phase_mode:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.charger_phase_mode_match_the_installed_setting@@"
+input_select.easee_secondary_mode:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.charging_mode@@"
+input_select.easee_secondary_phase_mode:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.charger_phase_mode_match_the_installed_setting@@"
+input_text.easee_primary_feedback:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.session_feedback@@"
+input_text.easee_primary_feedback_code:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.session_feedback_code@@"
+input_text.easee_primary_meter_checkpoint:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.armed_ac_baseline_and_high_water_kwh@@"
+input_text.easee_primary_plug:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.plug_session_token@@"
+input_text.easee_primary_saved_vehicle:
+  friendly_name: "@@cards.point.primary@@ @@cards.point.entity.saved_vehicle@@"
+input_text.easee_priority_preference:
+  friendly_name: "@@entity.stored_priority@@"
+input_text.easee_secondary_feedback:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.session_feedback@@"
+input_text.easee_secondary_feedback_code:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.session_feedback_code@@"
+input_text.easee_secondary_meter_checkpoint:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.armed_ac_baseline_and_high_water_kwh@@"
+input_text.easee_secondary_plug:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.plug_session_token@@"
+input_text.easee_secondary_saved_vehicle:
+  friendly_name: "@@cards.point.secondary@@ @@cards.point.entity.saved_vehicle@@"
+input_text.easee_site_home_batteries_power_entity:
+  friendly_name: "@@entity.battery_entity@@"
+input_text.easee_site_p1_power_entity:
+  friendly_name: "@@entity.p1_entity@@"
+schedule.easee_tariff_off_peak:
+  friendly_name: "@@entity.offpeak@@"
+schedule.easee_tariff_peak:
+  friendly_name: "@@entity.peak@@"
+schedule.easee_tariff_super_off_peak:
+  friendly_name: "@@entity.super_offpeak@@"
+script.easee_test_mode_notification:
+  friendly_name: "@@session.test.action@@"
+select.easee_charger_priority:
+  friendly_name: "@@entity.priority@@"
+select.easee_charger_priority_display:
+  friendly_name: "@@cards.display.priority@@"
+select.easee_primary_phase_mode_display:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.phase_mode_display@@"
+select.easee_primary_vehicle:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.vehicle@@"
+select.easee_primary_vehicle_display:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.vehicle_display@@"
+select.easee_secondary_phase_mode_display:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.phase_mode_display@@"
+select.easee_secondary_vehicle:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.vehicle@@"
+select.easee_secondary_vehicle_display:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.vehicle_display@@"
+sensor.easee_circuit_installation:
+  friendly_name: "@@entity.installation@@"
+sensor.easee_circuit_reconciliation_display:
+  friendly_name: "@@cards.display.circuit_reconciliation@@"
+sensor.easee_current_tariff:
+  friendly_name: "@@entity.tariff@@"
+sensor.easee_current_tariff_display:
+  friendly_name: "@@cards.display.current_tariff@@"
+sensor.easee_installation_defaults:
+  friendly_name: "@@entity.defaults@@"
+sensor.easee_normalized_solar_forecast:
+  friendly_name: "@@entity.forecast@@"
+sensor.easee_open_meteo_raw_solar_forecast:
+  friendly_name: "@@entity.raw_forecast@@"
+  unit_of_measurement: "@@entity.samples@@"
+sensor.easee_planner_charging_efficiency:
+  friendly_name: "@@planner.name.efficiency@@"
+sensor.easee_planner_energy_reserve:
+  friendly_name: "@@planner.name.margin@@"
+sensor.easee_point_cost_ledger:
+  friendly_name: "@@session.name.costs@@"
+sensor.easee_point_power_integrals:
+  friendly_name: "@@session.name.integrals@@"
+sensor.easee_point_readings:
+  friendly_name: "@@session.name.readings@@"
+sensor.easee_primary_charger_session_energy:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.charger_session_energy@@"
+sensor.easee_primary_commanded_limit:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.commanded_limit@@"
+sensor.easee_primary_delivered_kwh:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.delivered_kwh@@"
+sensor.easee_primary_estimated_cost:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.estimated_cost@@"
+sensor.easee_primary_mode_display:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.mode_display@@"
+sensor.easee_primary_power:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.power@@"
+sensor.easee_primary_proposal:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.proposal@@"
+sensor.easee_primary_smart_status:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.smart_status@@"
+sensor.easee_primary_status:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.status@@"
+sensor.easee_primary_status_display:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.status_display@@"
+sensor.easee_primary_target_adjustment:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.target_adjustment@@"
+sensor.easee_secondary_charger_session_energy:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.charger_session_energy@@"
+sensor.easee_secondary_commanded_limit:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.commanded_limit@@"
+sensor.easee_secondary_delivered_kwh:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.delivered_kwh@@"
+sensor.easee_secondary_estimated_cost:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.estimated_cost@@"
+sensor.easee_secondary_mode_display:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.mode_display@@"
+sensor.easee_secondary_power:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.power@@"
+sensor.easee_secondary_proposal:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.proposal@@"
+sensor.easee_secondary_smart_status:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.smart_status@@"
+sensor.easee_secondary_status:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.status@@"
+sensor.easee_secondary_status_display:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.status_display@@"
+sensor.easee_secondary_target_adjustment:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.target_adjustment@@"
+sensor.easee_shared_distribution:
+  friendly_name: "@@entity.distribution@@"
+sensor.easee_shared_plan:
+  friendly_name: "@@planner.name.plan@@"
+sensor.easee_shared_plan_display:
+  friendly_name: "@@cards.display.shared_plan@@"
+sensor.easee_shelly_indicators:
+  friendly_name: "@@entity.indicators@@"
+sensor.easee_site_electrical_system:
+  friendly_name: "@@entity.supply@@"
+sensor.easee_site_household_base_load:
+  friendly_name: "@@entity.base_load@@"
+sensor.easee_site_maximum_charger_current:
+  friendly_name: "@@entity.max_current@@"
+sensor.easee_site_minimum_charging_current:
+  friendly_name: "@@entity.min_current@@"
+sensor.easee_site_pv_capacity:
+  friendly_name: "@@entity.capacity@@"
+sensor.easee_site_pv_inverter_limit:
+  friendly_name: "@@entity.inverter@@"

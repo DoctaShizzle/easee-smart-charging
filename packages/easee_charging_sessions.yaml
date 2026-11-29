@@ -13,7 +13,8 @@ template:
         event: start
         id: restart
     sensor:
-      - name: Easee Point Power Integrals
+      - name: "Easee Point Power Integrals"
+        default_entity_id: sensor.easee_point_power_integrals
         unique_id: easee_point_power_integrals
         state: "{{ now().isoformat() }}"
         attributes:
@@ -53,13 +54,15 @@ template:
       - trigger: event
         event_type: easee_shared_cost_sample
     sensor:
-      - name: Easee Point Cost Ledger
+      - name: "Easee Point Cost Ledger"
+        default_entity_id: sensor.easee_point_cost_ledger
         unique_id: easee_point_cost_ledger
         state: "{{ trigger.event.data.revision }}"
         attributes:
           sample: "{{ trigger.event.data.sample }}"
   - sensor:
-      - name: Easee Point Readings
+      - name: "Easee Point Readings"
+        default_entity_id: sensor.easee_point_readings
         unique_id: easee_point_readings
         state: "{{ (state_attr('sensor.easee_circuit_installation', 'points') or []) | length }}"
         attributes:
@@ -102,12 +105,12 @@ script:
         data:
           key: test
           notification_tag: easee_mode_test
-          title: Easee mode notification test
-          message: Choose a mode within ten minutes. Charging will not change.
+          title: "{% from 'easee_text.jinja' import text -%}{{ text['session.test.title'] }}"
+          message: "{% from 'easee_text.jinja' import text -%}{{ text['session.test.prompt'] }}"
           choices:
-            - {title: Default, action: "{{ prefix ~ 'Default' }}"}
-            - {title: Boost, action: "{{ prefix ~ 'Boost' }}"}
-            - {title: Solar only, action: "{{ prefix ~ 'Solar only' }}"}
+            - {title: "{% from 'easee_text.jinja' import text -%}{{ text['cards.mode.default'] }}", action: "{{ prefix ~ 'Default' }}"}
+            - {title: "{% from 'easee_text.jinja' import text -%}{{ text['cards.mode.boost'] }}", action: "{{ prefix ~ 'Boost' }}"}
+            - {title: "{% from 'easee_text.jinja' import text -%}{{ text['cards.mode.solar_only'] }}", action: "{{ prefix ~ 'Solar only' }}"}
         response_variable: recipients
       - wait_for_trigger:
           - trigger: event
@@ -129,8 +132,12 @@ script:
       - action: persistent_notification.create
         data:
           notification_id: easee_mode_choice_test_result
-          title: Easee mode notification test
-          message: "{{ 'Received: ' ~ wait.trigger.id if wait.completed else 'No reply within ten minutes.' }} Charging was not changed."
+          title: "{% from 'easee_text.jinja' import text -%}{{ text['session.test.title'] }}"
+          message: >-
+            {% from 'easee_text.jinja' import text -%}
+            {% set modes = {'Default':text['cards.mode.default'],'Boost':text['cards.mode.boost'],'Solar only':text['cards.mode.solar_only']} %}
+            {{ text['session.test.received'] | format(modes[wait.trigger.id]) if wait.completed else text['session.test.timeout'] }}
+            {{ text['session.test.unchanged'] }}
   easee_adjust_point_departure:
     alias: "Easee: apply a point's departure delay"
     mode: queued
@@ -395,11 +402,14 @@ script:
           plug: "input_text.{{ prefix }}plug"
           plug_age: "{{ as_timestamp(now()) - states(plug).split('-')[-1]|int(0)/1000000 }}"
           feedback: "input_text.{{ prefix }}feedback"
+          feedback_code: "input_text.{{ prefix }}feedback_code"
+          arm_refused: "input_boolean.{{ prefix }}arm_refused"
           checkpoint: "input_text.{{ prefix }}meter_checkpoint"
           mode_entity: "input_select.{{ prefix }}mode"
           connected: [ready_to_charge, awaiting_start, charging, completed]
           reading: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get(key, {}) }}"
           observed: "{{ observed_status | default(reading.get('status')) }}"
+          modes: {Default: "{% from 'easee_text.jinja' import text -%}{{ text['cards.mode.default'] }}", Boost: "{% from 'easee_text.jinja' import text -%}{{ text['cards.mode.boost'] }}", Solar only: "{% from 'easee_text.jinja' import text -%}{{ text['cards.mode.solar_only'] }}"}
           active_now: "{{ is_state(active,'on') }}"
           stable_inactive: >-
             {{ observed not in connected and observed not in [none,'','unknown','unavailable'] and
@@ -424,6 +434,10 @@ script:
           - action: input_text.set_value
             target: {entity_id: "{{ plug }}"}
             data: {value: unconfirmed}
+      - if: "{{ operation == 'stop' and not active_now and is_state(arm_refused,'on') }}"
+        then:
+          - action: input_boolean.turn_off
+            target: {entity_id: "{{ arm_refused }}"}
       - choose:
           - conditions: "{{ operation == 'meter' }}"
             sequence:
@@ -490,6 +504,8 @@ script:
               - variables:
                   new_token: "p-{{ key }}-{{ (as_timestamp(now())*1000000)|int }}"
                   startup: "{{ is_state(plug,'startup') }}"
+              - action: input_boolean.turn_off
+                target: {entity_id: "{{ arm_refused }}"}
               - action: input_text.set_value
                 target: {entity_id: "{{ plug }}"}
                 data: {value: "{{ 'used-' ~ new_token if startup else new_token }}"}
@@ -502,12 +518,12 @@ script:
                 response_variable: recipients
                 data:
                   key: "{{ key }}"
-                  title: "{{ p.name }} connected"
-                  message: "Current mode: {{ states(mode_entity) }}. Choose a mode or open the dashboard to arm Smart."
+                  title: "{% from 'easee_text.jinja' import text -%}{{ p.name }} {{ text['session.connected'] }}"
+                  message: "{% from 'easee_text.jinja' import text -%}{{ text['session.mode_prompt'] | format(modes.get(states(mode_entity),text['session.status.unavailable'])) }}"
                   choices: >-
                     {% set ns = namespace(actions=[]) %}
                     {% for mode in ['Default','Boost','Solar only'] %}
-                      {% set ns.actions = ns.actions + [dict(title=mode, authenticationRequired=true, action='EASEE_MODE:' ~ key ~ ':' ~ new_token ~ ':' ~ mode)] %}
+                      {% set ns.actions = ns.actions + [dict(title=modes[mode], authenticationRequired=true, action='EASEE_MODE:' ~ key ~ ':' ~ new_token ~ ':' ~ mode)] %}
                     {% endfor %}
                     {{ ns.actions }}
               - if: "{{ recipients.services | length > 0 }}"
@@ -551,13 +567,16 @@ script:
                        states(p.status_entity) in connected and as_timestamp(states[p.status_entity].last_changed,0) == status_changed and
                        is_number(baseline) and states(plug).startswith(('p-','used-p-')) }}
                   message: >-
-                    {{ 'Armed' if operation == 'arm' and valid_preview else
-                       ('Not armed' if operation == 'arm' else 'Last preview') }}: {{ result.get('status','unavailable') }}.
-                    {% if valid_preview %} {{ result.vehicle }}, {{ result.start_soc }}% to {{ result.target_soc }}%
-                    by {{ states('input_datetime.' ~ prefix ~ 'departure') }}.{% endif %}
-                    {% if is_number(result.get('cost_eur')) %} Estimated plan: {{ result.cost_eur | round(2) }} EUR.{% endif %}
+                    {% from 'easee_text.jinja' import text -%}
+                    {% set statuses = {'ready':text['session.status.ready'],'target_met':text['session.status.target_met'],
+                       'infeasible':text['session.status.infeasible'],'departure_passed':text['session.status.departure_passed'],
+                       'completed':text['session.status.completed'],'inactive':text['session.status.inactive'],'overridden':text['session.status.overridden']} %}
+                    {{ text['session.armed'] if operation == 'arm' and valid_preview else
+                       (text['session.not_armed'] if operation == 'arm' else text['session.preview']) }}: {{ statuses.get(result.get('status'),text['session.status.unavailable']) }}.
+                    {% if valid_preview %} {{ text['session.preview_request'] | format(result.vehicle, result.start_soc, result.target_soc, states('input_datetime.' ~ prefix ~ 'departure')) }}{% endif %}
+                    {% if is_number(result.get('cost_eur')) %} {{ text['session.preview_cost'] | format(result.cost_eur | round(2)) }}{% endif %}
                     {% if result.get('errors') %} {{ result.errors | first }}.{% endif %}
-                    {% if result.get('status') == 'infeasible' %} Try a lower target or later departure.{% elif not valid_preview %} Check inputs and connection, then preview again.{% endif %}
+                    {% if result.get('status') == 'infeasible' %} {{ text['session.try_lower'] }}{% elif not valid_preview %} {{ text['session.check_inputs'] }}{% endif %}
               - if: "{{ operation=='preview' or not valid_preview }}"
                 then:
                   - event: easee_point_preview
@@ -580,26 +599,35 @@ script:
                     data: {option: Default}
                   - action: script.easee_point_sample_cost
                     data: {key: "{{ key }}", change: open}
-              - action: input_text.set_value
-                target: {entity_id: "{{ feedback }}"}
-                data: {value: "{{ message | trim | truncate(250, true, '…', 0) }}"}
+              # Previews have their own event; keep the refused arm's explanation
+              # while its warning is visible.
+              - if: "{{ operation == 'arm' or not is_state(arm_refused,'on') }}"
+                then:
+                  - action: input_text.set_value
+                    target: {entity_id: "{{ feedback_code }}"}
+                    data: {value: "{{ operation }}"}
+                  - action: input_text.set_value
+                    target: {entity_id: "{{ feedback }}"}
+                    data: {value: "{{ message | trim | truncate(250, true, '…', 0) }}"}
               - if: "{{ operation == 'arm' }}"
                 then:
+                  - action: "input_boolean.turn_{{ 'off' if valid_preview else 'on' }}"
+                    target: {entity_id: "{{ arm_refused }}"}
                   - if: "{{ not valid_preview }}"
                     then:
                       - action: persistent_notification.create
                         data:
                           notification_id: "easee_{{ key }}_smart_session_input_error"
-                          title: "{{ p.name }} Smart session not armed"
+                          title: "{% from 'easee_text.jinja' import text -%}{{ p.name }} {{ text['session.refusal_title'] }}"
                           message: "{{ message | trim }}"
                   - action: script.easee_point_notify
-                    data: {key: "{{ key }}", title: "{{ p.name }} Smart session", message: "{{ message | trim }}"}
+                    data: {key: "{{ key }}", title: "{% from 'easee_text.jinja' import text -%}{{ p.name }} {{ text['session.title'] }}", message: "{{ message | trim }}"}
 
           - conditions: >-
               {{ (operation == 'stop' and active_now) or
                  (operation == 'sync' and stable_inactive and
                      (active_now or not is_state(plug,'unplugged') or not is_state(latch,'off')
-                      or not is_state(feedback, 'Disconnected.' if stable_unplug else 'Charger inactive: ' ~ observed ~ '.'))) or
+                      or not is_state(feedback_code, 'inactive:' ~ observed))) or
                  (operation == 'sync' and active_now and is_state(latch,'off') and
                      not (current_plan and session_plan.get('status') == 'target_met') and
                      0 < (state_attr('input_datetime.' ~ prefix ~ 'departure','timestamp') | float(0)) <= as_timestamp(now())) }}
@@ -607,11 +635,15 @@ script:
               - variables:
                   unplugged: "{{ operation == 'sync' and stable_unplug }}"
                   inactive: "{{ operation == 'sync' and stable_inactive }}"
-                  message: "{{ 'Disconnected.' if unplugged else ('Charger inactive: ' ~ observed ~ '.' if inactive else ('Stopped.' if operation == 'stop' else 'Ended at departure.')) }}"
+                  message: >-
+                    {% from 'easee_text.jinja' import text -%}
+                    {% set statuses = {'error':text['session.status.error'],'disabled':text['session.status.disabled'],
+                       'offline':text['session.status.offline'],'standby':text['session.status.standby']} %}
+                    {{ text['session.disconnected'] if unplugged else (text['session.inactive'] | format(statuses.get(observed, text['session.status.unknown'] | format(observed))) if inactive else (text['session.stopped'] if operation == 'stop' else text['session.departed'])) }}
                   delivered: "{{ reading.get('delivered') }}"
-                  request: "{{ states('select.' ~ prefix ~ 'vehicle') }} requested {{ states('input_number.' ~ prefix ~ 'target_soc') }}% by {{ states('input_datetime.' ~ prefix ~ 'departure') }}."
+                  request: "{% from 'easee_text.jinja' import text -%}{{ text['session.request'] | format(states('select.' ~ prefix ~ 'vehicle'), states('input_number.' ~ prefix ~ 'target_soc'), states('input_datetime.' ~ prefix ~ 'departure')) }}"
               - action: input_boolean.turn_off
-                target: {entity_id: ["{{ active }}", "{{ latch }}"]}
+                target: {entity_id: ["{{ active }}", "{{ latch }}", "{{ arm_refused }}"]}
               - action: input_text.set_value
                 target: {entity_id: "{{ checkpoint }}"}
                 data: {value: "invalid"}
@@ -639,6 +671,9 @@ script:
               - action: input_text.set_value
                 target: {entity_id: "{{ feedback }}"}
                 data: {value: "{{ message }}"}
+              - action: input_text.set_value
+                target: {entity_id: "{{ feedback_code }}"}
+                data: {value: "{{ 'inactive:' ~ observed if inactive else ('stop' if operation == 'stop' else 'departure') }}"}
               - action: persistent_notification.dismiss
                 data: {notification_id: "easee_{{ key }}_smart_plan_fallback"}
               - action: persistent_notification.dismiss
@@ -648,12 +683,13 @@ script:
                   - action: script.easee_point_notify
                     data:
                       key: "{{ key }}"
-                      title: "{{ p.name }} Smart session"
+                      title: "{% from 'easee_text.jinja' import text -%}{{ p.name }} {{ text['session.title'] }}"
                       message: >-
-                        {{ message }} {{ request }} Target SoC is not measured.
-                        Estimated AC equivalent: {{ (delivered | round(2) ~ ' kWh') if is_number(delivered) else 'unavailable' }}.
-                        Estimated cost: {% set value = (sample | default({})).get('cost_eur') %}
-                        {{ (value | round(2) ~ ' EUR') if is_number(value) else 'unavailable' }}.
+                        {% from 'easee_text.jinja' import text -%}
+                        {{ message }} {{ request }} {{ text['session.soc_unmeasured'] }}
+                        {{ text['session.ac_equivalent'] }}: {{ (delivered | round(2) ~ ' kWh') if is_number(delivered) else text['session.status.unavailable'] }}.
+                        {{ text['session.cost'] }}: {% set value = (sample | default({})).get('cost_eur') %}
+                        {{ (value | round(2) ~ ' EUR') if is_number(value) else text['session.status.unavailable'] }}.
 
           - conditions: >-
               {% set indicator = 'sensor.' ~ prefix ~ 'smart_status' %}
@@ -668,30 +704,29 @@ script:
                   - action: persistent_notification.create
                     data:
                       notification_id: "easee_{{ key }}_smart_plan_fallback"
-                      title: "{{ p.name }} Smart plan unavailable"
-                      message: "{{ (session_plan.get('errors') or ['Check plan inputs.']) | first }} Default falls back to the schedule; the target is not guaranteed."
+                      title: "{% from 'easee_text.jinja' import text -%}{{ p.name }} {{ text['session.fallback_title'] }}"
+                      message: "{% from 'easee_text.jinja' import text -%}{{ (session_plan.get('errors') or [text['session.fallback_check']]) | first }} {{ text['session.fallback_warning'] }}"
               - action: script.easee_point_notify
                 data:
                   key: "{{ key }}"
-                  title: "{{ p.name }} Smart session"
+                  title: "{% from 'easee_text.jinja' import text -%}{{ p.name }} {{ text['session.title'] }}"
                   message: >-
-                    {% if warning_status!='infeasible' %}Plan unavailable. Default falls back to the schedule.
-                    {% elif session_plan.get('reachable_target_soc') is none %}Target infeasible: no higher whole-percent target is forecast to fit. Best effort continues until departure.
-                    {% else %}Target infeasible. Best effort continues until a lower target is verified.{% endif %}
+                    {% from 'easee_text.jinja' import text -%}
+                    {% if warning_status!='infeasible' %}{{ text['session.plan.unavailable'] }}
+                    {% elif session_plan.get('reachable_target_soc') is none %}{{ text['session.warn.no_target'] }}
+                    {% else %}{{ text['session.warn.lower_target'] }}{% endif %}
           - conditions: "{{ operation == 'sync' and current_plan }}"
             sequence:
               - variables:
                   plan_status: "{{ session_plan.get('status') }}"
                   newly_reached: "{{ plan_status=='target_met' and is_state(latch,'off') }}"
                   message: >-
-                    {{ {'target_met':'Target reached; Default holds until Stop or unplug.',
-                        'completed':'Charger reports completed; target SoC is not confirmed.',
-                        'infeasible':'Target infeasible. Best effort until departure; adjust target or departure.',
-                        'unavailable':'Plan unavailable. Default falls back to the schedule.',
-                        'overridden':'Smart session armed; selected mode overrides the Smart plan.',
-                        'ready':'Smart plan ready.'}.get(plan_status,'') }}
+                    {% from 'easee_text.jinja' import text -%}
+                    {{ {'target_met':text['session.plan.target_met'],'completed':(text['planner.error.completed'] ~ '.'),
+                        'infeasible':text['session.plan.infeasible'],'unavailable':text['session.plan.unavailable'],
+                        'overridden':text['session.plan.overridden'],'ready':text['session.plan.ready']}.get(plan_status,'') }}
               - condition: template
-                value_template: "{{ message != '' and not is_state(feedback,message) }}"
+                value_template: "{{ plan_status in ['target_met','completed','infeasible','unavailable','overridden','ready'] and not is_state(feedback_code,'plan:' ~ plan_status) }}"
               - if: "{{ plan_status != 'unavailable' }}"
                 then:
                   - action: persistent_notification.dismiss
@@ -703,10 +738,13 @@ script:
               - action: input_text.set_value
                 target: {entity_id: "{{ feedback }}"}
                 data: {value: "{{ message }}"}
+              - action: input_text.set_value
+                target: {entity_id: "{{ feedback_code }}"}
+                data: {value: "{{ 'plan:' ~ plan_status }}"}
               - if: "{{ newly_reached }}"
                 then:
                   - action: script.easee_point_notify
-                    data: {key: "{{ key }}", title: "{{ p.name }} Smart session", message: "{{ message }}"}
+                    data: {key: "{{ key }}", title: "{% from 'easee_text.jinja' import text -%}{{ p.name }} {{ text['session.title'] }}", message: "{{ message }}"}
 
 automation:
   # Capture the actual source transition, not just its eventual state when a queued action runs.

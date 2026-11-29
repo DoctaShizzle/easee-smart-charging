@@ -1,0 +1,44 @@
+# Paste once per circuit. Add the matching point card for each installed charger.
+type: entities
+title: "EV Charging Circuit"
+show_header_toggle: false
+entities:
+  - type: conditional
+    conditions: [{condition: numeric_state, entity: sensor.easee_point_readings, above: 1}]
+    row: {entity: select.easee_charger_priority_display, name: "Charger priority"}
+  - entity: input_number.easee_circuit_setpoint_a
+    type: simple-entity
+    name: "Dynamic circuit limit"
+    tap_action: {action: none}
+    hold_action: {action: none}
+    double_tap_action: {action: none}
+  - entity: sensor.easee_circuit_reconciliation_display
+    type: simple-entity
+    name: "Controller status"
+    tap_action: {action: none}
+    hold_action: {action: none}
+    double_tap_action: {action: none}
+  - {entity: sensor.easee_shared_plan_display, name: "Charging plan"}
+  - {entity: schedule.easee_charging_schedule, name: "Weekly schedule"}
+  - {entity: sensor.easee_current_tariff_display, name: "Current tariff"}
+  - entity: input_number.easee_inside_schedule_min_a
+    name: "Min during schedule"
+    tap_action: {action: none}
+  - entity: input_number.easee_outside_schedule_min_a
+    name: "Min outside schedule"
+    tap_action: {action: none}
+  - entity: input_number.easee_boost_max_a
+    name: "Boost max"
+    tap_action: {action: none}
+  - entity: input_number.easee_solar_max_a
+    name: "Default solar max"
+    tap_action: {action: none}
+  - entity: input_number.easee_solar_only_max_a
+    name: "Solar-only max"
+    tap_action: {action: none}
+  - type: section
+    label: "Installed site"
+  - {entity: sensor.easee_site_electrical_system, name: "Electrical supply"}
+  - {entity: sensor.easee_site_pv_capacity, name: "PV capacity"}
+  - {entity: sensor.easee_site_pv_inverter_limit, name: "Inverter limit"}
+  - {entity: sensor.easee_site_household_base_load, name: "Home base load"}

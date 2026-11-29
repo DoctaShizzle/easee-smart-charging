@@ -1,0 +1,219 @@
+binary_sensor.easee_primary_connected:
+  friendly_name: "Easee Primary Connected"
+binary_sensor.easee_secondary_connected:
+  friendly_name: "Easee Secondary Connected"
+input_boolean.easee_charging_settings_initialized:
+  friendly_name: "Easee Charging Settings Initialized"
+input_boolean.easee_primary_active:
+  friendly_name: "Primary Smart session armed"
+input_boolean.easee_primary_arm_refused:
+  friendly_name: "Primary arm refused"
+input_boolean.easee_primary_target_reached:
+  friendly_name: "Primary Smart target reached"
+input_boolean.easee_secondary_active:
+  friendly_name: "Secondary Smart session armed"
+input_boolean.easee_secondary_arm_refused:
+  friendly_name: "Secondary arm refused"
+input_boolean.easee_secondary_target_reached:
+  friendly_name: "Secondary Smart target reached"
+input_datetime.easee_circuit_reconciliation_started_at:
+  friendly_name: "Easee Circuit Reconciliation Started At"
+input_datetime.easee_primary_cap_attempted_at:
+  friendly_name: "Primary last cap command attempt"
+input_datetime.easee_primary_cap_requested_at:
+  friendly_name: "Primary last cap request"
+input_datetime.easee_primary_departure:
+  friendly_name: "Primary departure"
+input_datetime.easee_primary_departure_reference:
+  friendly_name: "Primary departure before delay"
+input_datetime.easee_secondary_cap_attempted_at:
+  friendly_name: "Secondary last cap command attempt"
+input_datetime.easee_secondary_cap_requested_at:
+  friendly_name: "Secondary last cap request"
+input_datetime.easee_secondary_departure:
+  friendly_name: "Secondary departure"
+input_datetime.easee_secondary_departure_reference:
+  friendly_name: "Secondary departure before delay"
+input_number.easee_boost_max_a:
+  friendly_name: "Easee Boost Maximum"
+input_number.easee_circuit_limit_sent:
+  friendly_name: "Easee Circuit Limit Sent"
+input_number.easee_circuit_setpoint_a:
+  friendly_name: "Easee Circuit Setpoint"
+input_number.easee_inside_schedule_min_a:
+  friendly_name: "Easee Inside Schedule Minimum"
+input_number.easee_outside_schedule_min_a:
+  friendly_name: "Easee Outside Schedule Minimum"
+input_number.easee_primary_cap_sent:
+  friendly_name: "Primary last commanded cap"
+input_number.easee_primary_departure_delay:
+  friendly_name: "Primary departure delay"
+input_number.easee_primary_grid_floor_sent:
+  friendly_name: "Primary last commanded grid floor"
+input_number.easee_primary_start_soc:
+  friendly_name: "Primary starting SoC"
+input_number.easee_primary_target_soc:
+  friendly_name: "Primary target SoC"
+input_number.easee_secondary_cap_sent:
+  friendly_name: "Secondary last commanded cap"
+input_number.easee_secondary_departure_delay:
+  friendly_name: "Secondary departure delay"
+input_number.easee_secondary_grid_floor_sent:
+  friendly_name: "Secondary last commanded grid floor"
+input_number.easee_secondary_start_soc:
+  friendly_name: "Secondary starting SoC"
+input_number.easee_secondary_target_soc:
+  friendly_name: "Secondary target SoC"
+input_number.easee_solar_max_a:
+  friendly_name: "Easee Solar Maximum"
+input_number.easee_solar_only_max_a:
+  friendly_name: "Easee Solar Only Maximum"
+input_select.easee_circuit_reconciliation:
+  friendly_name: "Easee Circuit Reconciliation"
+input_select.easee_primary_mode:
+  friendly_name: "Primary charging mode"
+input_select.easee_primary_phase_mode:
+  friendly_name: "Primary charger phase mode (match the installed setting)"
+input_select.easee_secondary_mode:
+  friendly_name: "Secondary charging mode"
+input_select.easee_secondary_phase_mode:
+  friendly_name: "Secondary charger phase mode (match the installed setting)"
+input_text.easee_primary_feedback:
+  friendly_name: "Primary session feedback"
+input_text.easee_primary_feedback_code:
+  friendly_name: "Primary session feedback code"
+input_text.easee_primary_meter_checkpoint:
+  friendly_name: "Primary armed AC baseline and high water (kWh)"
+input_text.easee_primary_plug:
+  friendly_name: "Primary plug session token"
+input_text.easee_primary_saved_vehicle:
+  friendly_name: "Primary saved vehicle"
+input_text.easee_priority_preference:
+  friendly_name: "Easee Stored Priority Preference"
+input_text.easee_secondary_feedback:
+  friendly_name: "Secondary session feedback"
+input_text.easee_secondary_feedback_code:
+  friendly_name: "Secondary session feedback code"
+input_text.easee_secondary_meter_checkpoint:
+  friendly_name: "Secondary armed AC baseline and high water (kWh)"
+input_text.easee_secondary_plug:
+  friendly_name: "Secondary plug session token"
+input_text.easee_secondary_saved_vehicle:
+  friendly_name: "Secondary saved vehicle"
+input_text.easee_site_home_batteries_power_entity:
+  friendly_name: "Easee Site Home Batteries Power Entity"
+input_text.easee_site_p1_power_entity:
+  friendly_name: "Easee Site P1 Power Entity"
+schedule.easee_tariff_off_peak:
+  friendly_name: "Easee Tariff Off-peak"
+schedule.easee_tariff_peak:
+  friendly_name: "Easee Tariff Peak"
+schedule.easee_tariff_super_off_peak:
+  friendly_name: "Easee Tariff Super Off-peak"
+script.easee_test_mode_notification:
+  friendly_name: "Easee: test phone mode choices (no charging changes)"
+select.easee_charger_priority:
+  friendly_name: "Easee Charger Priority"
+select.easee_charger_priority_display:
+  friendly_name: "Easee Charger Priority Display"
+select.easee_primary_phase_mode_display:
+  friendly_name: "Easee Primary Phase Mode Display"
+select.easee_primary_vehicle:
+  friendly_name: "Easee Primary Vehicle"
+select.easee_primary_vehicle_display:
+  friendly_name: "Easee Primary Vehicle Display"
+select.easee_secondary_phase_mode_display:
+  friendly_name: "Easee Secondary Phase Mode Display"
+select.easee_secondary_vehicle:
+  friendly_name: "Easee Secondary Vehicle"
+select.easee_secondary_vehicle_display:
+  friendly_name: "Easee Secondary Vehicle Display"
+sensor.easee_circuit_installation:
+  friendly_name: "Easee Circuit Installation"
+sensor.easee_circuit_reconciliation_display:
+  friendly_name: "Easee Circuit Controller Status Display"
+sensor.easee_current_tariff:
+  friendly_name: "Easee Current Tariff"
+sensor.easee_current_tariff_display:
+  friendly_name: "Easee Current Tariff Display"
+sensor.easee_installation_defaults:
+  friendly_name: "Easee Installation Defaults"
+sensor.easee_normalized_solar_forecast:
+  friendly_name: "Easee Normalized Solar Forecast"
+sensor.easee_open_meteo_raw_solar_forecast:
+  friendly_name: "Easee Open-Meteo Raw Solar Forecast"
+  unit_of_measurement: "samples"
+sensor.easee_planner_charging_efficiency:
+  friendly_name: "Easee Planner EV AC-to-Battery Efficiency"
+sensor.easee_planner_energy_reserve:
+  friendly_name: "Easee Planner EV Target Energy Margin"
+sensor.easee_point_cost_ledger:
+  friendly_name: "Easee Point Cost Ledger"
+sensor.easee_point_power_integrals:
+  friendly_name: "Easee Point Power Integrals"
+sensor.easee_point_readings:
+  friendly_name: "Easee Point Readings"
+sensor.easee_primary_charger_session_energy:
+  friendly_name: "Easee Primary Charger Session Energy"
+sensor.easee_primary_commanded_limit:
+  friendly_name: "Easee Primary Commanded Limit"
+sensor.easee_primary_delivered_kwh:
+  friendly_name: "Easee Primary Delivered kWh"
+sensor.easee_primary_estimated_cost:
+  friendly_name: "Easee Primary Estimated Cost"
+sensor.easee_primary_mode_display:
+  friendly_name: "Easee Primary Mode Display"
+sensor.easee_primary_power:
+  friendly_name: "Easee Primary Power"
+sensor.easee_primary_proposal:
+  friendly_name: "Easee Primary Proposal"
+sensor.easee_primary_smart_status:
+  friendly_name: "Easee Primary Smart status"
+sensor.easee_primary_status:
+  friendly_name: "Easee Primary Status"
+sensor.easee_primary_status_display:
+  friendly_name: "Easee Primary Status Display"
+sensor.easee_primary_target_adjustment:
+  friendly_name: "Easee Primary Target Adjustment"
+sensor.easee_secondary_charger_session_energy:
+  friendly_name: "Easee Secondary Charger Session Energy"
+sensor.easee_secondary_commanded_limit:
+  friendly_name: "Easee Secondary Commanded Limit"
+sensor.easee_secondary_delivered_kwh:
+  friendly_name: "Easee Secondary Delivered kWh"
+sensor.easee_secondary_estimated_cost:
+  friendly_name: "Easee Secondary Estimated Cost"
+sensor.easee_secondary_mode_display:
+  friendly_name: "Easee Secondary Mode Display"
+sensor.easee_secondary_power:
+  friendly_name: "Easee Secondary Power"
+sensor.easee_secondary_proposal:
+  friendly_name: "Easee Secondary Proposal"
+sensor.easee_secondary_smart_status:
+  friendly_name: "Easee Secondary Smart status"
+sensor.easee_secondary_status:
+  friendly_name: "Easee Secondary Status"
+sensor.easee_secondary_status_display:
+  friendly_name: "Easee Secondary Status Display"
+sensor.easee_secondary_target_adjustment:
+  friendly_name: "Easee Secondary Target Adjustment"
+sensor.easee_shared_distribution:
+  friendly_name: "Easee Shared Distribution"
+sensor.easee_shared_plan:
+  friendly_name: "Easee Shared Plan"
+sensor.easee_shared_plan_display:
+  friendly_name: "Easee Charging Plan Display"
+sensor.easee_shelly_indicators:
+  friendly_name: "Easee Shelly Indicators"
+sensor.easee_site_electrical_system:
+  friendly_name: "Easee Site Electrical System"
+sensor.easee_site_household_base_load:
+  friendly_name: "Easee Site Household Base Load"
+sensor.easee_site_maximum_charger_current:
+  friendly_name: "Easee Site Maximum Charger Current"
+sensor.easee_site_minimum_charging_current:
+  friendly_name: "Easee Site Minimum Charging Current"
+sensor.easee_site_pv_capacity:
+  friendly_name: "Easee Site PV Capacity"
+sensor.easee_site_pv_inverter_limit:
+  friendly_name: "Easee Site PV Inverter Limit"

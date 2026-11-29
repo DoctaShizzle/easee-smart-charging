@@ -22,7 +22,7 @@ rest:
           {% set forecast = value_json.get('minutely_15', {}) %}
           {% set times = forecast.get('time', []) if forecast is mapping else [] %}
           {{ times | count if times is sequence and times is not string else 0 }}
-        unit_of_measurement: samples
+        unit_of_measurement: "samples"
         json_attributes:
           - minutely_15
           - minutely_15_units
@@ -33,6 +33,7 @@ rest:
 template:
   - select:
       - name: Easee Charger Priority
+        default_entity_id: select.easee_charger_priority
         unique_id: easee_charger_priority
         availability: "{{ has_value('sensor.easee_circuit_installation') }}"
         options: "{{ ['Balanced'] + ((state_attr('sensor.easee_circuit_installation','points') or []) | map(attribute='key') | list) }}"
@@ -46,6 +47,7 @@ template:
   - sensor:
       # One record per installed charging point. The controller reads the same list at every size.
       - name: Easee Circuit Installation
+        default_entity_id: sensor.easee_circuit_installation
         unique_id: easee_circuit_installation
         state: configured
         attributes:
@@ -60,8 +62,9 @@ template:
           meter_max_age_s: "{{ 60 }}"
           charger_max_age_s: "{{ 300 }}"
           points: >-
+            {% from 'easee_text.jinja' import text -%}
             {{ [
-              dict(key='primary', name='Primary charger', enabled=true,
+              dict(key='primary', name=text['site.primary_name'], enabled=true,
                    device_id='b6930861fd4fcd8ce162a7643da311f5',
                    status_entity='sensor.garage_easee_primary_charger_status',
                    power_entity='sensor.garage_easee_primary_charger_power',
@@ -71,7 +74,7 @@ template:
                               solar_led='switch.shellypro2_ec62609eaa2c_output_0',
                               boost_led='switch.shellypro2_ec62609eaa2c_output_1'),
                    max_a=32),
-              dict(key='secondary', name='Secondary charger', enabled=true,
+              dict(key='secondary', name=text['site.secondary_name'], enabled=true,
                    device_id='72cb2128187cebb98c6d740018ca21e0',
                    status_entity='sensor.garden_easee_secondary_charger_status',
                    power_entity='sensor.garden_easee_secondary_charger_power',
@@ -82,23 +85,27 @@ template:
             ] | selectattr('enabled') | list }}
       # Defines the installed supply type as a static, installer-editable YAML value. "3x220 V"/"3x400 V + N" are typical options.  
       - name: Easee Site Electrical System
+        default_entity_id: sensor.easee_site_electrical_system
         unique_id: easee_site_electrical_system
         state: "3x220 V"
 
       # Defines the install-time charger current limit used by control logic and helper defaults.
       - name: Easee Site Maximum Charger Current
+        default_entity_id: sensor.easee_site_maximum_charger_current
         unique_id: easee_site_maximum_charger_current
         unit_of_measurement: A
         state: "{{ 32 }}"
 
       # Defines the minimum current required before an EV can reliably start charging.
       - name: Easee Site Minimum Charging Current
+        default_entity_id: sensor.easee_site_minimum_charging_current
         unique_id: easee_site_minimum_charging_current
         unit_of_measurement: A
         state: "{{ 6 }}"
 
       # Stores site defaults and static vehicle facts separately from runtime-adjustable helpers.
       - name: Easee Installation Defaults
+        default_entity_id: sensor.easee_installation_defaults
         unique_id: easee_installation_defaults
         state: configured
         attributes:

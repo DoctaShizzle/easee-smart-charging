@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import yaml
+from template_loader import ENGLISH_TEMPLATES
 from jinja2 import StrictUndefined
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
@@ -101,7 +102,7 @@ class SharedAdapterTest(unittest.TestCase):
                                     import_source_updated_at_utc=_iso_utc(NOW), export_source_updated_at_utc=_iso_utc(NOW))
                                for a, b in [(NOW, QUARTER + 900), (QUARTER + 900, QUARTER + 1800)]])
         self.calls = []
-        self.env = ImmutableSandboxedEnvironment(undefined=StrictUndefined)
+        self.env = ImmutableSandboxedEnvironment(loader=ENGLISH_TEMPLATES, undefined=StrictUndefined)
         self.env.globals.update(states=self.states, state_attr=lambda e, k: self.attrs.get((e, k)),
                                 now=lambda: NOW, as_timestamp=_as_timestamp, is_number=_is_number,
                                 is_state=lambda e, s: self.states(e) == s,

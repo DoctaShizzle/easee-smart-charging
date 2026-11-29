@@ -25,6 +25,7 @@ script:
                and priority in ['Balanced'] + (points | map(attribute='key') | list)
                and is_number(circuit_a) and circuit_a >= minimum_a > 0 }}
           snapshot: >-
+            {% from 'easee_text.jinja' import text -%}
             {% set ns = namespace(requests=[], results={}, errors=[]) %}
             {% set raw = state_attr('sensor.easee_installation_defaults', 'vehicle_profiles') %}
             {% set profiles = raw | from_json({}) if raw is string else raw %}
@@ -34,7 +35,7 @@ script:
             {% set site_cap = states('sensor.easee_site_maximum_charger_current') | float(-1) %}
             {% set coverage = as_timestamp(state_attr(forecast, 'forecast_end_utc'), 0) %}
             {% if not installation_ok %}
-              {% set ns.errors = ['Shared installation, circuit limits or priority unavailable'] %}
+              {% set ns.errors = [text['planner.error.installation']] %}
             {% endif %}
             {% for p in (points if installation_ok else []) %}
               {% set key = p.key %}
@@ -64,11 +65,11 @@ script:
                 {% set status = 'inactive' %}
               {% elif proposed and 0 < departure <= evaluated_ts %}
                 {% set status = 'departure_passed' %}
-                {% set error = 'Departure is in the past; choose a later departure' %}
+                {% set error = text['planner.error.departure_past'] %}
               {% elif not proposed and mode in ['Boost','Solar only'] %}
                 {% set status = 'overridden' %}
               {% elif mode not in ['Default','Boost','Solar only'] %}
-                {% set error = 'Operating mode unavailable' %}
+                {% set error = text['planner.error.mode'] %}
               {% else %}
                 {% set profile = profiles.get(car) if profiles is mapping else none %}
                 {% set profile = profile if profile is mapping else {} %}
@@ -83,22 +84,22 @@ script:
                 {% set connected = connection and states(connection) in
                      ['ready_to_charge','awaiting_start','charging','completed'] %}
                 {% if not connected %}
-                  {% set error = 'Connection unconfirmed' %}
+                  {% set error = text['planner.error.connection'] %}
                 {% elif is_state(connection, 'completed') %}
                   {% set status = 'completed' %}
-                  {% set error = 'Charger reports completed; target SoC is not confirmed' %}
+                  {% set error = text['planner.error.completed'] %}
                 {# Progress is AC-equivalent kWh: power since the last battery-counter correction. #}
                 {% elif not is_number(measured) or measured < 0 %}
-                  {% set error = 'Session energy estimate unavailable; check power continuity and the session checkpoint' %}
+                  {% set error = text['planner.error.energy'] %}
                 {% elif not (is_number(capacity) and capacity > 0 and is_number(kw) and kw > 0 and
                              count is integer and count in [1,2,3]) %}
-                  {% set error = 'Vehicle capacity or phase profile unconfirmed' %}
+                  {% set error = text['planner.error.vehicle'] %}
                 {% elif not (0 <= start <= 100 and 0 <= target <= 100 and 0 < eff <= 1 and is_number(margin) and margin >= 0) %}
-                  {% set error = 'Invalid SoC, efficiency or target margin' %}
+                  {% set error = text['planner.error.soc'] %}
                 {% elif not (is_number(p.get('max_a')) and is_number(site_cap)) %}
-                  {% set error = 'Point or site current limit unavailable' %}
+                  {% set error = text['planner.error.current'] %}
                 {% elif not (evaluated_ts < departure <= (evaluated_ts // 900 + 288) * 900) %}
-                  {% set error = 'Departure outside the planning horizon' %}
+                  {% set error = text['planner.error.horizon'] %}
                 {% else %}
                   {% set wpa = 230 * count %}
                   {% set solo = points | length == 1 %}
@@ -112,9 +113,9 @@ script:
                   {% if remaining == 0 %}
                     {% set status = 'target_met' %}
                   {% elif cap < minimum_a %}
-                    {% set error = 'Phase or installation ceiling below minimum current' %}
+                    {% set error = text['planner.error.minimum'] %}
                   {% elif coverage > 0 and departure > coverage %}
-                    {% set error = 'Forecast does not cover departure' %}
+                    {% set error = text['planner.error.coverage'] %}
                   {% else %}
                     {% set request = dict(key=key, required_kwh=remaining, departure_ts=departure, max_a=cap, watts_per_amp=wpa) %}
                     {% set ns.requests = ns.requests + [dict(request, max_power_w=kw*1000) if solo else request] %}
@@ -145,6 +146,7 @@ script:
         continue_on_error: true
       - variables:
           timeline: >-
+            {% from 'easee_text.jinja' import text -%}
             {% set ns = namespace(slots=[], error='', cursor=evaluated_ts) %}
             {% set pv = states('sensor.easee_site_pv_capacity') | float(-1) %}
             {% set inverter = states('sensor.easee_site_pv_inverter_limit') | float(-1) * 1000 %}
@@ -155,13 +157,13 @@ script:
             {% if tariff is not defined or tariff is not mapping or tariff.get('status') != 'ready' or
                   tariff.get('available') is not sameas true or tariff.get('errors') != [] or
                   tariff.get('unit') != 'EUR/kWh' or tariff.get('interval_minutes') != 15 %}
-              {% set ns.error = 'Normalized tariffs unavailable' %}
+              {% set ns.error = text['planner.error.tariffs'] %}
             {% elif not has_value(forecast) or not (0 <= age <= solar_age <= 1800 and solar_age > 0)
                   or state_attr(forecast,'interval_minutes') not in [15, '15'] or state_attr(forecast,'irradiance_unit') != 'W/m²'
                   or solar is not sequence or solar is mapping or solar is string or not solar %}
-              {% set ns.error = 'Normalized solar forecast unavailable or stale' %}
+              {% set ns.error = text['planner.error.solar'] %}
             {% elif not (is_number(pv) and pv > 0 and is_number(inverter) and inverter > 0 and is_number(load) and load >= 0) %}
-              {% set ns.error = 'PV installation data unavailable' %}
+              {% set ns.error = text['planner.error.pv'] %}
             {% else %}
               {% set first_solar = as_timestamp(solar[0].get('start_utc'), 0) | int if solar[0] is mapping else 0 %}
               {% set rows = tariff.get('intervals') %}
@@ -178,13 +180,13 @@ script:
                 {% set buy_age = evaluated_ts - as_timestamp(row.get('import_source_updated_at_utc'), 0) %}
                 {% set sell_age = evaluated_ts - as_timestamp(row.get('export_source_updated_at_utc'), 0) %}
                 {% if not (0 < max_age <= 172800 and 0 <= buy_age <= max_age and 0 <= sell_age <= max_age) %}
-                  {% set ns.error = 'Tariff source stale or unavailable' %}
+                  {% set ns.error = text['planner.error.tariff_source'] %}
                 {% elif start != ns.cursor or not (start < end <= (start // 900 + 1) * 900) or
                       not is_number(irradiance) or irradiance | float < 0 or
                       as_timestamp(sun.get('start_utc'), 0) != (start // 900) * 900 or
                       as_timestamp(sun.get('end_utc'), 0) != (start // 900 + 1) * 900 or
                       not is_number(buy) or not is_number(sell) %}
-                  {% set ns.error = 'Missing or invalid solar/tariff interval' %}
+                  {% set ns.error = text['planner.error.interval'] %}
                 {% else %}
                   {% set ns.slots = ns.slots + [dict(start_ts=start, end_ts=end,
                        solar_w=[[pv * irradiance | float, inverter] | min - load, 0] | max,
@@ -192,7 +194,7 @@ script:
                   {% set ns.cursor = end %}
                 {% endif %}
               {% endfor %}
-              {% if not ns.error and ns.cursor != end_ts %}{% set ns.error = 'Incomplete joint timeline' %}{% endif %}
+              {% if not ns.error and ns.cursor != end_ts %}{% set ns.error = text['planner.error.timeline'] %}{% endif %}
             {% endif %}
             {{ dict(slots=ns.slots if not ns.error else [], errors=[ns.error] if ns.error else []) }}
       - if: "{{ not timeline.slots }}"
@@ -212,6 +214,7 @@ script:
         continue_on_error: true
       - variables:
           result: >-
+            {% from 'easee_text.jinja' import text -%}
             {% set plan = plan if plan is defined and plan is mapping else {} %}
             {% set ns = namespace(points=snapshot.results, errors=snapshot.errors + plan.get('errors', [])) %}
             {% for request in snapshot.requests %}
@@ -229,7 +232,7 @@ script:
                 {% set ns.points = ns.points | combine({k: dict(ns.points[k] | combine(allocation),
                        start_ts=timeline.slots[0].start_ts, end_ts=timeline.slots[0].end_ts)}) %}
               {% else %}
-                {% set ns.errors = ns.errors + [ns.points[k].name ~ ': joint allocation unavailable'] %}
+                {% set ns.errors = ns.errors + [ns.points[k].name ~ (': ' ~ text['planner.error.allocation'])] %}
               {% endif %}
             {% endfor %}
             {{ dict(status=plan.get('status', 'unavailable'), points=ns.points, errors=ns.errors, evaluated_ts=evaluated_ts) }}
@@ -317,14 +320,15 @@ script:
         data: {value: "{{ best }}"}
       - variables:
           message: >-
-            {{ point.target_soc|int }}% is not reachable by {{ point.departure_ts|timestamp_custom('%H:%M',true) }}.
-            Target lowered to {{ best }}%. {{ 'Smart charging continues.' if armed else 'Arm to accept.' }}
+            {% from 'easee_text.jinja' import text -%}
+            {{ text['planner.adjust.target'] | format(point.target_soc|int, point.departure_ts|timestamp_custom('%H:%M',true), best) }}
+            {{ text['planner.adjust.continue'] if armed else text['planner.adjust.accept'] }}
       - event: easee_target_adjusted
         event_data: {key: "{{ key }}", message: "{{ message }}"}
       - if: "{{ armed }}"
         then:
           - action: script.easee_point_notify
-            data: {key: "{{ key }}", title: "{{ point.name }}: Smart target lowered", message: "{{ message }}"}
+            data: {key: "{{ key }}", title: "{% from 'easee_text.jinja' import text -%}{{ point.name }}: {{ text['planner.adjust.title'] }}", message: "{{ message }}"}
 
   easee_plan_shared_sessions:
     alias: Easee plan shared sessions
@@ -351,16 +355,17 @@ script:
     sequence:
       - variables:
           planner_result: >-
+            {% from 'easee_text.jinja' import text -%}
             {%- filter trim -%}
             {% set ns = namespace(errors=[], keys=[], rows=[], result={}, last=none) %}
             {% if circuit_a is not integer or minimum_a is not integer or circuit_a < 0 or minimum_a < 1 %}
-              {% set ns.errors = ['invalid circuit_a or minimum_a'] %}
+              {% set ns.errors = [text['planner.error.invalid_current']] %}
             {% elif priority is not string or not priority|trim %}
-              {% set ns.errors = ['invalid priority'] %}
+              {% set ns.errors = [text['planner.error.priority']] %}
             {% elif points is not sequence or points is mapping or points is string %}
-              {% set ns.errors = ['expected a point list'] %}
+              {% set ns.errors = [text['planner.error.point_list']] %}
             {% elif slots is not sequence or slots is mapping or slots is string or not 1 <= slots|length <= 288 %}
-              {% set ns.errors = ['expected 1 to 288 forecast slots'] %}
+              {% set ns.errors = [text['planner.error.slot_count']] %}
             {% else %}
               {% for s in slots if not ns.errors %}
                 {% if s is not mapping or
@@ -371,7 +376,7 @@ script:
                       s.export_price is not number or s.export_price is boolean or not is_number(s.export_price) or
                       not 0 < s.end_ts - s.start_ts <= 900 or
                       (ns.last is not none and s.start_ts != ns.last) %}
-                  {% set ns.errors = ['invalid, overlapping or missing forecast interval'] %}
+                  {% set ns.errors = [text['planner.error.forecast_interval']] %}
                 {% else %}
                   {% set ns.last = s.end_ts %}
                 {% endif %}
@@ -383,12 +388,12 @@ script:
                       p.required_kwh is not number or p.required_kwh is boolean or not is_number(p.required_kwh) or p.required_kwh < 0 or
                       p.departure_ts is not number or p.departure_ts is boolean or not is_number(p.departure_ts) or
                       p.watts_per_amp is not number or p.watts_per_amp is boolean or not is_number(p.watts_per_amp) or p.watts_per_amp <= 0 %}
-                  {% set ns.errors = ['invalid point or duplicate point key'] %}
+                  {% set ns.errors = [text['planner.error.point_key']] %}
                 {% elif p.max_power_w is defined and (points|length != 1 or p.max_power_w is not number or
                        p.max_power_w is boolean or not is_number(p.max_power_w) or p.max_power_w <= 0) %}
-                  {% set ns.errors = ['invalid single-point power ceiling'] %}
+                  {% set ns.errors = [text['planner.error.power_ceiling']] %}
                 {% elif p.required_kwh > 0 and p.departure_ts > ns.last %}
-                  {% set ns.errors = ['forecast does not cover departure'] %}
+                  {% set ns.errors = [text['planner.error.coverage']] %}
                 {% else %}
                   {% set ns.keys = ns.keys + [p.key] %}
                   {% set u = [p.max_a, circuit_a]|min %}
@@ -711,7 +716,7 @@ script:
             {% endif %}
             {% set result = dict(status='unavailable' if ns.errors else 'ready', errors=ns.errors,points=ns.result) %}
             {{ result if result|string|length <= 240000 else
-               dict(status='unavailable', errors=['plan exceeds response size limit'],points={}) }}
+               dict(status='unavailable', errors=[text['planner.error.size']],points={}) }}
             {%- endfilter -%}
       - stop: Shared deadline plan calculated
         response_variable: planner_result
@@ -834,7 +839,7 @@ automation:
 
 template:
   - sensor:
-      - name: Easee Planner EV AC-to-Battery Efficiency
+      - name: "Easee Planner EV AC-to-Battery Efficiency"
         default_entity_id: sensor.easee_planner_charging_efficiency
         unique_id: easee_planner_charging_efficiency
         unit_of_measurement: "%"
@@ -843,7 +848,7 @@ template:
           {{ is_number(value) and (value | float) > 0 and (value | float) <= 100 }}
         state: "{{ state_attr('sensor.easee_installation_defaults', 'planner_ev_ac_to_battery_efficiency_percent') | float(0) }}"
 
-      - name: Easee Planner EV Target Energy Margin
+      - name: "Easee Planner EV Target Energy Margin"
         default_entity_id: sensor.easee_planner_energy_reserve
         unique_id: easee_planner_energy_reserve
         unit_of_measurement: kWh
@@ -856,7 +861,8 @@ template:
       - trigger: event
         event_type: easee_shared_plan_evaluated
     sensor:
-      - name: Easee Shared Plan
+      - name: "Easee Shared Plan"
+        default_entity_id: sensor.easee_shared_plan
         unique_id: easee_shared_plan
         state: "{{ trigger.event.data.result.status }}"
         attributes:

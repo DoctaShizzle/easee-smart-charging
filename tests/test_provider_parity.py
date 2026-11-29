@@ -5,6 +5,7 @@ import unittest
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 
+from template_loader import ENGLISH_TEMPLATES
 from jinja2 import Environment, StrictUndefined
 
 from test_installation import load
@@ -41,7 +42,7 @@ class ProviderParityTests(unittest.TestCase):
     def setUp(self):
         self.states = States()
         self.attrs = {}
-        self.env = Environment(undefined=StrictUndefined)
+        self.env = Environment(loader=ENGLISH_TEMPLATES, undefined=StrictUndefined)
         self.env.globals.update(states=self.states, state_attr=lambda e, k: self.attrs.get((e, k)),
                                 is_number=_is_number, now=lambda: NOW, as_timestamp=_as_timestamp,
                                 is_state=lambda e, v: self.states(e) == v,
@@ -221,7 +222,8 @@ class ProviderParityTests(unittest.TestCase):
         modes = ("1-phase", "Automatic", "3-phase")
         for key in ("primary", "secondary"):
             point = load(f"easee_installation_point_{key}.yaml")
-            selector, = [s for group in point["template"] for s in group.get("select", [])]
+            selector, = [s for group in point["template"] for s in group.get("select", [])
+                         if s["unique_id"] == f"easee_{key}_vehicle"]
             self.assertEqual(self.render(selector["options"]), ["Select vehicle", "VW ID.3", "Peugeot e-Expert"])
             for saved, expected in [("missing", "Select vehicle"), ("VW ID.3", "VW ID.3"), ("Peugeot e-Expert", "Peugeot e-Expert")]:
                 self.states[f"input_text.easee_{key}_saved_vehicle"] = SimpleNamespace(value=saved)

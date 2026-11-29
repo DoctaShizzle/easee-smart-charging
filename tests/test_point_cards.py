@@ -5,7 +5,7 @@ import yaml
 from jinja2 import Environment
 
 
-ROOT = Path(__file__).resolve().parents[1]
+UI = Path(__file__).resolve().parents[1] / "UI"
 
 
 def visible(card, states):
@@ -33,7 +33,7 @@ def visible(card, states):
 class PointCardTests(unittest.TestCase):
     def test_dynamic_current_shows_only_charger_readback_for_each_point_count(self):
         for key in ("primary", "secondary"):
-            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            card = yaml.safe_load((UI / f"ui_en_{key}.yaml").read_text(encoding="utf-8"))
             for count in ("1", "2", "unavailable"):
                 states = {"sensor.easee_point_readings": count}
                 rows = [r for row in card["cards"][0]["entities"] for r in visible(row, states)]
@@ -42,14 +42,14 @@ class PointCardTests(unittest.TestCase):
                                                 attribute="reported_limit", name="Dynamic Current", suffix=" A")])
 
     def test_priority_selector_requires_multiple_enabled_points(self):
-        overview = yaml.safe_load((ROOT / "ui_overview.yaml").read_text(encoding="utf-8"))
+        overview = yaml.safe_load((UI / "ui_en_overview.yaml").read_text(encoding="utf-8"))
         for count, expected in [("unavailable",False), ("0",False), ("1",False), ("2",True), ("3",True)]:
             states = {"sensor.easee_point_readings": count}
             rows = [r for row in overview["entities"] if isinstance(row,dict) for r in visible(row,states)]
-            self.assertEqual(any(r.get("entity")=="select.easee_charger_priority" for r in rows),expected)
+            self.assertEqual(any(r.get("entity")=="select.easee_charger_priority_display" for r in rows),expected)
 
     def test_idle_alert_is_empty_and_active_metrics_follow_plan_and_mode(self):
-        card = yaml.safe_load((ROOT / "ui_primary.yaml").read_text(encoding="utf-8"))
+        card = yaml.safe_load((UI / "ui_en_primary.yaml").read_text(encoding="utf-8"))
         alert = next(c for c in card["cards"] if c["type"]=="markdown")
         idle = {"sensor.easee_primary_status":"disconnected","input_text.easee_primary_feedback":"Disconnected."}
         self.assertFalse(alert["show_empty"])
@@ -69,7 +69,7 @@ class PointCardTests(unittest.TestCase):
 
     def test_point_visibility_and_proposal_alerts(self):
         for key in ("primary","secondary"):
-            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            card = yaml.safe_load((UI / f"ui_en_{key}.yaml").read_text(encoding="utf-8"))
             stem = f"easee_{key}_"
             for status,mode,vehicle,proposal,color in [
                 ("disconnected","Default","EV","ready",None), ("charging","Boost","EV","ready",None),
@@ -101,7 +101,7 @@ class PointCardTests(unittest.TestCase):
 
     def test_armed_ready_alert_explains_each_points_grid_allocation(self):
         for key in ("primary", "secondary"):
-            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            card = yaml.safe_load((UI / f"ui_en_{key}.yaml").read_text(encoding="utf-8"))
             stem = f"easee_{key}_"
             states = {f"input_select.{stem}mode":"Default", f"input_boolean.{stem}active":"on",
                       f"sensor.{stem}status":"charging", f"sensor.{stem}smart_status":"ready"}
@@ -117,7 +117,7 @@ class PointCardTests(unittest.TestCase):
 
     def test_corrected_ready_proposal_keeps_an_explanation_and_arm_button(self):
         for key in ("primary","secondary"):
-            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            card = yaml.safe_load((UI / f"ui_en_{key}.yaml").read_text(encoding="utf-8"))
             stem = f"easee_{key}_"
             note = "90% is not reachable by 07:00. Target lowered to 82%. Arm to accept."
             states = {f"input_select.{stem}mode":"Default", f"input_boolean.{stem}active":"off",
@@ -134,7 +134,7 @@ class PointCardTests(unittest.TestCase):
 
     def test_only_selected_mode_has_checkmark_and_each_button_targets_its_point(self):
         for key in ("primary", "secondary"):
-            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            card = yaml.safe_load((UI / f"ui_en_{key}.yaml").read_text(encoding="utf-8"))
             entity = f"input_select.easee_{key}_mode"
             for selected in ("Default", "Boost", "Solar only", "unavailable"):
                 buttons = [c for c in visible(card, {entity: selected})
@@ -147,24 +147,24 @@ class PointCardTests(unittest.TestCase):
                     self.assertEqual(b["name"], ("✓ " if mode == selected else "") + mode)
 
     def test_station_and_shared_overview_use_native_card_headers(self):
-        overview = yaml.safe_load((ROOT / "ui_overview.yaml").read_text(encoding="utf-8"))
+        overview = yaml.safe_load((UI / "ui_en_overview.yaml").read_text(encoding="utf-8"))
         self.assertNotIn("script.easee_test_mode_notification", str(overview))
         for key in ("primary", "secondary"):
-            point = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            point = yaml.safe_load((UI / f"ui_en_{key}.yaml").read_text(encoding="utf-8"))
             station = point["cards"][0]
             self.assertEqual(station["type"], overview["type"])
             self.assertIn(key.title(), station["title"])
-            self.assertIn(f"sensor.easee_{key}_status", [r.get("entity") for r in station["entities"]])
+            self.assertIn(f"sensor.easee_{key}_status_display", [r.get("entity") for r in station["entities"]])
             graph, settings = point["cards"][-2:]
             self.assertEqual(graph["type"], "history-graph")
             self.assertEqual([row["entity"] for row in graph["entities"]],
-                             [f"sensor.easee_{key}_power", f"input_select.easee_{key}_mode"])
+                             [f"sensor.easee_{key}_power", f"sensor.easee_{key}_mode_display"])
             self.assertEqual((settings["type"], settings["title"]), ("entities", "Settings"))
-            self.assertIn(f"input_select.easee_{key}_phase_mode", [r.get("entity") for r in settings["entities"]])
+            self.assertIn(f"select.easee_{key}_phase_mode_display", [r.get("entity") for r in settings["entities"]])
 
     def test_mode_arm_stop_and_edit_controls_follow_point_state(self):
         for key in ("primary", "secondary"):
-            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            card = yaml.safe_load((UI / f"ui_en_{key}.yaml").read_text(encoding="utf-8"))
             stem = "easee_" + key + "_"
             for connection, active, status, latch, arm, stop, editable in [
                 ("disconnected", False, "ready", False, False, False, False),

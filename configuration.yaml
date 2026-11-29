@@ -1,3 +1,4 @@
 # Merge under your existing homeassistant: key. Keep unrelated configuration.
 homeassistant:
   packages: !include_dir_named packages
+  customize: !include easee_names.yaml

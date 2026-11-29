@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from template_loader import ENGLISH_TEMPLATES
 from jinja2 import StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
 
@@ -25,14 +26,14 @@ class InstallationTests(unittest.TestCase):
         controller = load("easee_charging_controller_automations.yaml")
         automation = next(a for a in controller["automation"] if a["id"] == "easee_shared_circuit_writer")
         self.inputs = automation["actions"][0]["variables"]
-        self.env = NativeEnvironment(undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True)
+        self.env = NativeEnvironment(loader=ENGLISH_TEMPLATES, undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True)
         self.env.filters["regex_match"] = lambda value, expression: bool(re.match(expression, value))
 
     def render(self, template, **ctx):
         return self.env.from_string(template).render(**ctx)
 
     def inventory(self, enabled):
-        source, count = re.subn(r"(key='secondary', name='Secondary charger', enabled=)(true|false)",
+        source, count = re.subn(r"(key='secondary', name=[^,\n]+, enabled=)(true|false)",
                                 lambda m: m[1]+str(enabled).lower(), self.registry["points"])
         self.assertEqual(count, 1)
         return source
@@ -58,7 +59,7 @@ class InstallationTests(unittest.TestCase):
                 self.assertFalse(str(error or "").strip())
 
     def test_copy_recipe_reproduces_supplied_second_point_and_card(self):
-        for path in (PACKAGES / "easee_installation_point_primary.yaml", ROOT / "ui_primary.yaml"):
+        for path in (PACKAGES / "easee_installation_point_primary.yaml", ROOT / "UI" / "ui_en_primary.yaml"):
             first = path.read_text(encoding="utf-8").replace("primary", "secondary").replace("Primary", "Secondary")
             second = path.with_name(path.name.replace("primary", "secondary")).read_text(encoding="utf-8")
             self.assertEqual(yaml.safe_load(first), yaml.safe_load(second))
@@ -104,7 +105,7 @@ class InstallationTests(unittest.TestCase):
             if "easee.set_" in path.read_text(encoding="utf-8"):
                 writers.add(path.name)
         self.assertEqual(writers, {"easee_charging_controller_automations.yaml"})
-        for path in ROOT.glob("ui_*.yaml"):
+        for path in (ROOT / "UI").glob("ui_*.yaml"):
             text = path.read_text(encoding="utf-8")
             for name in re.findall(r"perform_action: script\.(\w+)", text):
                 self.assertIn(name, scripts, path.name)

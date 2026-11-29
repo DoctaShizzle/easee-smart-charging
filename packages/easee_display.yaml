@@ -1,0 +1,71 @@
+# Presentation only. The controller reads the canonical selectors and sensor states.
+template:
+  - select:
+      - name: "Easee Charger Priority Display"
+        unique_id: easee_charger_priority_display
+        default_entity_id: select.easee_charger_priority_display
+        availability: "{{ has_value('select.easee_charger_priority') }}"
+        # The number keeps user-supplied names distinct, including names equal to Balanced.
+        options: >-
+          {% from 'easee_text.jinja' import text -%}
+          {% set ns = namespace(labels=[text['cards.state.balanced']]) %}
+          {% for p in (state_attr('sensor.easee_circuit_installation','points') or []) %}
+            {% set ns.labels = ns.labels + [loop.index ~ ' · ' ~ p.name] %}
+          {% endfor %}
+          {{ ns.labels }}
+        state: >-
+          {% from 'easee_text.jinja' import text -%}
+          {% set current = states('select.easee_charger_priority') %}
+          {% set ns = namespace(label=text['cards.state.balanced']) %}
+          {% for p in (state_attr('sensor.easee_circuit_installation','points') or []) %}
+            {% if p.key == current %}{% set ns.label = loop.index ~ ' · ' ~ p.name %}{% endif %}
+          {% endfor %}
+          {{ ns.label }}
+        select_option:
+          - variables:
+              key: >-
+                {% from 'easee_text.jinja' import text -%}
+                {% set ns = namespace(key='Balanced' if option == text['cards.state.balanced'] else none) %}
+                {% for p in (state_attr('sensor.easee_circuit_installation','points') or []) %}
+                  {% if option == loop.index ~ ' · ' ~ p.name %}{% set ns.key = p.key %}{% endif %}
+                {% endfor %}
+                {{ ns.key }}
+          - condition: template
+            value_template: "{{ key in (state_attr('select.easee_charger_priority','options') or []) }}"
+          - action: select.select_option
+            target: {entity_id: select.easee_charger_priority}
+            data: {option: "{{ key }}"}
+  - sensor:
+      - name: "Easee Circuit Controller Status Display"
+        unique_id: easee_circuit_reconciliation_display
+        default_entity_id: sensor.easee_circuit_reconciliation_display
+        state: >-
+          {% from 'easee_text.jinja' import text -%}
+          {{ {'cold':text['cards.state.cold'],
+             'confirming':text['cards.state.confirming'],
+             'checking':text['cards.state.checking'],
+             'blocked':text['cards.state.blocked'],
+             'running':text['cards.state.running'],
+             'unavailable':text['cards.state.unavailable']}
+             .get(states('input_select.easee_circuit_reconciliation'), text['cards.state.unknown']) }}
+      - name: "Easee Current Tariff Display"
+        unique_id: easee_current_tariff_display
+        default_entity_id: sensor.easee_current_tariff_display
+        state: >-
+          {% from 'easee_text.jinja' import text -%}
+          {{ {'Peak':text['cards.state.peak'],
+             'Off-peak':text['cards.state.off_peak'],
+             'Super off-peak':text['cards.state.super_off_peak'],
+             'unavailable':text['cards.state.unavailable']}
+             .get(states('sensor.easee_current_tariff'), text['cards.state.unknown']) }}
+      - name: "Easee Charging Plan Display"
+        unique_id: easee_shared_plan_display
+        default_entity_id: sensor.easee_shared_plan_display
+        state: >-
+          {% from 'easee_text.jinja' import text -%}
+          {{ {'ready':text['cards.state.ready'],
+             'idle':text['cards.state.idle'],
+             'unavailable':text['cards.state.unavailable'],
+             'infeasible':text['cards.state.infeasible'],
+             'target_met':text['cards.state.target_met']}
+             .get(states('sensor.easee_shared_plan'), text['cards.state.unknown']) }}

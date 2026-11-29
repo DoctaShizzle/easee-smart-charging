@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import yaml
+from template_loader import ENGLISH_TEMPLATES
 from jinja2 import StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
 
@@ -84,7 +85,7 @@ class SessionTests(unittest.TestCase):
                  power_entity=f"sensor.{k}_w", energy_entity=f"sensor.{k}_e")
             for k in ("primary", "secondary")
         ]
-        self.env = NativeEnvironment(undefined=StrictUndefined)
+        self.env = NativeEnvironment(loader=ENGLISH_TEMPLATES, undefined=StrictUndefined)
         self.env.filters.update(from_json=parse, to_json=json.dumps)
         self.env.globals.update(
             states=self.states, has_value=lambda k: self.states(k) not in ("unknown", "unavailable"),

@@ -4,9 +4,21 @@ This is one YAML/Jinja controller for **one Easee circuit**, with one card and o
 
 ## 1. Deploy one package directory
 
+**English and Dutch use exactly the same [packages](../packages/), including the installation inputs.** Choose the language matching your HA installation for these **text resources only**:
+
+| Destination in HA | English source | Nederlandse bron |
+|---|---|---|
+| `config/custom_templates/easee_text.jinja` (required; notifications, feedback and display values) | [English text](../custom_templates/easee_text.jinja) | [Nederlandse tekst](../nl/custom_templates/easee_text.jinja) |
+| `config/easee_names.yaml` (entity labels) | [English names](../easee_names.yaml) | [Nederlandse namen](../nl/easee_names.yaml) |
+| Manual cards, one per dashboard tab | [Overview](../UI/ui_en_overview.yaml), [Primary](../UI/ui_en_primary.yaml), [Secondary](../UI/ui_en_secondary.yaml) | [Overzicht](../UI/ui_nl_overview.yaml), [Primair](../UI/ui_nl_primary.yaml), [Secundair](../UI/ui_nl_secondary.yaml) |
+
+The cards supply their own headings and button labels. They do not generate notifications or name entities elsewhere in HA. The packages import `easee_text.jinja` for runtime text, including phone notifications, Smart feedback and display values, so install it even for English. `easee_names.yaml` customizes the names shown in HA entity dialogs and other views without renaming entity IDs. It is optional if you prefer the built-in names; in that case omit its `customize` include too.
+
+Create `config/custom_templates/` if needed. To use the localized entity names, add `customize: !include easee_names.yaml` under your existing `homeassistant:` key; if you already use `customize`, merge these entity entries into it instead. Do not put either resource in `config/packages/`. To switch languages later, replace **only** the selected text resources and pasted cards, check the configuration, then restart between sessions. Your hardware mappings, tariffs, point keys and packages stay in place. HA profile changes do not switch these site-wide messages or repaste stock cards. Existing notifications and recorded history are not rewritten.
+
 Stop active Smart sessions, back up the Home Assistant configuration, and disable competing charger automations and schedules. This controller must be the only writer on the circuit.
 
-Copy **every YAML file in [packages](../packages)** into Home Assistant's `config/packages/`. Load that directory with `packages: !include_dir_named packages` under the existing `homeassistant:` key, as in [configuration.yaml](../configuration.yaml). That's the entire runtime. Don't deploy the root `ui_*.yaml` cards into packages.
+Copy **every YAML file in [packages](../packages)** into Home Assistant's `config/packages/`. Load that directory with `packages: !include_dir_named packages` under the existing `homeassistant:` key, as in [configuration.yaml](../configuration.yaml). Don't deploy `ui_*.yaml` cards into packages.
 
 Keep exactly one copy of each Easee package in the loaded directory. Remove Easee package files not present in the deployed set, preserve unrelated packages, and keep backups **outside** that directory.
 
@@ -29,7 +41,7 @@ In the same inputs file, set `max` on both `easee_circuit_setpoint_a` and `easee
 
 For a site without home batteries, set `use_home_batteries` to `false` to use P1 alone. With the default `true`, battery power must be numeric and in watts. An unchanged value does not expire, but an unavailable reading is not treated as zero. P1 still needs to report within `meter_max_age_s` (default 60 seconds); verify its normal cadence. Charger status and power may report only on change. `charger_max_age_s` still protects Smart energy accounting against extrapolating delivery across a measurement gap.
 
-**The secondary device ID is deliberately invalid.** Before enabling Secondary, get its device ID from **Settings → Devices & services → Easee → device**, and copy its HA ID from the URL. Confirm the mapped source entities belong to that device. **Both chargers have exactly the same mapping fields in `points`.** There are no separate charger `input_text` mappings to rename or duplicate. Keep the primary's source entity names as they actually appear in Easee; they need not contain the word `primary`.
+Before enabling either point at a new site, get its device ID from **Settings → Devices & services → Easee → device**, and copy its HA ID from the URL. Confirm the mapped source entities belong to that device. **Both chargers have exactly the same mapping fields in `points`.** There are no separate charger `input_text` mappings to rename or duplicate. Keep the primary's source entity names as they actually appear in Easee; they need not contain the word `primary`.
 
 With **two or more points**, enable the **dynamic charger current limit** sensor on each Easee device and map its exact entity ID in `limit_entity`. Also enable the master's **dynamic circuit limit** sensor and map it in `circuit_limit_entity`; it must expose numeric `state_dynamicCircuitCurrentP1`, `state_dynamicCircuitCurrentP2` and `state_dynamicCircuitCurrentP3` attributes in amps. The master supplying feedback need not be the point named `primary`. Verify both chargers really share this circuit.
 
@@ -45,9 +57,9 @@ No per-charger wiring map is needed. The controller assumes the points may share
 
 | Number | Inventory and priority | Packages and UI |
 |---|---|---|
-| **One (current configuration)** | Leave `enabled=false` in the `secondary` point record. Configure Primary's real mappings. | Leave both point files in packages; unused helpers don't grant anything. Paste only the primary card. The writer uses the circuit limit alone; no local cap readback is required. If downsizing an existing circuit, take the removed point out of service and reconcile previous local limits first. |
+| **One** | Set `enabled=false` in the `secondary` point record. Configure Primary's real mappings. | Leave both point files in packages; unused helpers don't grant anything. Paste only the primary card. The writer uses the circuit limit alone; no local cap readback is required. If downsizing an existing circuit, take the removed point out of service and reconcile previous local limits first. |
 | **Two** | Fill both supplied records, then set `enabled=true` on the `secondary` point. | Both point packages and ready-to-paste cards are supplied. No copy/replace needed. |
-| **Add another** | Copy a point record, give it a unique lower-case key (letters, digits, underscores), and replace **all** device/entity mappings. Set `shelly=dict(enabled=false)` unless this point has its own Shelly. Priority updates automatically. | Copy [easee_installation_point_primary.yaml](../packages/easee_installation_point_primary.yaml) to e.g. `easee_installation_point_garage.yaml`. Replace **all** `primary` with `garage` and `Primary` with `Garage` in that copy, including entity IDs, `unique_id` and template lookups. Copy `ui_primary.yaml` with the same replacements. No loader, planner or controller edits. |
+| **Add another** | Copy a point record, give it a unique lower-case key (letters, digits, underscores), and replace **all** device/entity mappings. Set `shelly=dict(enabled=false)` unless this point has its own Shelly. Priority updates automatically. | Copy [easee_installation_point_primary.yaml](../packages/easee_installation_point_primary.yaml) to e.g. `easee_installation_point_garage.yaml`. Replace **all** `primary` with `garage` and `Primary` with `Garage` in that copy, including entity IDs, `unique_id` and template lookups. Copy `ui_en_primary.yaml` or `ui_nl_primary.yaml` from `UI/` with the same replacements. No loader, planner or controller edits. |
 
 For removal, stop the point's session, select `Balanced`, take the device out of service, disable its record and remove its dashboard card. An omitted device still physically operating on the same circuit is not an unmanaged spare: its draw is outside the planner's accounting. Change inventories with charging stopped, run HA configuration validation, then restart.
 
@@ -75,13 +87,13 @@ Use three ordinary tabs on your existing dashboard, with one Manual card per tab
 
    | Tab | Manual card YAML |
    |---|---|
-   | EV Charging | [ui_overview.yaml](../ui_overview.yaml) |
-   | Primary | [ui_primary.yaml](../ui_primary.yaml) |
-   | Secondary | [ui_secondary.yaml](../ui_secondary.yaml) |
+   | EV Charging | [English](../UI/ui_en_overview.yaml) / [Nederlands](../UI/ui_nl_overview.yaml) |
+   | Primary | [English](../UI/ui_en_primary.yaml) / [Nederlands](../UI/ui_nl_primary.yaml) |
+   | Secondary | [English](../UI/ui_en_secondary.yaml) / [Nederlands](../UI/ui_nl_secondary.yaml) |
 
 3. Choose **Done** and switch tabs to verify each card. Dashboard-only changes need no restart. You can add Secondary's tab before onboarding its charger; adding a card does not enable hardware.
 
-For another point, copy the Primary card, replace **both entity IDs and script arguments** using the key replacement above, and paste it into a new tab. Keep just one shared overview per circuit.
+For another point, copy the Primary card **in the chosen language**, replace both entity IDs and script arguments using the key replacement above, and paste it into a new tab. Give the point a display name in the inventory and update the card title. In `easee_names.yaml` duplicate the entries for `easee_primary_…` with the new key and friendly names. Keep just one shared overview per circuit.
 
 Existing Manual cards keep the YAML you pasted. To pick up dashboard changes, edit each card, replace its YAML and save; updating the packages alone does not update those cards.
 
