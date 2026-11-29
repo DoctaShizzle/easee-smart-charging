@@ -25,8 +25,8 @@ class LocalizationTests(unittest.TestCase):
 
     def test_only_cards_and_text_resources_vary_by_language(self):
         self.assertFalse(list(LANGUAGES.glob("*/packages")))
-        self.assertFalse((ROOT / "localization" / "templates" / "packages").exists())
-        subprocess.run([sys.executable, str(ROOT / "localization" / "build.py"), "--check"], check=True)
+        self.assertFalse((LANGUAGES / "source" / "templates" / "packages").exists())
+        subprocess.run([sys.executable, str(LANGUAGES / "source" / "build.py"), "--check"], check=True)
 
     def test_editable_card_pairs_keep_the_same_controls_and_visibility(self):
         def controls(value):

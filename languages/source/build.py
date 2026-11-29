@@ -6,9 +6,9 @@ from pathlib import Path
 
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = HERE.parent.parent
 NAMES = HERE / "templates" / "easee_names.yaml"
-BUNDLES = {lang: ROOT / "languages" / lang.upper() for lang in ("en", "nl")}
+BUNDLES = {lang: HERE.parent / lang.upper() for lang in ("en", "nl")}
 TOKEN = re.compile(r"@@([\w.-]+)@@")
 
 
@@ -48,7 +48,7 @@ def build(check):
         if path.exists() and path.read_text(encoding="utf-8") == content:
             continue
         if check:
-            raise SystemExit(f"{path.relative_to(ROOT)} is missing or stale. Run python localization/build.py")
+            raise SystemExit(f"{path.relative_to(ROOT)} is missing or stale. Run python languages/source/build.py")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8", newline="\n")
 

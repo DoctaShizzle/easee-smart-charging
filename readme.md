@@ -26,7 +26,7 @@ The repository includes a target-session form and a planner that evaluates norma
 
 Each installable language folder contains its message dictionary, entity names and editable cards: [English](languages/EN/) or [Dutch](languages/NL/). Edit cards directly in that language's `UI` folder. There is no third card template or build step. When changing a control, update both cards with the same entity IDs, actions and visibility conditions.
 
-Edit charging logic in [packages](packages/) and package messages and entity labels in [strings.json](localization/strings.json). Run `python localization/build.py` to regenerate the package text resources, or `python localization/build.py --check` to verify them. Neither command writes dashboard cards or controller packages.
+Edit charging logic in [packages](packages/) and package messages and entity labels in [strings.json](languages/source/strings.json). The [source folder](languages/source/) is for maintainers; do not copy it into Home Assistant. Run `python languages/source/build.py` to regenerate the package text resources, or `python languages/source/build.py --check` to verify them. Neither command writes dashboard cards or controller packages.
 
 Charging runs as Home Assistant YAML/Jinja and has no Python runtime dependency. To test its planner, provider adapters, sessions and writer locally with Python 3.10 or later:
 
