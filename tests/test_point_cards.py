@@ -31,6 +31,16 @@ def visible(card, states):
 
 
 class PointCardTests(unittest.TestCase):
+    def test_dynamic_current_shows_only_charger_readback_for_each_point_count(self):
+        for key in ("primary", "secondary"):
+            card = yaml.safe_load((ROOT / f"ui_{key}.yaml").read_text(encoding="utf-8"))
+            for count in ("1", "2", "unavailable"):
+                states = {"sensor.easee_point_readings": count}
+                rows = [r for row in card["cards"][0]["entities"] for r in visible(row, states)]
+                current = [r for r in rows if r.get("name") in ("Dynamic Current", "Reported charger limit")]
+                self.assertEqual(current, [dict(type="attribute", entity=f"sensor.easee_{key}_commanded_limit",
+                                                attribute="reported_limit", name="Dynamic Current", suffix=" A")])
+
     def test_priority_selector_requires_multiple_enabled_points(self):
         overview = yaml.safe_load((ROOT / "ui_overview.yaml").read_text(encoding="utf-8"))
         for count, expected in [("unavailable",False), ("0",False), ("1",False), ("2",True), ("3",True)]:

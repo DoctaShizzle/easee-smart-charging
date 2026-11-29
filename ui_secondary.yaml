@@ -15,10 +15,7 @@ cards:
       - type: conditional
         conditions: [{condition: state, entity: sensor.easee_secondary_status, state: [charging, completed, ready_to_charge, awaiting_start]}]
         row: {entity: sensor.easee_secondary_charger_session_energy, name: Session Energy}
-      - {entity: sensor.easee_secondary_commanded_limit, name: Dynamic Current}
-      - type: conditional
-        conditions: [{condition: numeric_state, entity: sensor.easee_point_readings, above: 1}]
-        row: {type: attribute, entity: sensor.easee_secondary_commanded_limit, attribute: reported_limit, name: Reported charger limit, suffix: " A"}
+      - {type: attribute, entity: sensor.easee_secondary_commanded_limit, attribute: reported_limit, name: Dynamic Current, suffix: " A"}
   - type: markdown
     text_only: true
     show_empty: false
