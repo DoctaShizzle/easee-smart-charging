@@ -21,6 +21,11 @@ input_datetime:
     name: Secondary last cap request
     has_date: true
     has_time: true
+  # Tracks retry cadence independently of the outstanding command's confirmation timestamp.
+  easee_secondary_cap_attempted_at:
+    name: Secondary last cap command attempt
+    has_date: true
+    has_time: true
   easee_secondary_departure:
     name: Secondary departure
     has_date: true

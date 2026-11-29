@@ -51,6 +51,8 @@ template:
         attributes:
           circuit_a: "{{ 32 }}"
           primary_key: primary
+          # Read all three dynamic circuit phase limits from the Easee circuit master.
+          circuit_limit_entity: sensor.garden_easee_secondary_charger_dynamic_circuit_limit
           use_home_batteries: "{{ true }}"
           import_energy_entity: sensor.p1_meter_power_import_energy_import
           export_energy_entity: sensor.p1_meter_power_import_energy_export

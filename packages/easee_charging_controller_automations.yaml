@@ -1,18 +1,66 @@
 input_select:
   easee_circuit_reconciliation:
     name: Easee Circuit Reconciliation
-    options: [cold, confirming, running]
+    options: [cold, confirming, checking, blocked, running]
     initial: cold
 
+input_datetime:
+  # Establishes the earliest acceptable circuit feedback for this startup or recovery.
+  easee_circuit_reconciliation_started_at:
+    name: Easee Circuit Reconciliation Started At
+    has_date: true
+    has_time: true
+
 script:
+  # Reads the master feedback without fabricating a fresh report by updating a cached entity.
+  easee_read_circuit_feedback:
+    alias: Easee read circuit feedback
+    mode: parallel
+    sequence:
+      - variables:
+          feedback: >-
+            {% set site = 'sensor.easee_circuit_installation' %}
+            {% set e = state_attr(site,'circuit_limit_entity') or '' %}
+            {% set points = state_attr(site,'points') or [] %}
+            {% set phases = [state_attr(e,'state_dynamicCircuitCurrentP1'),
+                             state_attr(e,'state_dynamicCircuitCurrentP2'),
+                             state_attr(e,'state_dynamicCircuitCurrentP3')] %}
+            {% set reported = as_timestamp(states[e].last_reported,0) if has_value(e) else 0 %}
+            {% set baseline = state_attr('input_datetime.easee_circuit_reconciliation_started_at','timestamp') | float(0) %}
+            {% set age = state_attr(site,'charger_max_age_s') | float(0) %}
+            {% set ns = namespace(valid=has_value(e) and is_number(states(e)) and
+                 0 <= states(e)|float(-1) <= 32 and state_attr(e,'unit_of_measurement')=='A' and
+                 device_id(e) in (points | map(attribute='device_id') | list) and
+                 state_attr(e,'circuit_id') is integer and state_attr(e,'circuit_id') > 0) %}
+            {% for value in phases %}
+              {% if value is not number or not (0 <= value <= 32) %}
+                {% set ns.valid = false %}
+              {% endif %}
+            {% endfor %}
+            {{ dict(valid=ns.valid, zero=ns.valid and states(e)|float(-1)==0 and phases==[0,0,0] and
+                    baseline > 0 and reported >= baseline and
+                    0 <= as_timestamp(now())-reported <= age and age > 0) }}
+      - stop: Circuit feedback read
+        response_variable: feedback
   # Private to the serialized circuit automation; do not call from cards or mode scripts.
   easee_record_point_command:
     alias: Easee send and record point limit
     mode: single
     sequence:
+      # Identical retries retain the first outstanding request; every attempt has its own clock.
+      - if: >-
+          {{ reset_requested | default(false) or
+             states('input_number.easee_' ~ point.key ~ '_cap_sent') | float(-1) != amps or
+             not has_value('input_datetime.easee_' ~ point.key ~ '_cap_requested_at') }}
+        then:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: "{{ 'input_datetime.easee_' ~ point.key ~ '_cap_requested_at' }}"
+            data:
+              timestamp: "{{ as_timestamp(now()) | int }}"
       - action: input_datetime.set_datetime
         target:
-          entity_id: "{{ 'input_datetime.easee_' ~ point.key ~ '_cap_requested_at' }}"
+          entity_id: "{{ 'input_datetime.easee_' ~ point.key ~ '_cap_attempted_at' }}"
         data:
           timestamp: "{{ as_timestamp(now()) | int }}"
       - action: easee.set_charger_dynamic_limit
@@ -25,6 +73,113 @@ script:
           entity_id: "{{ 'input_number.easee_' ~ point.key ~ '_cap_sent' }}"
         data:
           value: "{{ amps }}"
+  # Acknowledgement checks run serially under a verified circuit-wide zero hold.
+  easee_check_zero_point_limits:
+    alias: Easee confirm unchanged zero point limits
+    mode: single
+    sequence:
+      - action: input_select.select_option
+        target: {entity_id: input_select.easee_circuit_reconciliation}
+        data: {option: checking}
+      - repeat:
+          for_each: "{{ points }}"
+          sequence:
+            - variables:
+                p: "{{ repeat.item }}"
+                requested: "{{ 'input_datetime.easee_' ~ repeat.item.key ~ '_cap_requested_at' }}"
+                circuit: "{{ state_attr('sensor.easee_circuit_installation','circuit_limit_entity') }}"
+            - action: script.easee_read_circuit_feedback
+              response_variable: circuit_feedback
+            - if: "{{ not circuit_feedback.zero }}"
+              then:
+                - action: script.easee_record_circuit_command
+                  continue_on_error: true
+                  data: {amps: 0, primary_device_id: "{{ primary_device_id }}"}
+                - action: input_select.select_option
+                  target: {entity_id: input_select.easee_circuit_reconciliation}
+                  data: {option: blocked}
+                - action: persistent_notification.create
+                  data:
+                    notification_id: easee_shared_control
+                    title: Easee limit check blocked
+                    message: Circuit-wide zero is not freshly verified on all three phases. No local increase issued.
+                - stop: Circuit hold is not verified
+            # Skip a point if its ordinary zero acknowledgement arrived before this check.
+            - if: >-
+                {{ has_value(p.limit_entity) and states(p.limit_entity)|float(-1)==0 and
+                   state_attr(p.limit_entity,'unit_of_measurement')=='A' and device_id(p.limit_entity)==p.device_id and
+                   states('input_number.easee_' ~ p.key ~ '_cap_sent')|float(-1)==0 and
+                   as_timestamp(states[p.limit_entity].last_reported,0) <
+                   as_timestamp(states[requested].last_reported,0) }}
+              then:
+                - action: script.easee_record_point_command
+                  continue_on_error: true
+                  data: {point: "{{ p }}", amps: 6}
+                - wait_template: >-
+                    {{ (has_value(p.limit_entity) and states(p.limit_entity)|float(-1)==6 and
+                        state_attr(p.limit_entity,'unit_of_measurement')=='A' and device_id(p.limit_entity)==p.device_id and
+                        as_timestamp(states[p.limit_entity].last_reported,0) >= as_timestamp(states[requested].last_reported,0))
+                       or not has_value(circuit) or
+                       [state_attr(circuit,'state_dynamicCircuitCurrentP1'),
+                        state_attr(circuit,'state_dynamicCircuitCurrentP2'),
+                        state_attr(circuit,'state_dynamicCircuitCurrentP3')] != [0,0,0] }}
+                  timeout: "00:00:30"
+                  continue_on_timeout: true
+                - action: script.easee_read_circuit_feedback
+                  response_variable: circuit_feedback
+                - variables:
+                    raised_confirmed: >-
+                      {{ wait.completed and circuit_feedback.zero and has_value(p.limit_entity) and
+                         states(p.limit_entity)|float(-1)==6 and
+                         state_attr(p.limit_entity,'unit_of_measurement')=='A' and device_id(p.limit_entity)==p.device_id and
+                         as_timestamp(states[p.limit_entity].last_reported,0) >= as_timestamp(states[requested].last_reported,0) }}
+                # Always attempt the restrictive return, including after a failed call or timeout.
+                - if: "{{ not circuit_feedback.zero }}"
+                  then:
+                    - action: script.easee_record_circuit_command
+                      continue_on_error: true
+                      data: {amps: 0, primary_device_id: "{{ primary_device_id }}"}
+                - action: script.easee_record_point_command
+                  continue_on_error: true
+                  data: {point: "{{ p }}", amps: 0, reset_requested: true}
+                - wait_template: >-
+                    {{ (has_value(p.limit_entity) and states(p.limit_entity)|float(-1)==0 and
+                        state_attr(p.limit_entity,'unit_of_measurement')=='A' and device_id(p.limit_entity)==p.device_id and
+                        as_timestamp(states[p.limit_entity].last_reported,0) >= as_timestamp(states[requested].last_reported,0))
+                       or not has_value(circuit) or
+                       [state_attr(circuit,'state_dynamicCircuitCurrentP1'),
+                        state_attr(circuit,'state_dynamicCircuitCurrentP2'),
+                        state_attr(circuit,'state_dynamicCircuitCurrentP3')] != [0,0,0] }}
+                  timeout: "00:00:30"
+                  continue_on_timeout: true
+                - action: script.easee_read_circuit_feedback
+                  response_variable: circuit_feedback
+                - if: >-
+                    {{ not raised_confirmed or not wait.completed or not circuit_feedback.zero or
+                       not has_value(p.limit_entity) or states(p.limit_entity)|float(-1)!=0 or
+                       state_attr(p.limit_entity,'unit_of_measurement')!='A' or device_id(p.limit_entity)!=p.device_id or
+                       as_timestamp(states[p.limit_entity].last_reported,0) < as_timestamp(states[requested].last_reported,0) }}
+                  then:
+                    - if: "{{ not circuit_feedback.zero }}"
+                      then:
+                        - action: script.easee_record_circuit_command
+                          continue_on_error: true
+                          data: {amps: 0, primary_device_id: "{{ primary_device_id }}"}
+                    - action: input_select.select_option
+                      target: {entity_id: input_select.easee_circuit_reconciliation}
+                      data: {option: blocked}
+                    - action: persistent_notification.create
+                      data:
+                        notification_id: easee_shared_control
+                        title: Easee limit check failed
+                        message: >-
+                          {{ p.key }}: {{ '6 A was not freshly confirmed' if not raised_confirmed else
+                          'the return to 0 A or the circuit hold was not freshly confirmed' }}.
+                          Zero limits remain requested; no further checks or allocations until valid zero feedback recovers.
+                    - stop: Point limit check failed
+      - action: input_select.select_option
+        target: {entity_id: input_select.easee_circuit_reconciliation}
+        data: {option: confirming}
   easee_record_circuit_command:
     alias: Easee send and record circuit limit
     mode: single
@@ -250,7 +405,9 @@ automation:
                    state_attr(p.limit_entity,'unit_of_measurement')=='A' and 0 < reported <= ts %}
               {% set sent = states('input_number.' ~ prefix ~ 'cap_sent') | float(-1) %}
               {% set stamp = 'input_datetime.' ~ prefix ~ 'cap_requested_at' %}
-              {% set asked = as_timestamp(states[stamp].last_updated,0) if has_value(stamp) else 0 %}
+              {% set asked = as_timestamp(states[stamp].last_reported,0) if has_value(stamp) else 0 %}
+              {% set attempt = 'input_datetime.' ~ prefix ~ 'cap_attempted_at' %}
+              {% set attempted = as_timestamp(states[attempt].last_reported,0) if has_value(attempt) else 0 %}
               {% set prior = states('input_number.' ~ prefix ~ 'grid_floor_sent') | float(-1) %}
               {% set history = 'input_number.' ~ prefix ~ 'grid_floor_sent' %}
               {% set funding_ts = as_timestamp(states[history].last_changed,0) if has_value(history) else ts %}
@@ -327,24 +484,37 @@ automation:
                     [as_timestamp(states[p.power_entity].last_reported,0),as_timestamp(states[p1].last_reported,0)] | min >=
                     [asked,funding_ts,changed,as_timestamp(states[p.status_entity].last_changed,0)] | max,
                   effective=effective, sent=sent, confirmed=valid_limit and reported>=asked and effective==sent,
-                  asked=asked, device_id=p.device_id)] %}
+                  asked=asked, attempted=attempted, limit_entity=p.limit_entity, device_id=p.device_id)] %}
             {% endfor %}
             {{ dict(rows=ns.rows,errors=ns.errors) }}
-      - if: "{{ phase != 'running' or snapshot.errors | count > 0 }}"
+      - action: script.easee_read_circuit_feedback
+        response_variable: circuit_feedback
+      - if: "{{ phase != 'running' or snapshot.errors | count > 0 or (point_limits and not circuit_feedback.valid) }}"
         then:
           - action: input_number.set_value
             target: {entity_id: input_number.easee_circuit_setpoint_a}
             data: {value: 0}
-          - action: persistent_notification.create
-            data:
-              notification_id: easee_shared_control
-              title: Easee shared charging held
-              message: >-
-                {{ snapshot.errors | join('; ') if snapshot.errors else 'Confirming independent zero-amp limits' }}.
-                {{ 'Waiting for valid inputs and confirmed charger limits.' if point_limits else 'Waiting for valid inputs.' }}
-                A cloud failure does not stop existing draw.
+          - if: "{{ phase in ['cold','running'] }}"
+            then:
+              - action: input_datetime.set_datetime
+                target: {entity_id: input_datetime.easee_circuit_reconciliation_started_at}
+                data:
+                  timestamp: >-
+                    {{ (as_timestamp(states['input_select.easee_circuit_reconciliation'].last_changed,0)
+                        if phase=='cold' else ts) | int }}
+          - if: "{{ phase not in ['blocked','checking'] }}"
+            then:
+              - action: persistent_notification.create
+                data:
+                  notification_id: easee_shared_control
+                  title: Easee shared charging held
+                  message: >-
+                    {{ snapshot.errors | join('; ') if snapshot.errors else 'Confirming independent zero-amp limits' }}.
+                    {{ 'Check the mapped master circuit feedback and charger limits.' if point_limits else 'Waiting for valid inputs.' }}
+                    A cloud failure does not stop existing draw.
           - if: >-
-              {{ phase=='confirming' and not snapshot.errors and (not point_limits or (
+              {{ phase in ['confirming','blocked'] and not snapshot.errors and (not point_limits or (
+                 circuit_feedback.zero and
                  snapshot.rows | rejectattr('confirmed') | list | count==0 and
                  snapshot.rows | rejectattr('effective','eq',0) | list | count==0)) }}
             then:
@@ -356,19 +526,48 @@ automation:
                   for_each: "{{ snapshot.rows if point_limits else [] }}"
                   sequence:
                     - if: >-
-                        {{ phase!='confirming' or repeat.item.sent!=0 or
-                           (not (repeat.item.confirmed and repeat.item.effective==0) and ts-repeat.item.asked>=30) }}
+                        {{ phase in ['cold','running'] or repeat.item.sent!=0 or
+                           (not (repeat.item.confirmed and repeat.item.effective==0) and ts-repeat.item.attempted>=30) }}
                       then:
                         - action: script.easee_record_point_command
                           continue_on_error: true
-                          data: {point: "{{ repeat.item }}", amps: 0}
-              - if: "{{ phase!='confirming' or states('input_number.easee_circuit_limit_sent') | int(-1)!=0 }}"
+                          data: {point: "{{ repeat.item }}", amps: 0, reset_requested: "{{ phase in ['cold','running'] }}"}
+              - if: >-
+                  {{ phase in ['cold','running'] or states('input_number.easee_circuit_limit_sent') | int(-1)!=0 or
+                     (point_limits and not circuit_feedback.zero and
+                      ts-as_timestamp(states['input_number.easee_circuit_limit_sent'].last_reported,0)>=30) }}
                 then:
                   - action: script.easee_record_circuit_command
                     data: {amps: 0, primary_device_id: "{{ primary }}"}
-              - action: input_select.select_option
-                target: {entity_id: input_select.easee_circuit_reconciliation}
-                data: {option: confirming}
+              - if: "{{ phase in ['cold','running'] }}"
+                then:
+                  - action: input_select.select_option
+                    target: {entity_id: input_select.easee_circuit_reconciliation}
+                    data: {option: confirming}
+              - variables:
+                  check_points: >-
+                    {% set ns=namespace(points=[]) %}
+                    {% for p in snapshot.rows %}
+                      {% if not p.confirmed and p.effective==0 and p.sent==0 and ts-p.asked>=30 %}
+                        {% set ns.points=ns.points+[p] %}
+                      {% endif %}
+                    {% endfor %}
+                    {{ ns.points }}
+              - if: "{{ phase=='confirming' and not snapshot.errors and point_limits and circuit_feedback.zero and (check_points | count > 0) }}"
+                then:
+                  - action: script.easee_check_zero_point_limits
+                    continue_on_error: true
+                    data: {points: "{{ check_points }}", primary_device_id: "{{ primary }}"}
+              - if: "{{ is_state('input_select.easee_circuit_reconciliation','checking') }}"
+                then:
+                  - action: input_select.select_option
+                    target: {entity_id: input_select.easee_circuit_reconciliation}
+                    data: {option: blocked}
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: easee_shared_control
+                      title: Easee limit check interrupted
+                      message: Zero limits remain requested. The interrupted check will not be repeated automatically.
           - stop: Shared circuit reconciles before allocating
       - if: >-
           {{ not point_limits and states(points[0].status_entity) in ['ready_to_charge','awaiting_start','charging']
@@ -417,7 +616,9 @@ automation:
         then:
           - action: script.easee_record_circuit_command
             data: {amps: "{{ allocation.circuit }}", primary_device_id: "{{ primary }}"}
-      - if: "{{ point_limits and (reductions or snapshot.rows | rejectattr('confirmed') | list) }}"
+      - if: >-
+          {{ point_limits and (reductions | count > 0 or
+             snapshot.rows | rejectattr('confirmed') | list | count > 0) }}
         then:
           - action: persistent_notification.create
             data:
@@ -430,7 +631,7 @@ automation:
                 - variables:
                     p: "{{ repeat.item }}"
                     safe: "{{ [allocation.caps[p.key],p.sent,p.effective] | min | int }}"
-                - if: "{{ allocation.caps[p.key] < p.sent or ((p.effective!=safe or not p.confirmed) and ts-p.asked >= 30) }}"
+                - if: "{{ allocation.caps[p.key] < p.sent or ((p.effective!=safe or not p.confirmed) and ts-p.attempted >= 30) }}"
                   then:
                     - action: script.easee_record_point_command
                       continue_on_error: true

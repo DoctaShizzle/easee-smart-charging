@@ -16,6 +16,11 @@ class WriterFixture:
         self.t = 1100
         self.commands = []
         self.fail_device = None
+        self.fail_current = None
+        self.auto_ack = False
+        self.wait_hook = None
+        self.notifications = {}
+        self.circuit = "sensor.circuit_limit"
         self.site = "sensor.easee_circuit_installation"
         self.attrs = {(self.site, "points"): points, (self.site, "primary_key"): "primary",
                       (self.site, "use_home_batteries"): True,
@@ -25,9 +30,18 @@ class WriterFixture:
                           "EV": {"phase_count_by_supply_and_charger_mode": {"site":{"Auto":1}},
                                  "max_ac_power_kw_by_supply_and_charger_mode": {"site":{"Auto":8}}}}}
         self.devices = {}
+        self.attrs[self.site, "circuit_limit_entity"] = self.circuit
+        self.attrs[self.circuit, "unit_of_measurement"] = "A"
+        self.attrs[self.circuit, "circuit_id"] = 1
+        for phase in ("P1", "P2", "P3"):
+            self.attrs[self.circuit, "state_dynamicCircuitCurrent" + phase] = 0
+        self.devices[self.circuit] = points[0]["device_id"]
         self.values = {}
         self.reported = {}
         self.changed = {}
+        self.set(self.circuit, 0)
+        self.set("input_datetime.easee_circuit_reconciliation_started_at", self.t)
+        self.attrs["input_datetime.easee_circuit_reconciliation_started_at", "timestamp"] = self.t
         for k,v in {
             "select.easee_charger_priority":"Balanced", "sensor.easee_site_minimum_charging_current":6,
             "sensor.easee_site_maximum_charger_current":32, "input_select.easee_circuit_reconciliation":"cold",
@@ -95,7 +109,8 @@ class WriterFixture:
                 for k,v in s["variables"].items():
                     ctx[k] = self.render(v,ctx)
             elif "if" in s:
-                stop = self.execute(s.get("then" if self.render(s["if"],ctx) else "else",[]),ctx)
+                matched = str(self.render(s["if"],ctx)).lower() == "true"
+                stop = self.execute(s.get("then" if matched else "else",[]),ctx)
                 if stop:
                     return stop
             elif "repeat" in s:
@@ -105,6 +120,15 @@ class WriterFixture:
                         return stop
             elif "stop" in s:
                 return s
+            elif "wait_template" in s:
+                self.t += 1
+                if self.wait_hook:
+                    self.wait_hook(self, ctx)
+                completed = str(self.render(s["wait_template"], ctx)).lower() == "true"
+                if not completed:
+                    self.t += 30
+                self.set("sensor.grid", self("sensor.grid"))
+                ctx["wait"] = dict(completed=completed)
             elif "event" in s:
                 self.render(s["event_data"],ctx)
             else:
@@ -121,10 +145,25 @@ class WriterFixture:
                         ctx[s["response_variable"]] = data[stop["response_variable"]]
                 elif action.startswith("easee."):
                     self.commands.append((action,data))
-                    if data["device_id"]==self.fail_device:
+                    if data["device_id"]==self.fail_device or (self.fail_current is not None and data.get("current")==self.fail_current):
                         raise ConnectionError
+                    if "current_p1" in data and (self(self.circuit) != str(data["current_p1"]) or
+                            any(self.attrs[self.circuit, "state_dynamicCircuitCurrent" + phase] != data["current_p1"]
+                                for phase in ("P1", "P2", "P3"))):
+                        self.set(self.circuit, data["current_p1"])
+                        for phase in ("P1", "P2", "P3"):
+                            self.attrs[self.circuit, "state_dynamicCircuitCurrent" + phase] = data["current_p1"]
+                    elif "current" in data and self.auto_ack:
+                        p = next(p for p in self.points if p["device_id"] == data["device_id"])
+                        if self(p["limit_entity"]) != str(data["current"]):
+                            self.set(p["limit_entity"], data["current"])
                 elif action in ["input_number.set_value","input_select.select_option","input_datetime.set_datetime"]:
-                    self.set(self.render(s["target"]["entity_id"],ctx),next(iter(data.values())))
+                    entity = self.render(s["target"]["entity_id"], ctx)
+                    self.set(entity, next(iter(data.values())))
+                    if action == "input_datetime.set_datetime":
+                        self.attrs[entity, "timestamp"] = data["timestamp"]
+                elif action == "persistent_notification.create":
+                    self.notifications[data["notification_id"]] = data["message"]
                 elif not action.startswith("persistent_notification."):
                     raise AssertionError(action)
 
@@ -136,6 +175,95 @@ class WriterFixture:
 
 
 class WriterSequenceTests(unittest.TestCase):
+    def pending_zero(self):
+        w = self.fixture(2)
+        for p in w.points:
+            w.set(p["limit_entity"], 0)
+            w.set("input_number.easee_" + p["key"] + "_cap_sent", 0)
+        w.t += 1
+        w.tick()
+        w.t += 31
+        w.set("sensor.grid", 0)
+        w.auto_ack = True
+        return w
+
+    def test_unchanged_zero_commands_get_serial_checks_under_circuit_hold(self):
+        w = self.pending_zero()
+        original = w.changed["input_datetime.easee_primary_cap_requested_at"]
+        a, b = w.points
+        commands = w.tick()
+        self.assertEqual(commands, [(a["device_id"], 0), (b["device_id"], 0),
+                                    (a["device_id"], 6), (a["device_id"], 0),
+                                    (b["device_id"], 6), (b["device_id"], 0)])
+        self.assertEqual(w("input_select.easee_circuit_reconciliation"), "confirming")
+        self.assertEqual(w(w.circuit), "0")
+        self.assertGreater(w.changed["input_datetime.easee_primary_cap_requested_at"], original)
+        w.tick()
+        self.assertEqual(w("input_select.easee_circuit_reconciliation"), "running")
+
+    def test_identical_retries_preserve_request_and_refresh_attempt_clock(self):
+        w = self.pending_zero()
+        p = w.points[0]
+        original = w.changed["input_datetime.easee_primary_cap_requested_at"]
+        w.execute(w.scripts["easee_record_point_command"]["sequence"], dict(point=p, amps=0))
+        self.assertEqual(w.changed["input_datetime.easee_primary_cap_requested_at"], original)
+        self.assertEqual(w.changed["input_datetime.easee_primary_cap_attempted_at"], w.t)
+
+    def test_missing_stale_wrong_device_or_nonzero_phase_blocks_checks(self):
+        for invalid in ("missing", "stale", "device", "phase", "units"):
+            with self.subTest(invalid=invalid):
+                w = self.pending_zero()
+                if invalid == "missing":
+                    w.set(w.circuit, "unavailable")
+                elif invalid == "stale":
+                    w.reported[w.circuit] = 1
+                elif invalid == "device":
+                    w.devices[w.circuit] = "c" * 32
+                elif invalid == "phase":
+                    w.attrs[w.circuit, "state_dynamicCircuitCurrentP3"] = 6
+                else:
+                    w.attrs[w.circuit, "unit_of_measurement"] = "W"
+                commands = w.tick()
+                self.assertFalse(any(amps > 0 for _, amps in commands))
+                self.assertEqual(w("input_select.easee_circuit_reconciliation"), "confirming")
+
+    def test_failed_raise_or_return_is_restored_and_not_probed_again(self):
+        for failed in (6, 0):
+            with self.subTest(failed=failed):
+                w = self.pending_zero()
+                w.fail_current = failed
+                a, b = w.points
+                commands = w.tick()
+                self.assertIn((a["device_id"], 6), commands)
+                self.assertIn((a["device_id"], 0), commands)
+                self.assertNotIn((b["device_id"], 6), commands)
+                self.assertEqual(w("input_select.easee_circuit_reconciliation"), "blocked")
+                self.assertIn("not freshly confirmed", w.notifications["easee_shared_control"])
+                w.t += 31
+                w.set("sensor.grid", 0)
+                self.assertFalse(any(amps > 0 for _, amps in w.tick()))
+
+    def test_lost_circuit_hold_returns_point_to_zero_and_blocks(self):
+        w = self.pending_zero()
+        w.wait_hook = lambda fixture, _: fixture.attrs.update({
+            (fixture.circuit, "state_dynamicCircuitCurrentP2"): 6})
+        a, b = w.points
+        commands = w.tick()
+        self.assertIn((a["device_id"], 6), commands)
+        self.assertIn((a["device_id"], 0), commands)
+        self.assertNotIn((b["device_id"], 6), commands)
+        self.assertEqual(w("input_select.easee_circuit_reconciliation"), "blocked")
+
+    def test_restart_with_interrupted_check_restricts_before_allocation(self):
+        w = self.pending_zero()
+        p = w.points[0]
+        w.set("input_number.easee_primary_cap_sent", 6)
+        w.set(p["limit_entity"], 6)
+        w.set("input_select.easee_circuit_reconciliation", "cold")
+        commands = w.tick()
+        self.assertFalse(any(amps > 0 for _, amps in commands))
+        self.assertEqual(w("input_select.easee_circuit_reconciliation"), "confirming")
+
     def test_idle_sources_and_confirmed_caps_do_not_expire_but_p1_still_does(self):
         for count in (1, 2):
             w = self.fixture(count)

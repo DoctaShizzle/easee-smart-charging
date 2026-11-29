@@ -103,16 +103,17 @@ class SharedWriterTests(unittest.TestCase):
 
     def test_startup_requires_post_command_effective_zero_for_every_point(self):
         boot = next(a for a in self.actions if "phase != 'running'" in a.get("if", ""))
-        test = ENV.from_string(next(step["if"] for step in boot["then"] if "if" in step))
+        test = ENV.from_string(next(step["if"] for step in boot["then"]
+                                    if "phase in ['confirming','blocked']" in step.get("if", "")))
         for confirmed, amps, expected in ((False, 0, False), (True, 16, False), (True, 0, True)):
             rows = [dict(confirmed=True, effective=0), dict(confirmed=confirmed, effective=amps)]
             self.assertEqual(test.render(snapshot=dict(errors=[], rows=rows), phase="confirming",
-                                         point_limits=True), expected)
+                                         point_limits=True, circuit_feedback=dict(zero=True)), expected)
 
     def test_unconfirmed_restriction_blocks_all_dependent_increases(self):
         gate = next(a for a in self.actions if "point_limits and (reductions" in a.get("if", ""))
         test = ENV.from_string(gate["if"])
-        self.assertTrue(test.render(point_limits=True, reductions=[], snapshot=dict(rows=[dict(confirmed=False)])))
+        self.assertIs(test.render(point_limits=True, reductions=[], snapshot=dict(rows=[dict(confirmed=False)])), True)
         self.assertEqual(gate["then"][-1]["stop"], "Wait for newly reported restrictions")
 
     def snapshot_fixture(self):
