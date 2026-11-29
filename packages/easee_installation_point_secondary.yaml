@@ -43,12 +43,14 @@ input_number:
     min: 0
     max: 100
     step: 1
+    mode: box
     unit_of_measurement: "%"
   easee_secondary_target_soc:
     name: Secondary target SoC
     min: 0
     max: 100
     step: 1
+    mode: box
     unit_of_measurement: "%"
   easee_secondary_cap_sent:
     name: Secondary last commanded cap
