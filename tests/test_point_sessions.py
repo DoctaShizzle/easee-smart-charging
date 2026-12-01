@@ -128,7 +128,8 @@ class SessionTests(unittest.TestCase):
             states=self.states, has_value=lambda k: self.states(k) not in ("unknown", "unavailable"),
             state_attr=lambda k, a: self.states[k].attributes.get(a) if k in self.states else None,
             is_state=lambda k, v: self.states(k) == v,
-            device_id=lambda e: next((p["device_id"] for p in self.points if e == p.get("online_entity")), None),
+            device_id=lambda e: next((p["device_id"] for p in self.points
+                                      if e in (p.get("online_entity"), p.get("session_id_entity"))), None),
             is_number=numeric, now=lambda: datetime.fromtimestamp(self.t, timezone.utc),
             as_timestamp=lambda v, default=0: v.timestamp() if isinstance(v, datetime) else float(v or default),
         )
@@ -619,25 +620,62 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(self.notifications), count)
         self.assertEqual(self.notices, {"easee_secondary_smart_plan_fallback": "secondary"})
 
-    def test_counter_advance_after_restart_does_not_restore_progress(self):
+    def test_same_easee_plug_session_restores_progress_after_restart(self):
         def meter(value):
             self.set("sensor.primary_e", value, unit_of_measurement="kWh")
-        meter(8)
-        self.readings()
-        self.dispatch("sync")
-        self.dispatch("arm")
-        self.t += 90
-        meter(8.1)
-        self.tick()
-        self.dispatch("meter", observed_ts=self.t, observed_kwh=8.1)
-        self.t += 10
-        self.tick("restart")
-        self.assertIsNone(self.readings()["primary"]["delivered"])
-        self.t += 10
-        meter(8.2)
-        self.readings()
-        self.dispatch("meter", observed_ts=self.t, observed_kwh=8.2)
-        self.assertIsNone(self.readings()["primary"]["delivered"])
+
+        def session(sid="374", start=5000):
+            self.set("sensor.primary_session", sid,
+                     state_currentSessionStart=datetime.fromtimestamp(start, timezone.utc))
+
+        def restart(quiet=False, **after):
+            self.setUp()
+            if not after.get("unmapped"):
+                self.points[0]["session_id_entity"] = "sensor.primary_session"
+            session()
+            meter(8)
+            if quiet:
+                self.t += 1801
+            self.tick()
+            self.dispatch("sync")
+            self.dispatch("arm")
+            if not quiet:
+                self.t += 90
+                meter(8.1)
+                self.tick()
+                self.dispatch("meter", observed_ts=self.t, observed_kwh=8.1)
+                self.assertAlmostEqual(self.readings()["primary"]["delivered"], .1)
+            self.t += 10
+            self.tick("restart")
+            self.assertIsNone(self.readings()["primary"]["delivered"])
+            self.t += 30
+            session(after.get("sid", "374"), after.get("start", 5000))
+            self.set("sensor.primary_s", after.get("status", "charging"))
+            meter(after.get("counter", 8 if quiet else 8.3))
+            self.tick()
+            self.dispatch("sync")
+            return self.readings()["primary"]["delivered"]
+
+        with self.subTest("anchored"):
+            self.assertAlmostEqual(restart(), .3)
+            self.t += 30
+            meter(8.4)
+            self.tick()
+            self.dispatch("meter", observed_ts=self.t, observed_kwh=8.4)
+            self.assertAlmostEqual(self.readings()["primary"]["delivered"], .4)
+            self.assertEqual(json.loads(self.states("input_text.easee_primary_meter_checkpoint"))["session"],
+                             ["374", 5000])
+        with self.subTest("quiet counter at arm"):
+            self.assertEqual(restart(quiet=True), 0)
+            self.t += 30
+            meter(8.2)
+            self.tick()
+            self.dispatch("meter", observed_ts=self.t, observed_kwh=8.2)
+            self.assertAlmostEqual(self.readings()["primary"]["delivered"], .2)
+        for case in (dict(unmapped=True), dict(sid="375"), dict(start=5001), dict(counter=8.05),
+                     dict(status="disconnected"), dict(quiet=True, counter=8.1)):
+            with self.subTest(**case):
+                self.assertIsNone(restart(**case))
 
     def test_only_a_current_sessions_result_can_latch_or_announce(self):
         self.dispatch("sync")

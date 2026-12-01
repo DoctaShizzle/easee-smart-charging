@@ -438,6 +438,12 @@ script:
           mode_entity: "input_select.{{ prefix }}mode"
           connected: [ready_to_charge, awaiting_start, charging, completed]
           reading: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get(key, {}) }}"
+          # Easee's charger session ID and start time identify one plug-in; unmapped or unavailable is none.
+          plug_session: >-
+            {% set e = p.get('session_id_entity','') %}
+            {% set start = as_timestamp(state_attr(e,'state_currentSessionStart'),0) if e is string and e else 0 %}
+            {{ [states(e), start] if e is string and e.startswith('sensor.') and device_id(e) == p.device_id and
+               has_value(e) and start > 0 else none }}
           observed: "{{ observed_status | default(reading.get('status')) }}"
           modes: {Default: "{% from 'easee_text.jinja' import text -%}{{ text['cards.mode.default'] }}", Boost: "{% from 'easee_text.jinja' import text -%}{{ text['cards.mode.boost'] }}", Solar only: "{% from 'easee_text.jinja' import text -%}{{ text['cards.mode.solar_only'] }}"}
           active_now: "{{ is_state(active,'on') }}"
@@ -468,6 +474,31 @@ script:
         then:
           - action: input_boolean.turn_off
             target: {entity_id: "{{ arm_refused }}"}
+      # After a restart or power-tracking gap, the same Easee plug session proves the car stayed
+      # connected, so its session counter carries armed progress onto the new power integral.
+      - if: "{{ operation == 'sync' and active_now }}"
+        then:
+          - variables:
+              old: "{{ states(checkpoint) | from_json({}) }}"
+              row: "{{ (state_attr('sensor.easee_point_power_integrals','traces') or {}).get(key,{}) }}"
+              meter: "{{ reading.get('reported_meter') }}"
+              ac: >-
+                {% set elapsed = as_timestamp(now()) - row.get('ts',0) %}
+                {% set limit = state_attr('sensor.easee_circuit_installation','charger_max_age_s') | float(300) %}
+                {{ row.estimate + row.power*elapsed/3600000 if is_number(row.get('power')) and
+                   0 <= elapsed <= limit else none }}
+          - if: >-
+              {{ old is mapping and is_number(old.get('b')) and is_number(old.get('h')) and
+                 is_number(row.get('progress_epoch')) and old.get('epoch') != row.progress_epoch and
+                 plug_session is not none and old.get('session') == plug_session and
+                 states(p.status_entity) in connected and is_number(ac) and is_number(meter) and
+                 meter >= old.h and (old.get('anchored') or meter == old.h) }}
+            then:
+              - action: input_text.set_value
+                target: {entity_id: "{{ checkpoint }}"}
+                data: >-
+                  {{ {'value': dict(b=ac,h=meter,epoch=row.progress_epoch,offset=old.get('offset',0)+meter-old.h,
+                       anchored=true,session=plug_session) | to_json} }}
       - choose:
           - conditions: "{{ operation == 'meter' }}"
             sequence:
@@ -497,7 +528,7 @@ script:
                   {% set delta = observed_kwh-old.h if is_number(old.get('h')) and
                        observed_kwh > old.h and old.get('anchored') else ac-old.b %}
                   {% set updated = dict(b=ac,h=observed_kwh,epoch=row.progress_epoch,
-                       offset=old.get('offset',0)+delta,anchored=true) %}
+                       offset=old.get('offset',0)+delta,anchored=true,session=old.get('session')) %}
                   {{ {'value': updated | to_json} }}
 
           - conditions: "{{ operation == 'clear_stale_prompts' }}"
@@ -621,7 +652,9 @@ script:
                     target: {entity_id: "{{ checkpoint }}"}
                     data: >-
                       {% set anchored = is_number(meter) and as_timestamp(states[p.energy_entity].last_reported,0) >= as_timestamp(now()) %}
-                      {{ {'value': dict(b=baseline,h=meter,epoch=row.progress_epoch,anchored=anchored) | to_json} }}
+                      {# A quiet counter is still this plug session's high water once Easee proves the session. #}
+                      {% set high = meter if is_number(meter) or plug_session is none else reading.get('reported_meter') %}
+                      {{ {'value': dict(b=baseline,h=high,epoch=row.progress_epoch,anchored=anchored,session=plug_session) | to_json} }}
                   - action: "input_boolean.turn_{{ 'on' if result.status == 'target_met' else 'off' }}"
                     target: {entity_id: "{{ latch }}"}
                   - action: input_boolean.turn_on

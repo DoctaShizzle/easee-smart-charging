@@ -86,6 +86,7 @@ template:
                    power_entity='sensor.garage_easee_primary_charger_power',
                    energy_entity='sensor.garage_easee_primary_charger_session_energy',
                    online_entity='binary_sensor.garage_easee_primary_charger_online',
+                   session_id_entity='sensor.garage_easee_primary_charger_current_session_id',
                    limit_entity='sensor.garage_easee_primary_charger_dynamic_charger_limit',
                    shelly=dict(enabled=true, device='shellypro2-ec62609eaa2c',
                               solar_led='switch.shellypro2_ec62609eaa2c_output_0',
@@ -97,6 +98,7 @@ template:
                    power_entity='sensor.garden_easee_secondary_charger_power',
                    energy_entity='sensor.garden_easee_secondary_charger_session_energy',
                    online_entity='binary_sensor.garden_easee_secondary_charger_online',
+                   session_id_entity='sensor.garden_easee_secondary_charger_current_session_id',
                    limit_entity='sensor.garden_easee_secondary_charger_dynamic_charger_limit',
                    shelly=dict(enabled=false),
                    max_a=32)
