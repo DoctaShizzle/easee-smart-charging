@@ -131,6 +131,21 @@ class SharedAdapterTest(unittest.TestCase):
             tariff_schedule_data={f"schedule.{k}": v for k, v in TARIFF["schedule"].items()},
             tariff_source_data=dict(prices=prices)))
 
+    def configure_capacity(self, peak="2500", average="0"):
+        self.attrs.update({
+            (REG, "capacity_monthly_peak_entity"): "sensor.peak",
+            (REG, "capacity_quarter_demand_entity"): "sensor.demand",
+            (REG, "capacity_rate_eur_per_kw_year"): {"2026": 60, "2027": 72},
+            (REG, "meter_max_age_s"): 60,
+            ("sensor.peak", "unit_of_measurement"): "W",
+            ("sensor.demand", "unit_of_measurement"): "W",
+        })
+        self.states.update({"sensor.peak": peak, "sensor.demand": average})
+        for key in ("primary", "secondary"):
+            self.states[f"input_number.easee_{key}_target_soc"] = "29"
+        for row in self.attrs[SUN, "intervals"]:
+            row["global_tilted_irradiance_instant_w_m2"] = 0
+
     def evaluate(self, real_services=False, **ctx):
         for step in SEQUENCE:
             if "variables" in step:
@@ -153,6 +168,96 @@ class SharedAdapterTest(unittest.TestCase):
                 return ctx[step["response_variable"]]
         self.fail("No response")
 
+    def test_capacity_prefers_later_grid_energy_when_first_quarter_already_near_peak(self):
+        self.configure_capacity(peak="3500", average="3250")
+        self.states["input_boolean.easee_secondary_active"] = "off"
+        self.states["input_number.easee_primary_target_soc"] = "27"
+        result = self.evaluate(real_services=True)
+        point = result["points"]["primary"]
+        self.assertEqual(point["status"], "ready")
+        self.assertEqual(point["floor_a"], 0)
+        self.assertEqual(point["next_slot_start_ts"], QUARTER + 900)
+        self.assertEqual(result["capacity_tariff"]["selected"], "peak_aware")
+        self.assertAlmostEqual(result["capacity_tariff"]["cost_eur"], 0)
+
+        self.attrs[REG, "capacity_rate_eur_per_kw_year"] = {"2026": 0.01}
+        result = self.evaluate(real_services=True)
+        self.assertGreater(result["points"]["primary"]["floor_a"], 0)
+        self.assertEqual(result["capacity_tariff"]["selected"], "energy_price")
+
+    def test_capacity_scores_shared_peak_once_and_preserves_feasible_targets(self):
+        self.configure_capacity()
+        result = self.evaluate(real_services=True)
+        self.assertEqual([p["status"] for p in result["points"].values()], ["ready", "ready"])
+        capacity = result["capacity_tariff"]
+        peak = capacity["months"]["2026-11"]["projected_peak_kw"]
+        expected_peak = max(
+            4 * sum(p["slot_energy_kwh"].get(i, 0) for p in result["points"].values()) + base_kw
+            for i, base_kw in enumerate((0.2, 0.3))
+        )
+        self.assertGreater(peak, 2.5)
+        self.assertAlmostEqual(peak, expected_peak)
+        self.assertAlmostEqual(capacity["cost_eur"], (peak - 2.5) * 5)
+        self.assertNotIn("capacity_tariff", result["points"]["primary"])
+
+    def test_capacity_missing_quarter_sample_preserves_energy_price_plan(self):
+        self.configure_capacity()
+        self.states.timestamps["sensor.demand"] = QUARTER - 1
+        result = self.evaluate(real_services=True)
+        self.assertEqual(result["capacity_tariff"]["status"], "meter_unavailable")
+        self.assertIsNone(result["capacity_tariff"].get("cost_eur"))
+        self.attrs.pop((REG, "capacity_rate_eur_per_kw_year"))
+        self.assertEqual(result["points"], self.evaluate(real_services=True)["points"])
+
+    def test_blank_or_omitted_demand_mapping_disables_capacity_planning(self):
+        self.configure_capacity()
+        for field in ("capacity_monthly_peak_entity", "capacity_quarter_demand_entity"):
+            key = REG, field
+            original = self.attrs.pop(key)
+            for value in (None, ""):
+                with self.subTest(field=field, value=value):
+                    if value is not None:
+                        self.attrs[key] = value
+                    result = self.evaluate(real_services=True)
+                    self.assertEqual(result["capacity_tariff"], {"status": "disabled"})
+                    self.assertEqual(result["status"], "ready")
+            self.attrs[key] = original
+
+    def test_capacity_uses_local_month_and_rate_at_year_rollover(self):
+        self.configure_capacity(peak="9.399")
+        self.attrs["sensor.peak", "unit_of_measurement"] = "kW"
+        self.states["input_boolean.easee_secondary_active"] = "off"
+        self.states["input_number.easee_primary_target_soc"] = "27"
+        before_midnight = _as_timestamp("2026-12-31T22:50:00Z")
+        after_midnight = _as_timestamp("2026-12-31T23:01:00Z")
+        shift = before_midnight - NOW
+        self.attrs[f"input_datetime.easee_primary_departure", "timestamp"] += shift
+        for k in ("source_updated_at_utc", "forecast_end_utc"):
+            self.attrs[SUN, k] = _iso_utc(_as_timestamp(self.attrs[SUN, k]) + shift)
+        for row in self.attrs[SUN, "intervals"] + self.tariff["intervals"]:
+            for k, v in row.copy().items():
+                if k.endswith("_utc"):
+                    row[k] = _iso_utc(_as_timestamp(v) + shift)
+        with patch.object(self, "normalized_tariff", return_value=self.tariff):
+            with patch(f"{__name__}.NOW", before_midnight):
+                result = self.evaluate(real_services=True)["capacity_tariff"]
+            months = result["months"]
+            self.assertEqual(result["selected"], "energy_price")
+            self.assertEqual(result["cost_eur"], 0)
+            self.assertAlmostEqual(months["2026-12"]["baseline_kw"], 9.399)
+            self.assertEqual(months["2026-12"]["rate_eur_per_kw_year"], 60)
+            self.assertEqual(months["2027-01"]["baseline_kw"], 2.5)
+            self.assertEqual(months["2027-01"]["rate_eur_per_kw_year"], 72)
+
+            self.tariff["intervals"].pop(0)
+            self.tariff["intervals"][0]["start_utc"] = _iso_utc(after_midnight)
+            with patch(f"{__name__}.NOW", after_midnight):
+                result = self.evaluate(real_services=True)["capacity_tariff"]
+                self.assertEqual(list(result["months"]), ["2027-01"])
+                self.assertEqual(result["months"]["2027-01"]["baseline_kw"], 2.5)
+                del self.attrs[REG, "capacity_rate_eur_per_kw_year"]["2027"]
+                self.assertEqual(self.evaluate(real_services=True)["capacity_tariff"]["status"], "rate_unavailable")
+
     def test_partial_quarter_net_solar_and_phase_limited_ac_request(self):
         result = self.evaluate()
         self.assertEqual(self.calls[0][1], dict(start_at=_iso_utc(NOW), end_at=_iso_utc(QUARTER + 1800)))
@@ -161,7 +266,8 @@ class SharedAdapterTest(unittest.TestCase):
         self.assertEqual(data["points"][0], dict(key="primary", required_kwh=11.75,
                                                  max_a=17, watts_per_amp=460, departure_ts=QUARTER + 1800))
         self.assertEqual(data["slots"][0], dict(start_ts=NOW, end_ts=QUARTER + 900,
-                                               solar_w=3700, import_price=-0.05, export_price=0.07))
+                                               solar_w=3700, household_net_w=-3700, month="2026-11",
+                                               import_price=-0.05, export_price=0.07))
         self.assertEqual(data["slots"][1]["solar_w"], 0)
         point = result["points"]["primary"]
         self.assertEqual((point["name"], point["device_id"], point["session_id"], point["evaluated_ts"],
@@ -261,6 +367,45 @@ class SharedAdapterTest(unittest.TestCase):
         self.evaluate()
         p, = self.calls[-1][1]["points"]
         self.assertEqual((p["max_a"], p["max_power_w"]), (18, 7900))
+
+    def test_one_overnight_session_spreads_equal_price_energy_with_two_installed_points(self):
+        boundaries = [NOW] + [QUARTER + i * 900 for i in range(1, 25)]
+        self.attrs[REG, "circuit_a"] = 32
+        self.attrs[REG, "points"][0]["max_a"] = 32
+        profiles_attr = ("sensor.easee_installation_defaults", "vehicle_profiles")
+        profiles = json.loads(self.attrs[profiles_attr])
+        profiles["Car"]["phase_count_by_supply_and_charger_mode"]["supply"]["Auto"] = 1
+        self.attrs[profiles_attr] = json.dumps(profiles)
+        self.attrs[SUN, "forecast_end_utc"] = _iso_utc(boundaries[-1])
+        self.attrs[SUN, "intervals"] = [
+            dict(start_utc=_iso_utc(QUARTER + i * 900), end_utc=_iso_utc(end),
+                 global_tilted_irradiance_instant_w_m2=0)
+            for i, end in enumerate(boundaries[1:])
+        ]
+        price_row = self.tariff["intervals"][0]
+        self.tariff["intervals"] = [
+            dict(price_row, start_utc=_iso_utc(start), end_utc=_iso_utc(end),
+                 import_price_eur_per_kwh=0.2)
+            for start, end in zip(boundaries, boundaries[1:])
+        ]
+        self.normalized_tariff = lambda **_: self.tariff
+        self.states.update({
+            "input_boolean.easee_secondary_active": "off",
+            "input_number.easee_primary_start_soc": "87",
+            "input_number.easee_primary_target_soc": "100",
+            "sensor.easee_primary_delivered_kwh": "0",
+            "sensor.easee_planner_charging_efficiency": "92",
+            "sensor.easee_site_maximum_charger_current": "32",
+        })
+        self.attrs["input_datetime.easee_primary_departure", "timestamp"] = boundaries[-1]
+
+        point = self.evaluate(real_services=True)["points"]["primary"]
+        self.assertEqual(point["status"], "ready")
+        self.assertEqual(point["max_a"], 32)
+        self.assertAlmostEqual(point["planned_kwh"], 6.5 / 0.92)
+        self.assertEqual(set(point["slot_energy_kwh"]), set(range(24)))
+        self.assertLessEqual(max(w["amps"] for w in point["first_slot_windows"]), 6)
+        self.assertAlmostEqual(point["cost_eur"], 0.2 * point["planned_kwh"])
 
     def test_past_proposed_departure_has_local_actionable_status(self):
         self.states["input_boolean.easee_primary_active"] = "off"

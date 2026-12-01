@@ -188,8 +188,9 @@ script:
                       not is_number(buy) or not is_number(sell) %}
                   {% set ns.error = text['planner.error.interval'] %}
                 {% else %}
+                  {% set net = load - [pv * irradiance | float, inverter] | min %}
                   {% set ns.slots = ns.slots + [dict(start_ts=start, end_ts=end,
-                       solar_w=[[pv * irradiance | float, inverter] | min - load, 0] | max,
+                       solar_w=[-net, 0] | max, household_net_w=net, month=start | timestamp_custom('%Y-%m', true),
                        import_price=buy | float, export_price=sell | float)] %}
                   {% set ns.cursor = end %}
                 {% endif %}
@@ -203,6 +204,50 @@ script:
               result: "{{ dict(status='unavailable', points=snapshot.results, errors=snapshot.errors + timeline.errors, evaluated_ts=evaluated_ts) }}"
           - stop: Cannot cost or allocate without complete fresh data
             response_variable: result
+      - variables:
+          capacity: >-
+            {% set rates = state_attr(registry, 'capacity_rate_eur_per_kw_year') %}
+            {% set peak_entity = state_attr(registry, 'capacity_monthly_peak_entity') %}
+            {% set demand_entity = state_attr(registry, 'capacity_quarter_demand_entity') %}
+            {% set month = timeline.slots[0].month %}
+            {% set quarter = evaluated_ts // 900 * 900 %}
+            {% set first_of_month = quarter | timestamp_custom('%d %H:%M', true) == '01 00:00' %}
+            {% set ns = namespace(rates={}, reads=[], status='ready') %}
+            {% if rates in [none, '', {}] or peak_entity in [none, ''] or demand_entity in [none, ''] %}
+              {% set ns.status = 'disabled' %}
+            {% elif rates is not mapping %}
+              {% set ns.status = 'rate_unavailable' %}
+            {% else %}
+              {% for s in timeline.slots %}
+                {% set m = s.month %}
+                {% set rate = rates.get(m[:4]) %}
+                {% if not is_number(rate) or rate | float <= 0 %}
+                  {% set ns.status = 'rate_unavailable' %}
+                {% elif m not in ns.rates %}
+                  {% set ns.rates = ns.rates | combine({m: rate | float}) %}
+                {% endif %}
+              {% endfor %}
+              {% set max_age = state_attr(registry, 'meter_max_age_s') | float(60) %}
+              {% for e in [peak_entity, demand_entity] if ns.status == 'ready' %}
+                {% if (loop.first and first_of_month) or (not loop.first and evaluated_ts == quarter) %}
+                  {% set ns.reads = ns.reads + [0] %}
+                {% else %}
+                  {% set value = states(e) if e is string and e.startswith('sensor.') else none %}
+                  {% set unit = state_attr(e, 'unit_of_measurement') if value is not none else none %}
+                  {% set report = as_timestamp(states[e].last_reported, 0) | int if is_number(value) else 0 %}
+                  {% if not (is_number(value) and value | float >= 0 and unit in ['W','kW']
+                             and 0 <= evaluated_ts - report <= max_age
+                             and report | timestamp_custom('%Y-%m', true) == month
+                             and (loop.first or report >= quarter)) %}
+                    {% set ns.status = 'meter_unavailable' %}
+                  {% else %}
+                    {% set ns.reads = ns.reads + [value | float * (1000 if unit == 'kW' else 1)] %}
+                  {% endif %}
+                {% endif %}
+              {% endfor %}
+            {% endif %}
+            {{ dict(status=ns.status, rates=ns.rates, month=month, peak_w=ns.reads[0], accrued_ws=ns.reads[1]*900)
+               if ns.status == 'ready' else dict(status=ns.status) }}
       - action: script.easee_plan_shared_sessions
         data:
           points: "{{ snapshot.requests }}"
@@ -210,6 +255,7 @@ script:
           circuit_a: "{{ circuit_a | int }}"
           priority: "{{ priority }}"
           minimum_a: "{{ minimum_a }}"
+          capacity: "{{ capacity }}"
         response_variable: plan
         continue_on_error: true
       - variables:
@@ -235,7 +281,8 @@ script:
                 {% set ns.errors = ns.errors + [ns.points[k].name ~ (': ' ~ text['planner.error.allocation'])] %}
               {% endif %}
             {% endfor %}
-            {{ dict(status=plan.get('status', 'unavailable'), points=ns.points, errors=ns.errors, evaluated_ts=evaluated_ts) }}
+            {{ dict(status=plan.get('status', 'unavailable'), points=ns.points, errors=ns.errors, evaluated_ts=evaluated_ts,
+                    capacity_tariff=plan.get('capacity_tariff', dict(status=capacity.status if capacity.status != 'ready' else 'no_plan'))) }}
       - stop: Return shared plan
         response_variable: result
   easee_adjust_unreachable_target:
@@ -341,7 +388,7 @@ script:
         description: "List of mappings: key, required_kwh, departure_ts, max_a, watts_per_amp. Only a sole installed point supplies its vehicle max_power_w."
         required: true
       slots:
-        description: "Chronological mappings: start_ts, end_ts, solar_w (net surplus), import_price, export_price (EUR/kWh)."
+        description: "Chronological mappings: start_ts, end_ts, solar_w (net surplus), import_price, export_price (EUR/kWh), and household_net_w and local month for capacity planning."
         required: true
       circuit_a:
         description: Conservative whole-amp sum limit for this plan.
@@ -352,6 +399,8 @@ script:
       minimum_a:
         description: Smallest settable nonzero whole-amp grant.
         required: true
+      capacity:
+        description: Optional site-level meter snapshot and annual EUR/kW rates by local month.
     sequence:
       - variables:
           planner_result: >-
@@ -405,22 +454,56 @@ script:
                 {% endif %}
               {% endfor %}
             {% endif %}
-            {% if not ns.errors and ns.rows and ns.rows[0].max_power_w is defined %}
+            {% set meter = capacity | default(dict(status='disabled')) %}
+            {% set site = namespace(months={}, quarters=[], result={}, score=none, tariff=dict(status=meter.status), comparable=false) %}
+            {% if not ns.errors and meter.status == 'ready' and ns.rows %}
+              {% for s in slots %}
+                {% set month = s.month %}
+                {% set seconds_left = (s.start_ts // 900 + 1)*900 - s.start_ts %}
+                {% set net = s.household_net_w %}
+                {% set accrued = meter.accrued_ws if loop.first else 0 %}
+                {% set no_ev = accrued + [0,net]|max * seconds_left %}
+                {% set prev = site.months.get(month, 2500 if month != meter.month else [2500,meter.peak_w]|max) %}
+                {% set site.months = site.months | combine({month:[prev,no_ev/900]|max}) %}
+                {% set site.quarters = site.quarters + [dict(month=month, no_ev=no_ev, net=net, seconds=s.end_ts-s.start_ts)] %}
+              {% endfor %}
+            {% endif %}
+            {% set largest_wpa = ns.rows | map(attribute='watts_per_amp') | max if ns.rows else 1 %}
+            {% set price_first = namespace(peaks={}) %}
+            {% for fraction in [1, 0, 0.5] if not ns.errors and
+                   (fraction == 1 or (site.comparable and price_first.peaks)) %}
+            {% set ns.result = {} %}
+            {% set trial = namespace(caps=[], added_ws={}) %}
+            {% if fraction < 1 %}
+              {% for q in site.quarters %}
+                {% set base_w = site.months[q.month] %}
+                {% set goal_w = base_w + fraction*(price_first.peaks[q.month]-base_w) %}
+                {# Convert the quarter's remaining import budget to a conservative joint amp limit. #}
+                {% set capacity_w = (goal_w*900-q.no_ev)/q.seconds + [0,-q.net]|max %}
+                {% set amps = [circuit_a,(capacity_w/largest_wpa)|round(7)|round(0,'floor')|int]|min %}
+                {% set trial.caps = trial.caps + [amps if amps >= minimum_a else 0] %}
+              {% endfor %}
+            {% endif %}
+            {% if not ns.errors and ns.rows|length == 1 %}
               {% set p = ns.rows[0] %}
-              {% set watts = [p.max_power_w, p.u*p.watts_per_amp]|min %}
               {% set g = namespace(rows=[], tiers=[], total=0, cutoff=none, seen=0, base=0, levels=[]) %}
-              {% for s in slots if s.start_ts < p.departure_ts and watts > 0 %}
-                {% set seconds = [s.end_ts,p.departure_ts]|min - s.start_ts %}
-                {% set capacity = watts*seconds/3600000 %}
-                {% set pv = [watts,s.solar_w]|min*seconds/3600000 %}
-                {% if s.export_price <= s.import_price %}
-                  {% set tiers = [(s.export_price,pv),(s.import_price,capacity-pv)] %}
-                {% else %}
-                  {% set tiers = [(s.import_price+(s.export_price-s.import_price)*pv/capacity,capacity)] %}
+              {% for s in slots %}
+                {% set cap = [p.u, trial.caps[loop.index0]]|min if trial.caps else p.u %}
+                {% set amp_limit_w = cap*p.watts_per_amp %}
+                {% set watts = [p.max_power_w | default(amp_limit_w), amp_limit_w]|min %}
+                {% if s.start_ts < p.departure_ts and watts > 0 %}
+                  {% set seconds = [s.end_ts,p.departure_ts]|min - s.start_ts %}
+                  {% set energy = watts*seconds/3600000 %}
+                  {% set pv = [watts,s.solar_w]|min*seconds/3600000 %}
+                  {% if s.export_price <= s.import_price %}
+                    {% set tiers = [(s.export_price,pv),(s.import_price,energy-pv)] %}
+                  {% else %}
+                    {% set tiers = [(s.import_price+(s.export_price-s.import_price)*pv/energy,energy)] %}
+                  {% endif %}
+                  {% set g.rows = g.rows+[dict(i=loop.index0,s=s,seconds=seconds,tiers=tiers,cap=cap,watts=watts)] %}
+                  {% set g.total = g.total+energy %}
+                  {% set g.tiers = g.tiers+tiers %}
                 {% endif %}
-                {% set g.rows = g.rows+[dict(i=loop.index0,s=s,seconds=seconds,tiers=tiers)] %}
-                {% set g.total = g.total+capacity %}
-                {% set g.tiers = g.tiers+tiers %}
               {% endfor %}
               {% set target = [g.total,p.required_kwh]|min %}
               {% for price,kwh in g.tiers|sort(attribute='0') if g.cutoff is none and kwh>0 %}
@@ -435,7 +518,7 @@ script:
               {% endfor %}
               {# Find a common charging rate only for energy tied at the marginal price.
                  Cheaper tranches stay allocated, including forecast solar. #}
-              {% set line = namespace(lo=0, hi=watts) %}
+              {% set line = namespace(lo=0, hi=[p.max_power_w | default(p.u*p.watts_per_amp),p.u*p.watts_per_amp]|min) %}
               {% for iteration in range(36) %}
                 {% set mid = (line.lo+line.hi)/2 %}
                 {% set trial = namespace(kwh=g.base) %}
@@ -460,16 +543,21 @@ script:
                 {% set allocated = r.baseline+extra %}
                 {% set energy = allocated|round(9) %}
                 {% if energy>0 %}
-                  {% set current = [p.u,[minimum_a,(allocated*3600000/r.seconds/p.watts_per_amp)|round(7)|round(0,'ceil')|int]|max]|min %}
+                  {% set current = [r.cap,[minimum_a,(allocated*3600000/r.seconds/p.watts_per_amp)|round(7)|round(0,'ceil')|int]|max]|min %}
+                  {% set active_w = [r.watts,current*p.watts_per_amp]|min %}
+                  {% set duration = [r.seconds,(allocated*3600000/active_w)|round(3)]|min %}
                   {% set pv = [energy,r.s.solar_w*r.seconds/3600000]|min %}
                   {% set acc.planned=acc.planned+energy %}
                   {% set acc.solar=acc.solar+pv %}
                   {% set acc.solar_cost=acc.solar_cost+pv*r.s.export_price %}
                   {% set acc.grid_cost=acc.grid_cost+(energy-pv)*r.s.import_price %}
-                  {% set acc.peak=[acc.peak,[watts,current*p.watts_per_amp]|min-r.s.solar_w]|max %}
+                  {% set acc.peak=[acc.peak,active_w-r.s.solar_w]|max %}
                   {% set acc.by_slot=acc.by_slot|combine({r.i:energy}) %}
+                  {% if site.quarters %}
+                    {% set net = site.quarters[r.i].net %}
+                    {% set trial.added_ws = trial.added_ws | combine({r.i:([0,active_w+net]|max-[0,net]|max)*duration}) %}
+                  {% endif %}
                   {% if r.i==0 %}
-                    {% set duration=[r.seconds,(allocated*3600000/[watts,current*p.watts_per_amp]|min)|round(3)]|min %}
                     {% set acc.floor=current %}
                     {% set acc.window=[dict(start_ts=r.s.start_ts,end_ts=r.s.start_ts+duration,amps=current)] %}
                   {% elif acc.next_slot is none or r.s.start_ts < acc.next_slot %}
@@ -494,24 +582,25 @@ script:
               {% set g = namespace(parts=[], tiers=[], a_target=a.demand) %}
               {% for s in slots %}
                 {% set i = loop.index0 %}
+                {% set cap = trial.caps[i] if trial.caps else circuit_a %}
                 {% set cuts = ([s.start_ts,s.end_ts] + ordered|map(attribute='departure_ts')
                     |select('gt',s.start_ts)|select('lt',s.end_ts)|list)|unique|sort %}
                 {% for lo in cuts[:-1] %}
                   {% set hi = cuts[loop.index] %}
-                  {% set u = a.u if lo < a.departure_ts and a.demand > 0 else 0 %}
-                  {% set v = b.u if lo < b.departure_ts and b.demand > 0 else 0 %}
+                  {% set u = [a.u,cap]|min if lo < a.departure_ts and a.demand > 0 else 0 %}
+                  {% set v = [b.u,cap]|min if lo < b.departure_ts and b.demand > 0 else 0 %}
                   {# Upper boundary of the convex hull of legal simultaneous whole-amp grants.
                      Time-sharing adjacent vertices realizes every boundary point without
                      ever starting a car below its minimum. Coordinates are (amps A, amps B). #}
                   {% set h = namespace(vertices=[(0,v)]) %}
                   {% if u > 0 %}
-                    {% if u+v <= circuit_a %}
+                    {% if u+v <= cap %}
                       {% set h.vertices = h.vertices + [(u,v)] %}
-                    {% elif circuit_a >= 2*minimum_a %}
-                      {% set left = [minimum_a,circuit_a-v]|max %}
-                      {% set right = [u,circuit_a-minimum_a]|min %}
-                      {% set h.vertices = h.vertices + [(left,circuit_a-left)] %}
-                      {% if right > left %}{% set h.vertices = h.vertices + [(right,circuit_a-right)] %}{% endif %}
+                    {% elif cap >= 2*minimum_a %}
+                      {% set left = [minimum_a,cap-v]|max %}
+                      {% set right = [u,cap-minimum_a]|min %}
+                      {% set h.vertices = h.vertices + [(left,cap-left)] %}
+                      {% if right > left %}{% set h.vertices = h.vertices + [(right,cap-right)] %}{% endif %}
                       {% if u > right %}{% set h.vertices = h.vertices + [(u,0)] %}{% endif %}
                     {% else %}
                       {% set h.vertices = h.vertices + [(u,0)] %}
@@ -622,7 +711,8 @@ script:
               {% set ledger = namespace(modes=[]) %}
               {% for t in best.candidates %}
                 {% set pv = [slots[t.i].solar_w,t.a*a.watts_per_amp]|min %}
-                {% set ledger.modes = ledger.modes + [dict(i=t.i,ts=t.ts,sec=t.sec,free=circuit_a-t.a,
+                {% set cap = trial.caps[t.i] if trial.caps else circuit_a %}
+                {% set ledger.modes = ledger.modes + [dict(i=t.i,ts=t.ts,sec=t.sec,free=cap-t.a,
                      surplus=slots[t.i].solar_w-pv, grants={a.key:(t.a,pv)})] %}
               {% endfor %}
               {% for p in ordered[1:] if p.active %}
@@ -719,8 +809,53 @@ script:
                      cost_eur=acc.grid_cost+acc.solar_cost,peak_grid_kw=acc.peak/1000,
                      slot_energy_kwh=acc.per_slot)}) %}
               {% endfor %}
+              {% if site.quarters %}
+                {% for t in ledger.modes %}
+                  {% set net = site.quarters[t.i].net %}
+                  {% set power = namespace(w=0) %}
+                  {% for p in ordered %}
+                    {% set power.w = power.w + t.grants.get(p.key,(0,0))[0]*p.watts_per_amp %}
+                  {% endfor %}
+                  {% set added = ([0,power.w+net]|max-[0,net]|max)*t.sec %}
+                  {% set trial.added_ws = trial.added_ws | combine({t.i:trial.added_ws.get(t.i,0)+added}) %}
+                {% endfor %}
+              {% endif %}
             {% endif %}
-            {% set result = dict(status='unavailable' if ns.errors else 'ready', errors=ns.errors,points=ns.result) %}
+            {% set feasible = not ns.result.values() | selectattr('status','equalto','infeasible') | list %}
+            {% if site.quarters and (fraction == 1 or feasible) %}
+              {% set peak = namespace(w=site.months, cost=0, months={}) %}
+              {% for q in site.quarters %}
+                {% set watts = (q.no_ev+trial.added_ws.get(loop.index0,0))/900 %}
+                {% if watts > peak.w[q.month] %}
+                  {% set peak.w = peak.w | combine({q.month:watts}) %}
+                {% endif %}
+              {% endfor %}
+              {% for month, base_w in site.months.items() %}
+                {% set cost = (peak.w[month]-base_w)/1000*meter.rates[month]/12 %}
+                {% set peak.months = peak.months | combine({month:dict(baseline_kw=base_w/1000,
+                     projected_peak_kw=peak.w[month]/1000, rate_eur_per_kw_year=meter.rates[month],
+                     cost_eur=cost)}) %}
+                {% set peak.cost = peak.cost + cost %}
+              {% endfor %}
+              {% set score = ns.result.values() | sum(attribute='cost_eur') + peak.cost %}
+              {% if fraction == 1 and peak.cost > 0.000001 %}
+                {% set price_first.peaks = peak.w %}
+                {% set site.comparable = feasible %}
+              {% endif %}
+              {% if site.score is none or score < site.score - 0.000001 %}
+                {% set site.score = score %}
+                {% set site.result = ns.result %}
+                {% set site.tariff = dict(status='ready', cost_eur=peak.cost, months=peak.months,
+                     selected='energy_price' if fraction == 1 else 'peak_aware') %}
+              {% endif %}
+            {% elif fraction == 1 %}
+              {% set site.result = ns.result %}
+            {% endif %}
+            {% endfor %}
+            {% set result = dict(status='unavailable' if ns.errors else 'ready', errors=ns.errors,points=site.result) %}
+            {% if site.tariff.status != 'disabled' and not ns.errors %}
+              {% set result = dict(result,capacity_tariff=site.tariff) %}
+            {% endif %}
             {{ result if result|string|length <= 240000 else
                dict(status='unavailable', errors=[text['planner.error.size']],points={}) }}
             {%- endfilter -%}
@@ -759,6 +894,10 @@ automation:
         event: start
       - trigger: time_pattern
         minutes: "/15"
+      - trigger: time_pattern
+        minutes: "/15"
+        seconds: 15
+        id: capacity_sample
       - trigger: state
         entity_id:
           - sensor.easee_circuit_installation
@@ -783,14 +922,24 @@ automation:
     conditions:
       - condition: template
         value_template: >-
-          {% if trigger.id | default('') != 'mapped_input' %}
+          {% set registry = 'sensor.easee_circuit_installation' %}
+          {% set rates = state_attr(registry, 'capacity_rate_eur_per_kw_year') %}
+          {% set peak_entity = state_attr(registry, 'capacity_monthly_peak_entity') %}
+          {% set demand_entity = state_attr(registry, 'capacity_quarter_demand_entity') %}
+          {% set capacity_configured = rates is mapping and rates | length > 0
+                and peak_entity not in [none, ''] and demand_entity not in [none, ''] %}
+          {% if trigger.id | default('') == 'capacity_sample' %}
+            {{ capacity_configured }}
+          {% elif trigger.id | default('') != 'mapped_input' %}
             {{ true }}
           {% else %}
             {% set entity = trigger.event.data.entity_id %}
             {% set old = trigger.event.data.old_state %}
             {% set new = trigger.event.data.new_state %}
             {% set units = ['EUR/kWh','€/kWh','ct/kWh','c€/kWh','cent/kWh','cents/kWh'] %}
-            {% set ns = namespace(hit=(old and old.attributes.get('unit_of_measurement') in units)
+            {% set peak_changed = capacity_configured and entity == peak_entity
+                   and (not old or not new or old.state != new.state) %}
+            {% set ns = namespace(hit=peak_changed or (old and old.attributes.get('unit_of_measurement') in units)
                          or (new and new.attributes.get('unit_of_measurement') in units)) %}
             {% for p in state_attr('sensor.easee_circuit_installation','points') or [] if p is mapping and p.key is defined %}
               {% set e = 'easee_' ~ p.key ~ '_' %}
@@ -875,3 +1024,4 @@ template:
           points: "{{ trigger.event.data.result.points }}"
           evaluated_ts: "{{ trigger.event.data.result.evaluated_ts }}"
           errors: "{{ trigger.event.data.result.errors }}"
+          capacity_tariff: "{{ trigger.event.data.result.get('capacity_tariff', dict(status='no_plan')) }}"

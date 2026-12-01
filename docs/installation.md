@@ -63,6 +63,16 @@ No per-charger wiring map is needed. The controller assumes the points may share
 
 For removal, stop the point's session, select `Balanced`, take the device out of service, disable its record and remove its dashboard card. An omitted device still physically operating on the same circuit is not an unmanaged spare: its draw is outside the planner's accounting. Change inventories with charging stopped, run HA configuration validation, then restart.
 
+### Optional Flemish capacity tariff
+
+In the `sensor.easee_circuit_installation` attributes, map `capacity_monthly_peak_entity` to the digital meter's **Peak demand current month** and `capacity_quarter_demand_entity` to its **Average demand** for the current meter quarter. Both are whole-home grid-import readings, in `W` or `kW`. The supplied mappings use the [HomeWizard P1 integration](https://www.home-assistant.io/integrations/homewizard/#p1-meter). Use `Europe/Brussels` for the Home Assistant timezone.
+
+Set `capacity_rate_eur_per_kw_year` to a map of tariff years to annual rates on the **same VAT basis as your energy prices**. The supplied Fluvius West rates include 6% VAT: €60.53/kW/year for 2026 and €66.20/kW/year for 2027 (rounded here). For the next year, open the relevant **Distributienettarieven elektriciteit** workbook on the [Vlaamse Nutsregulator's annual tariff page](https://www.vlaamsenutsregulator.be/elektriciteit-en-aardgas/nettarieven/hoeveel-bedragen-de-distributienettarieven). In **ELEK Overzicht laagspanning**, use **Digitale meter → Capaciteitstarief - gemiddelde maandpiek**, in your Fluvius network area's column and the appropriate VAT section. Add the new year to the map; the planner selects the entry for each quarter's local calendar year. Use the commented `capacity_rate_eur_per_kw_year: "{{ {} }}"` alternative to disable capacity-aware planning.
+
+If the meter does not expose both readings, leave either mapping blank (`""`) or omit it. You can also omit all three capacity settings. Smart still plans using energy prices and solar; leave the separate P1 readings used for live control and energy accounting configured.
+
+While commissioning, compare the monthly reading with [Mijn Fluvius](https://mijn.fluvius.be/) after its data updates. Check that the quarter-demand reading starts near zero at the meter's quarter boundary and that its value in kW times 0.25 hours approximately matches import since that boundary. While a Smart session is armed in Default, inspect `sensor.easee_shared_plan` → `capacity_tariff`. Expect `ready` with an estimated **site-wide** extra cost, or `disabled` if the optional inputs are blank or omitted. `meter_unavailable` or `rate_unavailable` means Smart uses energy prices alone; check the mappings, fresh meter reports, power units and tariff years. The estimate is not a live current cap or a bill.
+
 ## 3. Set up schedules, profiles and sources
 
 1. In **Settings → Devices & services → Helpers**, create a Schedule helper with ID `schedule.easee_charging_schedule`. Set the weekly charging windows. The separate YAML tariff schedules are not user charging windows.

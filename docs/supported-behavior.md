@@ -44,6 +44,8 @@ After you edit an armed target or departure, Default holds the point while its c
 
 **The proposed plan updates automatically** while the point is connected and unarmed. Form edits, changes on the other point, forecast or price updates and the quarter-hour refresh recalculate it. Preview also allows a manual check; Arm always checks the displayed values afresh. The estimated peak EV grid power is the highest planned active charging rate less forecast surplus allocated to that EV, floored at zero. It is not a quarter-hour average or the billed household peak.
 
+With the optional [Flemish capacity tariff](installation.md#optional-flemish-capacity-tariff) configured, Smart can pick a slower or later plan when avoiding a new whole-home monthly peak saves more than cheaper energy slots. It does not trade a reachable target for a cheaper plan or impose a live import cap. Missing meter or rate data leaves energy-price planning in effect.
+
 The departure-delay slider adds whole hours to the displayed departure before arming. Moving it back removes the delay without compounding edits. The maximum applied delay is 24 hours, further limited by available forecast coverage. A manual departure edit establishes a new zero-delay reference; restarting HA also resets the reference to the displayed departure. Once armed, target and departure remain directly editable.
 
 The planner uses the selected profile's usable battery capacity and its AC limit for the installed supply and charger phase mode. The supplied profiles are VW ID.3 and Peugeot e-Expert. For a target above starting SoC, the planner adds the configured battery-energy margin (capped at full capacity), allows for AC-to-battery losses, then subtracts estimated AC-equivalent progress since Arm. A target at or below starting SoC needs no additional energy. For a positive remaining request, fresh tariff and solar data must cover the planning interval through departure; missing coverage means **unavailable**, not that the car is physically incapable of meeting the target.
@@ -55,6 +57,7 @@ In Home Assistant Developer Tools, open `sensor.easee_shared_plan` and inspect `
 | Will this car make its deadline? | Its `status`, `required_kwh`, `planned_kwh` and `unmet_kwh`. For an unavailable result, check the point and shared `errors`. |
 | Why is a small allocation not charging at a fraction of the EV minimum? | `slot_kwh` is energy for the current interval. `first_slot_windows` gives the actual start, end and whole-amp requests: a small allocation can run for just part of the interval. Compare these with the card's allocation reason and **Energy since Smart session start**. |
 | Where does the remaining cost come from? | `solar_kwh`, `grid_kwh` and `cost_eur` describe the forecast allocation, not measured purchases. The estimate excludes capacity tariffs. |
+| Is Smart expected to raise the site's monthly peak? | At the **shared** level, `capacity_tariff` shows the baseline, projected site peak and incremental cost by month. It is a forecast for the site, not a fee per car or a guarantee about the bill. |
 
 Only the controller writes limits to Easee. See [Algorithm and data flow](algorithm.md) for how it shares current.
 

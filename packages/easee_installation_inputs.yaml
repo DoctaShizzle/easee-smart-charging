@@ -58,6 +58,22 @@ template:
           use_home_batteries: "{{ true }}"
           import_energy_entity: sensor.p1_meter_power_import_energy_import
           export_energy_entity: sensor.p1_meter_power_import_energy_export
+          # Optional Flemish digital-meter capacity tariff. Use the same VAT basis as the energy prices.
+          # Official annual tables: https://www.vlaamsenutsregulator.be/elektriciteit-en-aardgas/nettarieven/hoeveel-bedragen-de-distributienettarieven
+          # Download that year's "Distributienettarieven elektriciteit" XLSX. The example
+          # annual bills on the web page are not the capacity rate.
+          # In "ELEK Overzicht laagspanning", use "Digitale meter" > "Capaciteitstarief -
+          # gemiddelde maandpiek". For Fluvius West, J16 includes 6% VAT and J9 excludes
+          # VAT in the 2026 and 2027 files; check the headings in future workbooks.
+          # Copy the EUR/kW/year value directly into the map under the quoted year
+          # (use a decimal point). Do not divide by 12; the planner does that.
+          capacity_monthly_peak_entity: sensor.p1_meter_power_import_peak_demand_current_month
+          capacity_quarter_demand_entity: sensor.p1_meter_power_import_average_demand
+          capacity_rate_eur_per_kw_year: >-
+            {{ {'2026': 60.525547, '2027': 66.2012219} }}
+          # Capacity planning needs both sensor mappings and a rate. Leave either
+          # sensor blank ("") or omit it, or use this empty rate map to disable:
+          # capacity_rate_eur_per_kw_year: "{{ {} }}"
           # P1 live-control report age, then Smart energy-accounting continuity window.
           meter_max_age_s: "{{ 60 }}"
           charger_max_age_s: "{{ 300 }}"
