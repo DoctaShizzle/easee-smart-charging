@@ -33,7 +33,7 @@ cards:
       {% elif status in ['charging','completed','ready_to_charge','awaiting_start'] %}
       {% if not is_state('input_select.easee_circuit_reconciliation','running') %}
       <ha-alert alert-type="warning">Wachten op de laadregeling.</ha-alert>
-      {% elif reasons.get(key) %}
+      {% elif reasons.get(key) and not (is_state('input_boolean.' ~ stem ~ 'active','on') and is_state('input_select.' ~ stem ~ 'mode','Default')) %}
       <ha-alert alert-type="info">{{ 'Dit laadpunt heeft voorrang. ' if priority == key and states('sensor.easee_point_readings')|int(0) > 1 else '' }}{{ reasons[key] | e }}</ha-alert>
       {% endif %}
       {% if is_state('input_boolean.' ~ stem ~ 'arm_refused','on') %}
@@ -224,11 +224,32 @@ cards:
             {% if is_state('input_boolean.easee_primary_target_reached','on') or s=='target_met' %}
             <ha-alert alert-type="success">Doellaadniveau bereikt. De standaardmodus blijft actief totdat je de sessie stopt of de stekker loskoppelt.</ha-alert>
             {% elif s=='ready' %}
-            {% set floor = states('input_number.easee_primary_grid_floor_sent') | int(-1) %}
-            {% if floor >= 0 %}
-            <ha-alert alert-type="success">Het laadplan wordt gevolgd. Laatste toewijzing: {{ 'minimaal %d A'|format(floor) if floor > 0 else 'alleen het overschot aan zonne-energie' }}.</ha-alert>
+            {% set distribution = 'sensor.easee_shared_distribution' %}
+            {% set ts = as_timestamp(now()) %}
+            {% set evaluated = state_attr(distribution,'evaluated_ts') | float(0) %}
+            {% set grid = (state_attr(distribution,'grid_allocations') or {}).get('primary') %}
+            {% set cap = (state_attr(distribution,'requested_caps') or {}).get('primary') %}
+            {% set demand = (state_attr(distribution,'smart_demands') or {}).get('primary') %}
+            {% if not (is_state('input_select.easee_circuit_reconciliation','running') and 0 <= ts-evaluated <= 20
+               and plan.get('evaluated_ts') is number and plan.evaluated_ts == state_attr(distribution,'plan_ts')
+               and grid is number and cap is number and demand is number) %}
+            <ha-alert alert-type="info">Slimme laadsessie actief; huidige stroomtoewijzing niet beschikbaar.</ha-alert>
+            {% elif grid > 0 %}
+            <ha-alert alert-type="success">Het laadplan wordt gevolgd. Toewijzing: minimaal {{ grid }} A.</ha-alert>
+            {% elif cap > 0 %}
+            <ha-alert alert-type="success">Het laadplan wordt gevolgd. Er wordt stroom toegewezen uit zonne-overschot.</ha-alert>
+            {% elif demand > 0 %}
+            <ha-alert alert-type="info">Het geplande laadmoment is begonnen. Wachten op beschikbare laadcapaciteit.</ha-alert>
             {% else %}
-            <ha-alert alert-type="info">De slimme laadsessie is geactiveerd; de huidige toewijzing is niet beschikbaar.</ha-alert>
+            {% set future = plan.get('first_slot_windows',[]) | selectattr('start_ts','gt',ts) | map(attribute='start_ts') | list %}
+            {% set later = plan.get('next_slot_start_ts') %}
+            {% set next_start = (future + ([later] if later is number and later > ts else [])) | min | default(none) %}
+            {% if next_start is number %}
+            {% set time_format = '%H:%M' if (next_start | timestamp_custom('%Y-%m-%d',true)) == (ts | timestamp_custom('%Y-%m-%d',true)) else '%d/%m %H:%M' %}
+            <ha-alert alert-type="info">Slimme laadsessie actief. Volgende geplande start: {{ next_start | timestamp_custom(time_format, true) }}. Bij voldoende zonne-overschot kan het laden eerder beginnen.</ha-alert>
+            {% else %}
+            <ha-alert alert-type="info">Slimme laadsessie actief. Wachten op het volgende geplande laadmoment of voldoende zonne-overschot.</ha-alert>
+            {% endif %}
             {% endif %}
             {% elif s=='infeasible' %}
             <ha-alert alert-type="warning">Er wordt zoveel mogelijk geladen: het doellaadniveau is niet haalbaar vóór vertrek.{% if is_number(plan.get('unmet_kwh')) %} Tekort: {{ plan.unmet_kwh|round(2) }} kWh AC.{% endif %}</ha-alert>

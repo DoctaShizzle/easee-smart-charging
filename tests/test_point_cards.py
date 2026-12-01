@@ -107,13 +107,33 @@ class PointCardTests(unittest.TestCase):
                       f"sensor.{stem}status":"charging", f"sensor.{stem}smart_status":"ready"}
             alert = next(c["content"] for c in visible(card, states) if c["type"]=="markdown"
                          and "Best effort:" in c["content"])
-            for floor, text in [("8.0", "8 A minimum"), ("0", "solar surplus only"),
-                                ("unavailable", "allocation unavailable")]:
-                states[f"input_number.{stem}grid_floor_sent"] = floor
-                rendered = Environment().from_string(alert).render(
-                    states=lambda e: states.get(e,"unknown"), is_state=lambda e,s: states.get(e)==s,
-                    state_attr=lambda *_:None)
+            states["input_select.easee_circuit_reconciliation"] = "running"
+            top = next(c["content"] for c in card["cards"] if c["type"]=="markdown")
+            env = Environment()
+            env.filters["timestamp_custom"] = lambda *_: "02:15"
+            for grid, cap, demand, next_ts, decision_ts, color, text in [
+                (8, 8, 8, None, 100, "success", "Allocating a minimum of 8 A"),
+                (0, 6, 0, None, 100, "success", "Allocating current from solar surplus"),
+                (0, 0, 8, None, 100, "info", "Waiting for available charging capacity"),
+                (0, 0, 0, 200, 100, "info", "Next planned start: 02:15"),
+                (0, 0, 0, 100, 100, "info", "Waiting for the next planned slot or enough solar surplus"),
+                (8, 8, 8, None, 60, "info", "current allocation unavailable"),
+            ]:
+                distribution = {"requested_caps": {key: cap}, "grid_allocations": {key: grid},
+                                "smart_demands": {key: demand}, "evaluated_ts": decision_ts,
+                                "plan_ts": 90, "reasons": {key: "Permitted"}}
+                plan = dict(evaluated_ts=90, next_slot_start_ts=next_ts)
+                attrs = {"sensor.easee_shared_distribution": distribution,
+                         "sensor.easee_shared_plan": {"points": {key: plan}}}
+                ctx = dict(states=lambda e: states.get(e,"unknown"), is_state=lambda e,s: states.get(e)==s,
+                           state_attr=lambda e,a: attrs.get(e, {}).get(a), now=lambda: 100,
+                           as_timestamp=lambda value: value)
+                rendered = env.from_string(alert).render(**ctx)
                 self.assertIn(text, rendered)
+                self.assertIn(f'alert-type="{color}"', rendered)
+                self.assertEqual(env.from_string(top).render(**ctx), "")
+            states["input_select.easee_circuit_reconciliation"] = "blocked"
+            self.assertIn("Waiting for the charging controller", env.from_string(top).render(**ctx))
 
     def test_corrected_ready_proposal_keeps_an_explanation_and_arm_button(self):
         for key in ("primary","secondary"):

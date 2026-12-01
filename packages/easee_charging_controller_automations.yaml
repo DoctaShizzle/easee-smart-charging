@@ -473,7 +473,7 @@ automation:
               {% if point_limits and mode!='Boost' %}
                 {% set ceiling = [ceiling,[minimum,previous+1,floor] | max] | min %}
               {% endif %}
-              {% set ns.rows = ns.rows + [dict(key=p.key, floor=floor, ceiling=ceiling, protected=protected,
+              {% set ns.rows = ns.rows + [dict(key=p.key, floor=floor, smart=smart, ceiling=ceiling, protected=protected,
                   reason=(text['controller.disconnected'] if status=='disconnected' else text['controller.complete'] if status=='completed' else
                           text['controller.select_profile'] if cap<minimum else
                           text['controller.wait_plan'] if mode=='Default' and edited else
@@ -587,20 +587,6 @@ automation:
           turn: "{{ (ts / 300) | int }}"
           net_export_w: "{{ (states(battery) | float if use_battery else 0) - states(p1) | float }}"
         response_variable: allocation
-      - event: easee_shared_allocation
-        event_data:
-          allocation: "{{ allocation }}"
-          reasons: >-
-            {% from 'easee_text.jinja' import text -%}
-            {% set ns = namespace(result={}) %}
-            {% for p in snapshot.rows %}
-              {% set why = text['controller.permitted'] if allocation.caps[p.key] else
-                   (text['controller.wait_priority'] if priority!='Balanced' and
-                    p.key!=priority and allocation.caps.get(priority,0)>0 and p.floor>0 else
-                    text['controller.wait_capacity'] if p.floor>=minimum else p.reason) %}
-              {% set ns.result=dict(ns.result, **{p.key:why}) %}
-            {% endfor %}
-            {{ ns.result }}
       - action: input_number.set_value
         target: {entity_id: input_number.easee_circuit_setpoint_a}
         data: {value: "{{ allocation.circuit }}"}
@@ -660,6 +646,28 @@ automation:
         then:
           - action: script.easee_record_circuit_command
             data: {amps: "{{ allocation.circuit }}", primary_device_id: "{{ primary }}"}
+      - event: easee_shared_allocation
+        event_data:
+          allocation: "{{ allocation }}"
+          evaluated_ts: "{{ ts }}"
+          plan_ts: "{{ plan_ts }}"
+          smart_demands: >-
+            {% set ns = namespace(result={}) %}
+            {% for p in snapshot.rows if p.smart == 'ready' %}
+              {% set ns.result = dict(ns.result, **{p.key:p.floor}) %}
+            {% endfor %}
+            {{ ns.result }}
+          reasons: >-
+            {% from 'easee_text.jinja' import text -%}
+            {% set ns = namespace(result={}) %}
+            {% for p in snapshot.rows %}
+              {% set why = text['controller.permitted'] if allocation.caps[p.key] else
+                   (text['controller.wait_priority'] if priority!='Balanced' and
+                    p.key!=priority and allocation.caps.get(priority,0)>0 and p.floor>0 else
+                    text['controller.wait_capacity'] if p.floor>=minimum else p.reason) %}
+              {% set ns.result=dict(ns.result, **{p.key:why}) %}
+            {% endfor %}
+            {{ ns.result }}
       - action: persistent_notification.dismiss
         data: {notification_id: easee_shared_control}
   # Seeds adjustable amperage helpers once; later user changes are preserved across restarts.
@@ -765,6 +773,10 @@ template:
         attributes:
           reasons: "{{ trigger.event.data.reasons }}"
           requested_caps: "{{ trigger.event.data.allocation.caps }}"
+          grid_allocations: "{{ trigger.event.data.allocation.grid }}"
+          smart_demands: "{{ trigger.event.data.smart_demands }}"
+          evaluated_ts: "{{ trigger.event.data.evaluated_ts }}"
+          plan_ts: "{{ trigger.event.data.plan_ts }}"
 
 input_boolean:
   # Tracks one-time initialization of the adjustable amperage helpers.

@@ -82,6 +82,8 @@ class SharedPlannerTests(unittest.TestCase):
     def test_single_point_uses_only_two_cheapest_quarters(self):
         p = self.solo(2, [0.4, 0.1, 0.2])
         self.assertEqual(set(p["slot_energy_kwh"]), {1, 2})
+        self.assertEqual(p["first_slot_windows"], [])
+        self.assertEqual(p["next_slot_start_ts"], 900)
         self.assertAlmostEqual(p["cost_eur"], 0.3)
 
     def test_single_point_equal_price_partial_quarters_use_available_time(self):
@@ -128,6 +130,8 @@ class SharedPlannerTests(unittest.TestCase):
             plans = self.plan(points, slots)["points"]
             self.assertEqual((plans["primary"]["status"], plans["secondary"]["status"]), ("ready", "ready"))
             self.assertEqual((plans["primary"]["slot_kwh"], plans["secondary"]["slot_kwh"]), (2.5, 0))
+            self.assertIsNone(plans["primary"]["next_slot_start_ts"])
+            self.assertEqual(plans["secondary"]["next_slot_start_ts"], 900)
             self.assertAlmostEqual(plans["secondary"]["cost_eur"], 1)
 
     def test_repair_uses_simultaneous_minima_instead_of_fixed_cheap_plan(self):
