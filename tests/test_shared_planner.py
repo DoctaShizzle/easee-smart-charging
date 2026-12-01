@@ -212,6 +212,15 @@ class SharedPlannerTests(unittest.TestCase):
         self.assertLessEqual(windows[-1]["end_ts"], 420)
         self.assertAlmostEqual(plans["b"]["planned_kwh"], 0.24)
 
+    def test_next_quarter_preserves_timed_turns_and_partial_departures(self):
+        requests = [point("a", .12, 1060, 6), point("b", .24, 1140, 6)]
+        plans = self.plan(requests, [slot(870, 900, price=.4), slot(900, 1140)], cap=6)["points"]
+        next_only = self.plan(requests, [slot(900, 1140)], cap=6)["points"]
+        for key in ("a", "b"):
+            self.assertEqual(plans[key]["first_slot_windows"], [])
+            self.assertEqual(plans[key]["next_slot"], dict(
+                windows=next_only[key]["first_slot_windows"], slot_kwh=next_only[key]["slot_kwh"]))
+
     def test_partial_slot_grants_respect_circuit_at_every_change_of_current(self):
         # A feasible witness: A alone for 200 s, then B alone for 500 s.
         for cap in [10, 12, 16]:

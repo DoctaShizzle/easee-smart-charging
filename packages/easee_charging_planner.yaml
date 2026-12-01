@@ -530,7 +530,7 @@ script:
               {% set amps = (line.hi/p.watts_per_amp)|round(9) %}
               {% set low = amps|round(0,'floor')*p.watts_per_amp if amps>=minimum_a else line.hi %}
               {% set high = amps|round(0,'ceil')*p.watts_per_amp if amps>=minimum_a else line.hi %}
-              {% set acc = namespace(rows=[], planned=0, solar=0, grid_cost=0, solar_cost=0, peak=0, extra=target, window=[], floor=0, by_slot={}, next_slot=none) %}
+              {% set acc = namespace(rows=[], planned=0, solar=0, grid_cost=0, solar_cost=0, peak=0, extra=target, windows={}, floor=0, by_slot={}, next_slot=none) %}
               {% for r in g.levels %}
                 {% set lower = [r.room,[0,low*r.seconds/3600000-r.base]|max]|min %}
                 {% set upper = [r.room,[0,high*r.seconds/3600000-r.base]|max]|min %}
@@ -557,9 +557,12 @@ script:
                     {% set net = site.quarters[r.i].net %}
                     {% set trial.added_ws = trial.added_ws | combine({r.i:([0,active_w+net]|max-[0,net]|max)*duration}) %}
                   {% endif %}
+                  {# Keep exact grants on both sides of the quarter-hour publication boundary. #}
+                  {% if r.i < 2 %}
+                    {% set acc.windows=acc.windows|combine({r.i:[dict(start_ts=r.s.start_ts,end_ts=r.s.start_ts+duration,amps=current)]}) %}
+                  {% endif %}
                   {% if r.i==0 %}
                     {% set acc.floor=current %}
-                    {% set acc.window=[dict(start_ts=r.s.start_ts,end_ts=r.s.start_ts+duration,amps=current)] %}
                   {% elif acc.next_slot is none or r.s.start_ts < acc.next_slot %}
                     {% set acc.next_slot=r.s.start_ts %}
                   {% endif %}
@@ -567,7 +570,8 @@ script:
               {% endfor %}
               {% set ns.result={p.key:dict(status='target_met' if p.required_kwh==0 else
                    'ready' if g.total+0.000001>=p.required_kwh else 'infeasible',floor_a=acc.floor,
-                   first_slot_windows=acc.window,slot_kwh=acc.by_slot.get(0,0),slot_energy_kwh=acc.by_slot,
+                   first_slot_windows=acc.windows.get(0,[]),slot_kwh=acc.by_slot.get(0,0),slot_energy_kwh=acc.by_slot,
+                   next_slot=dict(windows=acc.windows.get(1,[]),slot_kwh=acc.by_slot.get(1,0)),
                    next_slot_start_ts=acc.next_slot,
                    planned_kwh=acc.planned,unmet_kwh=[0,p.required_kwh-acc.planned]|max,
                    grid_kwh=acc.planned-acc.solar,solar_kwh=acc.solar,grid_cost_eur=acc.grid_cost,
@@ -771,7 +775,7 @@ script:
                 {% set ledger.modes = allocation.modes %}
               {% endfor %}
               {% for p in ordered %}
-                {% set acc = namespace(energy=0,solar=0,grid_cost=0,solar_cost=0,peak=0,first=0,windows=[],floor=0,per_slot={},next_slot=none) %}
+                {% set acc = namespace(energy=0,solar=0,grid_cost=0,solar_cost=0,peak=0,windows={},floor=0,per_slot={},next_slot=none) %}
                 {% for t in ledger.modes %}
                   {% set s = slots[t.i] %}
                   {% set amps,pv_w = t.grants.get(p.key,(0,0)) %}
@@ -786,15 +790,18 @@ script:
                     {% set acc.solar_cost = acc.solar_cost+pv*s.export_price %}
                     {% set acc.grid_cost = acc.grid_cost+(energy-pv)*s.import_price %}
                     {% set acc.per_slot = acc.per_slot|combine({t.i:acc.per_slot.get(t.i,0)+energy}) %}
-                    {% if t.i == 0 %}
-                      {% set acc.first = acc.first+energy %}
-                      {% if acc.windows and acc.windows[-1].amps == amps and acc.windows[-1].end_ts == t.ts %}
-                        {% set acc.windows = acc.windows[:-1]+[dict(acc.windows[-1],end_ts=t.ts+seconds)] %}
+                    {# Merge adjacent equal grants within each quarter, never across the handoff. #}
+                    {% if t.i < 2 %}
+                      {% set windows = acc.windows.get(t.i,[]) %}
+                      {% if windows and windows[-1].amps == amps and windows[-1].end_ts == t.ts %}
+                        {% set windows = windows[:-1]+[dict(windows[-1],end_ts=t.ts+seconds)] %}
                       {% else %}
-                        {% set acc.windows = acc.windows + [dict(start_ts=t.ts,end_ts=t.ts+seconds,amps=amps)] %}
+                        {% set windows = windows + [dict(start_ts=t.ts,end_ts=t.ts+seconds,amps=amps)] %}
                       {% endif %}
-                      {% if t.ts == s.start_ts %}{% set acc.floor = amps %}{% endif %}
-                    {% elif acc.next_slot is none or t.ts < acc.next_slot %}
+                      {% set acc.windows = acc.windows|combine({t.i:windows}) %}
+                    {% endif %}
+                    {% if t.i == 0 and t.ts == s.start_ts %}{% set acc.floor = amps %}{% endif %}
+                    {% if t.i > 0 and (acc.next_slot is none or t.ts < acc.next_slot) %}
                       {% set acc.next_slot = t.ts %}
                     {% endif %}
                   {% endif %}
@@ -802,7 +809,8 @@ script:
                 {% set ns.result = ns.result|combine({p.key:dict(
                      status='target_met' if p.demand == 0 else 'ready'
                        if acc.energy+0.000000001 >= p.required_kwh else 'infeasible',
-                     floor_a=acc.floor,slot_kwh=acc.first,first_slot_windows=acc.windows,
+                     floor_a=acc.floor,slot_kwh=acc.per_slot.get(0,0),first_slot_windows=acc.windows.get(0,[]),
+                     next_slot=dict(windows=acc.windows.get(1,[]),slot_kwh=acc.per_slot.get(1,0)),
                      next_slot_start_ts=acc.next_slot,
                      planned_kwh=acc.energy,unmet_kwh=[p.required_kwh-acc.energy,0]|max,
                      solar_kwh=acc.solar,grid_kwh=acc.energy-acc.solar,grid_cost_eur=acc.grid_cost,solar_cost_eur=acc.solar_cost,

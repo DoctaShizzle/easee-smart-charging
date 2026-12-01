@@ -117,7 +117,7 @@ class SharedWriterTests(unittest.TestCase):
         self.assertIs(test.render(point_limits=True, reductions=[], snapshot=dict(rows=[dict(confirmed=False)])), True)
         self.assertEqual(gate["then"][-1]["stop"], "Wait for newly reported restrictions")
 
-    def snapshot_fixture(self):
+    def snapshot_fixture(self, departure=980):
         source = next(a["variables"]["snapshot"] for a in self.actions if "snapshot" in a.get("variables", {}))
         env = NativeEnvironment(loader=ENGLISH_TEMPLATES, undefined=StrictUndefined)
         p = dict(key="primary", status_entity="sensor.status", power_entity="sensor.power",
@@ -141,9 +141,9 @@ class SharedWriterTests(unittest.TestCase):
         env.globals.update(states=states, as_timestamp=lambda value, default: value,
                            has_value=lambda e: e in states, is_state=lambda e,v: states(e)==v,
                            is_number=lambda v:isinstance(v, (int,float)), device_id=lambda e:"device",
-                           state_attr=lambda e,k: units.get(e) if k=="unit_of_measurement" else 980)
+                           state_attr=lambda e,k: units.get(e) if k=="unit_of_measurement" else departure)
         plan = dict(session_id=900, vehicle="EV", phase_mode="1-phase", device_id="device",
-                    mode="Default", start_soc=40, target_soc=80, departure_ts=960,
+                    mode="Default", start_soc=40, target_soc=80, departure_ts=departure//60*60,
                     status="ready", baseline_delivered_kwh=1, slot_kwh=0.25,
                     first_slot_windows=[dict(start_ts=995,end_ts=1010,amps=12)])
         ctx = dict(points=[p], point_limits=True, p1="sensor.p1", battery="sensor.battery", use_battery=True, meter_age=60,
@@ -226,3 +226,17 @@ class SharedWriterTests(unittest.TestCase):
             raw = template.render(ts=1000, **ctx)
             value = ast.literal_eval(raw.strip()) if isinstance(raw, str) else raw
             self.assertEqual(value["rows"][0]["floor"], min(31, site_limit))
+
+    def test_rollover_respects_next_window_budget_and_target_latch(self):
+        states, plan, ctx, template = self.snapshot_fixture(departure=1080)
+        plan.update(end_ts=1010, next_slot=dict(
+            windows=[dict(start_ts=1015, end_ts=1030, amps=8)], slot_kwh=0.125))
+        for ts, delivered, latched, expected in [
+                (1010, 1.25, "off", 0), (1015, 1.25, "off", 8),
+                (1016, 1.375, "off", 0), (1017, 1.25, "on", 0), (1030, 1.25, "off", 0)]:
+            with self.subTest(ts=ts):
+                states["sensor.easee_primary_delivered_kwh"] = delivered
+                states["input_boolean.easee_primary_target_reached"] = latched
+                snap = ast.literal_eval(str(template.render(ts=ts, **ctx)).strip())
+                self.assertEqual(snap["errors"], [])
+                self.assertEqual(snap["rows"][0]["floor"], expected)

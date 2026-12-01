@@ -458,10 +458,13 @@ automation:
                 {% elif not edited and smart != 'target_met' and not (active=='on' and is_state('input_boolean.' ~ prefix ~ 'target_reached','on')) %}
                   {% if smart == 'ready' %}
                     {% set baseline = decision.get('baseline_delivered_kwh',-1) %}
-                    {% set window = decision.get('first_slot_windows',[]) | selectattr('start_ts','le',ts)
+                    {# Until a replan publishes, use only timed grants and energy already allocated to the new quarter. #}
+                    {% set handoff = decision.get('next_slot',{}) if ts >= decision.get('end_ts',ts+1) else {} %}
+                    {% set budget = decision.get('slot_kwh',0) + handoff.get('slot_kwh',0) %}
+                    {% set window = handoff.get('windows',decision.get('first_slot_windows',[])) | selectattr('start_ts','le',ts)
                            | selectattr('end_ts','gt',ts) | list %}
                     {% set floor = window[0].amps if window and baseline is number and 0 <= baseline <= delivered and
-                       delivered-baseline < decision.get('slot_kwh',0) else 0 %}
+                       delivered-baseline < budget else 0 %}
                     {% set protected = floor > 0 %}
                   {% else %}
                     {% set floor = cap if smart=='infeasible' else scheduled %}

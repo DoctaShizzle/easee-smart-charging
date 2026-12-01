@@ -371,6 +371,62 @@ class WriterSequenceTests(unittest.TestCase):
         w.set("input_number.easee_boost_max_a",20)
         self.assertEqual(w.tick(), [(p["device_id"],20)])
 
+    def test_quarter_rollover_before_new_plan_is_published(self):
+        source = load("easee_charging_planner.yaml")["script"]["easee_plan_shared_sessions"][
+            "sequence"][0]["variables"]["planner_result"]
+        for next_amps in (25, 0):
+            with self.subTest(next_amps=next_amps):
+                w = self.fixture(2)
+                a, b = w.points
+                w.t = 1770
+                w.auto_ack = True
+                w.env.filters["combine"] = lambda a, b: {**a, **b}
+                w.set("input_select.easee_circuit_reconciliation", "running")
+                w.set("input_select.easee_primary_mode", "Default")
+                w.set("input_boolean.easee_primary_active", "on")
+                w.set("input_number.easee_primary_start_soc", 40)
+                w.set("input_number.easee_primary_target_soc", 60)
+                w.set(b["status_entity"], "disconnected")
+                w.set(b["limit_entity"], 0)
+                w.set("input_number.easee_secondary_cap_sent", 0)
+                w.set("input_number.easee_primary_cap_sent", 25)
+                w.set(a["limit_entity"], 25)
+                w.set("input_number.easee_circuit_limit_sent", 25)
+                departure = 3600
+                w.attrs["input_datetime.easee_primary_departure", "timestamp"] = departure
+                plan = "sensor.easee_shared_plan"
+                def publish(start, baseline):
+                    slots = [dict(start_ts=max(start, lo), end_ts=end, import_price=price,
+                                  export_price=0, solar_w=0)
+                             for lo, end, price in [(1770, 1800, .1), (1800, 2700, .1 if next_amps else .3),
+                                                    (2700, departure, .3 if next_amps else .1)] if start < end]
+                    required = (930 * 25 * 230 / 3600000) - (baseline - 2)
+                    result = w.render(source, dict(points=[dict(key="primary", required_kwh=required,
+                        departure_ts=departure, max_a=25, watts_per_amp=230)], slots=slots,
+                        minimum_a=6, priority="Balanced", circuit_a=32))
+                    row = result["points"]["primary"]
+                    self.assertEqual(row["status"], "ready")
+                    w.attrs[plan, "points"] = {"primary": dict(row, start_ts=start, end_ts=slots[0]["end_ts"],
+                        vehicle="EV", phase_mode="Auto", device_id=a["device_id"], mode="Default",
+                        session_id=1770, start_soc=40, target_soc=60, departure_ts=departure,
+                        baseline_delivered_kwh=baseline)}
+                    w.attrs[plan, "evaluated_ts"] = start
+
+                publish(1770, 2)
+                observed = []
+                writes = []
+                for ts in (1790, 1800, 1810):
+                    w.t = ts
+                    delivered = 2 + (min(ts, 1800) - 1770)*25*230/3600000 + max(0, ts-1800)*next_amps*230/3600000
+                    w.set("sensor.easee_primary_delivered_kwh", delivered)
+                    w.set("sensor.grid", 6000)
+                    if ts == 1810:
+                        publish(ts, delivered)
+                    writes.extend(w.tick())
+                    observed.append(int(w("input_number.easee_circuit_setpoint_a")))
+                self.assertEqual(observed, [25, next_amps, next_amps])
+                self.assertEqual(any(amps == 0 for _, amps in writes), next_amps == 0)
+
     def test_priority_change_does_not_transfer_capacity_before_restriction_ack(self):
         w = self.fixture(2)
         a,b = w.points

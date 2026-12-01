@@ -57,7 +57,7 @@ The planner estimates the **incremental site cost** once per month: `max(0, proj
 
 ### Reading a point in `sensor.easee_shared_plan`
 
-The shared sensor's state is a **status**, not a current. Open `points` and select the charger key (for example `primary`). It does not publish per-slot tariff rows or exact future switching times.
+The shared sensor's state is a **status**, not a current. Open `points` and select the charger key (for example `primary`). It publishes exact grant windows for the current and immediately following interval, not a switching schedule for the entire horizon.
 
 | Point field | How to read it |
 |---|---|
@@ -65,6 +65,7 @@ The shared sensor's state is a **status**, not a current. Open `points` and sele
 | `baseline_delivered_kwh`, `required_kwh` | Corrected AC-equivalent session progress at evaluation, and AC energy **still needed** at that time. The baseline has already been deducted; do not subtract it again. |
 | `start_ts`, `end_ts`, `first_slot_windows` | Bounds of the **current planning interval**, not the whole session. Each window inside it has its own start (inclusive), end (exclusive) and planned amps. `floor_a` is a plan value, not charger readback; use the windows and remaining slot energy to interpret it. |
 | `slot_kwh`, `slot_energy_kwh` | AC energy assigned to the current interval, and a sparse map of interval index to allocated AC kWh. Index `0` is the current (possibly partial) interval; subsequent indices follow the planning timeline. An omitted index has no allocation. Indices are relative to this evaluation and shift when replanned. |
+| `next_slot` | The immediately following interval's `windows` and `slot_kwh` from the same plan. If the writer ticks before the quarter-hour refresh publishes, it uses those exact grants, not the previous amps. An empty window list grants no Smart floor. |
 | `max_a`, `watts_per_amp`, `peak_grid_kw` | The point's planning ceiling, modeled watts per amp, and highest estimated **EV grid power** across its plan. None is a measured current or a household peak. |
 | `planned_kwh`, `unmet_kwh`, energy and cost split | Total remaining AC allocated and any shortfall. `grid_kwh` and `solar_kwh` split that allocation; `cost_eur` sums `grid_cost_eur` and `solar_cost_eur`. These are forecasts, not the session's accumulated cost. |
 
@@ -77,7 +78,7 @@ The [controller](../packages/easee_charging_controller_automations.yaml) runs ev
 | Point condition | Live request |
 |---|---|
 | Ordinary Default, or no usable Smart plan | The weekly schedule selects the inside/outside minimum. Measured surplus can add current up to the Default solar limit without reducing an eligible floor. An off-schedule interval is not a ban on charging. |
-| Default with a ready plan | The planned floor applies only inside an active window and only while measured delivery since the plan baseline is below the slot allocation. Otherwise the floor is zero. Surplus can still charge the car. |
+| Default with a ready plan | The planned floor applies only inside an active window. Measured delivery since evaluation must remain below the energy allocated through the applicable interval (current slot alone, or current plus next during handoff). A refreshed plan replaces both windows and the delivery baseline. Otherwise the floor is zero; measured surplus can still charge the car. |
 | Armed target infeasible / reached | Infeasible requests the point ceiling as best effort until departure. A reached target holds Default at zero, including solar, until Stop or unplug. Easee reporting `completed` permits no draw but does not confirm the requested SoC. |
 | Boost / Solar only | Boost requests its configured current immediately. Solar only has **zero grid floor** and can receive only measured surplus, up to its configured maximum. Neither follows the Smart plan while selected. |
 
