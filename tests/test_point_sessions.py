@@ -816,6 +816,24 @@ class SessionTests(unittest.TestCase):
         self.assertIsNone(costs["primary"])
         self.assertIsNone(costs["secondary"])
 
+    def test_plugging_in_an_unbilled_point_keeps_running_cost(self):
+        self.set("sensor.secondary_e", 5.2, unit_of_measurement="kWh")
+        self.assertEqual(self.prepare_cost_session()["m"]["secondary"][2], 5.2)
+        self.t += 60
+        for point in self.points:
+            self.set_online(point)
+        self.set("sensor.secondary_s", "awaiting_start")
+        self.set("sensor.secondary_e", 0, unit_of_measurement="kWh")
+        self.tick()
+        self.set("sensor.grid_import", 100, unit_of_measurement="kWh")
+        self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+        self.assertEqual(self.sample_cost()["c"]["primary"], 0)
+        self.assertEqual(self.sample_cost("open", key="secondary")["c"], {"primary": 0, "secondary": 0})
+        self.assertEqual(self.split(running=["primary"], meters=dict(primary=[1, 11, 10], secondary=[1, 12, 0])),
+                         {"primary": 1.2, "secondary": 0})
+        self.assertEqual(self.split(meters=dict(primary=[1, 11, 10], secondary=[1, 12, 0])),
+                         {"primary": None, "secondary": None})
+
     def test_cost_requires_fresh_matching_online_stream_and_detects_interruptions(self):
         self.prepare_cost_session()
         primary = self.points[0]

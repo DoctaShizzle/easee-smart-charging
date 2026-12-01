@@ -325,6 +325,7 @@ script:
                (rates | default({})).get('status') == 'ready' else [] }}
           # Keep the last billable boundary across a transient outage, but never
           # bridge a reset, a changed contributor, or an Arm/Stop boundary.
+          # An unbilled charger's session counter restarts at plug-in; its power integral still splits P1.
           continuous: >-
             {% set high = previous.get('high_m',previous.get('m',{})) %}
             {% set hp = previous.get('high_p',previous.get('p',[none,none])) %}
@@ -333,7 +334,7 @@ script:
               {% set prior = high.get(k) %}
               {% if not (curr == 'off' and prior == 'off') and not (
                  curr is sequence and curr is not string and prior is sequence and prior is not string and
-                 curr[0]==prior[0] and curr[1]>=prior[1] and curr[2]>=prior[2]) %}
+                 curr[0]==prior[0] and curr[1]>=prior[1] and (curr[2]>=prior[2] or k not in running)) %}
                 {% set ns.ok=false %}
               {% endif %}
             {% endfor %}
@@ -351,7 +352,7 @@ script:
               {% set prior = old.get(k) %}
               {% if curr == 'off' and prior == 'off' %}{% set d = 0 %}
               {% elif curr is sequence and curr is not string and prior is sequence and prior is not string and
-                     curr[0] == prior[0] and curr[1] >= prior[1] and curr[2] >= prior[2] %}{% set d = curr[1] - prior[1] %}
+                     curr[0] == prior[0] and curr[1] >= prior[1] and (curr[2] >= prior[2] or k not in running) %}{% set d = curr[1] - prior[1] %}
               {% else %}{% set ns.ok = false %}{% set d = 0 %}{% endif %}
               {% set ns.delta = dict(ns.delta, **{k:d}) %}
               {% set ns.total = ns.total + d %}
