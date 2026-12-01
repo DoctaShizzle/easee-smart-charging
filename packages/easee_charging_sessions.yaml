@@ -87,10 +87,23 @@ template:
               {% set valid = is_state('input_boolean.easee_' ~ p.key ~ '_active','on') and
                  checkpoint is mapping and is_number(checkpoint.get('b')) and
                  is_number(ac) and row.progress_epoch == checkpoint.get('epoch') and ac >= checkpoint.b >= 0 %}
+              {% set delivered = ((ac - checkpoint.b + checkpoint.get('offset',0)) | round(6)) if valid else none %}
+              {% set profiles = state_attr('sensor.easee_installation_defaults','vehicle_profiles') %}
+              {% set profiles = profiles | from_json({}) if profiles is string else profiles %}
+              {% set profile = profiles.get(states('select.easee_' ~ p.key ~ '_vehicle'),{}) if profiles is mapping else {} %}
+              {% set capacity = profile.get('usable_capacity_kwh') if profile is mapping else none %}
+              {% set start_soc = states('input_number.easee_' ~ p.key ~ '_start_soc') %}
+              {% set efficiency = states('sensor.easee_planner_charging_efficiency') %}
+              {# This is a battery-side estimate from corrected AC progress, not a car-reported SoC. #}
+              {% set estimated_soc = ([100, start_soc|float + delivered*efficiency|float/100/capacity*100] | min) | round(1)
+                 if is_number(delivered) and is_number(start_soc) and 0 <= start_soc|float <= 100 and
+                    is_number(capacity) and capacity|float > 0 and
+                    is_number(efficiency) and 0 < efficiency|float <= 100 else none %}
               {% set ns.points = dict(ns.points, **{p.key: {'status': states(p.status_entity), 'meter': meter, 'reported_meter': reported_meter,
                  'power_w':power|float * (1000 if power_unit=='kW' else 1)
                     if power_unit in ['W','kW'] and is_number(power) and power|float >= 0 else none,
-                 'delivered': ((ac - checkpoint.b + checkpoint.get('offset',0)) | round(6)) if valid else none}}) %}
+                 'delivered': delivered,
+                 'estimated_soc': estimated_soc}}) %}
             {% endfor %}
             {{ ns.points }}
 
@@ -637,11 +650,16 @@ script:
               - variables:
                   unplugged: "{{ operation == 'sync' and stable_unplug }}"
                   inactive: "{{ operation == 'sync' and stable_inactive }}"
+                  # An explicit Stop resumes the next request from the session's estimate, rounded to the helper's 1% step.
+                  estimated_start_soc: >-
+                    {% set estimate = reading.get('estimated_soc') %}
+                    {{ estimate | round(0) | int if operation == 'stop' and is_number(estimate) else none }}
                   message: >-
                     {% from 'easee_text.jinja' import text -%}
                     {% set statuses = {'error':text['session.status.error'],'disabled':text['session.status.disabled'],
                        'offline':text['session.status.offline'],'standby':text['session.status.standby']} %}
                     {{ text['session.disconnected'] if unplugged else (text['session.inactive'] | format(statuses.get(observed, text['session.status.unknown'] | format(observed))) if inactive else (text['session.stopped'] if operation == 'stop' else text['session.departed'])) }}
+                    {%- if is_number(estimated_start_soc) %} {{ text['session.start_soc_estimated'] | format(estimated_start_soc) }}{% endif %}
                   delivered: "{{ reading.get('delivered') }}"
                   request: "{% from 'easee_text.jinja' import text -%}{{ text['session.request'] | format(states('select.' ~ prefix ~ 'vehicle'), states('input_number.' ~ prefix ~ 'target_soc'), states('input_datetime.' ~ prefix ~ 'departure')) }}"
               - action: input_boolean.turn_off
@@ -652,15 +670,24 @@ script:
               - action: input_select.select_option
                 target: {entity_id: "{{ mode_entity }}"}
                 data: {option: Default}
-              - action: input_number.set_value
-                target: {entity_id: "input_number.{{ prefix }}start_soc"}
-                data: {value: 0}
-              - action: input_number.set_value
-                target: {entity_id: "input_number.{{ prefix }}target_soc"}
-                data: {value: 100}
-              - action: input_datetime.set_datetime
-                target: {entity_id: "input_datetime.{{ prefix }}departure"}
-                data: {timestamp: "{{ as_timestamp(now()) | int // 60 * 60 }}"}
+              # Departure and unplug clear the request; Stop keeps target and departure for the same car.
+              - if: "{{ operation != 'stop' }}"
+                then:
+                  - action: input_number.set_value
+                    target: {entity_id: "input_number.{{ prefix }}start_soc"}
+                    data: {value: 0}
+                  - action: input_number.set_value
+                    target: {entity_id: "input_number.{{ prefix }}target_soc"}
+                    data: {value: 100}
+                  - action: input_datetime.set_datetime
+                    target: {entity_id: "input_datetime.{{ prefix }}departure"}
+                    data: {timestamp: "{{ as_timestamp(now()) | int // 60 * 60 }}"}
+              # Without a valid estimate, Stop keeps the previous starting SoC rather than inventing one.
+              - if: "{{ is_number(estimated_start_soc) }}"
+                then:
+                  - action: input_number.set_value
+                    target: {entity_id: "input_number.{{ prefix }}start_soc"}
+                    data: {value: "{{ estimated_start_soc }}"}
               - if: "{{ inactive }}"
                 then:
                   - action: input_text.set_value

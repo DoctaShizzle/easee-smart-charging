@@ -239,6 +239,15 @@ template:
         device_class: energy
         availability: "{{ is_number((state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('delivered')) }}"
         state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('delivered') }}"
+      # Estimates battery SoC from the entered starting level and corrected delivered energy.
+      - name: "Easee Secondary Estimated Current SoC"
+        unique_id: easee_secondary_estimated_current_soc
+        default_entity_id: sensor.easee_secondary_estimated_current_soc
+        device_class: battery
+        state_class: measurement
+        unit_of_measurement: "%"
+        availability: "{{ is_number((state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('estimated_soc')) }}"
+        state: "{{ (state_attr('sensor.easee_point_readings','points') or {}).get('secondary', {}).get('estimated_soc') }}"
       - name: "Easee Secondary Estimated Cost"
         unique_id: easee_secondary_estimated_cost
         default_entity_id: sensor.easee_secondary_estimated_cost

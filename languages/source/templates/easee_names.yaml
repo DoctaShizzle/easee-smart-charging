@@ -161,6 +161,8 @@ sensor.easee_primary_delivered_kwh:
   friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.delivered_kwh@@"
 sensor.easee_primary_estimated_cost:
   friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.estimated_cost@@"
+sensor.easee_primary_estimated_current_soc:
+  friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.estimated_current_soc@@"
 sensor.easee_primary_mode_display:
   friendly_name: "Easee @@cards.point.primary@@ @@cards.point.entity.mode_display@@"
 sensor.easee_primary_power:
@@ -183,6 +185,8 @@ sensor.easee_secondary_delivered_kwh:
   friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.delivered_kwh@@"
 sensor.easee_secondary_estimated_cost:
   friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.estimated_cost@@"
+sensor.easee_secondary_estimated_current_soc:
+  friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.estimated_current_soc@@"
 sensor.easee_secondary_mode_display:
   friendly_name: "Easee @@cards.point.secondary@@ @@cards.point.entity.mode_display@@"
 sensor.easee_secondary_power:

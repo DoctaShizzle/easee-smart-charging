@@ -82,6 +82,29 @@ class PointCardTests(unittest.TestCase):
                 self.assertEqual(current, [dict(type="attribute", entity=f"sensor.easee_{key}_commanded_limit",
                                                 attribute="reported_limit", name="Dynamic Current", suffix=" A")])
 
+    def test_estimated_current_soc_is_visible_only_in_active_default_sessions(self):
+        for language in ("en", "nl"):
+            for key in ("primary", "secondary"):
+                card = yaml.safe_load((UI.parents[1] / language.upper() / "UI" /
+                                       f"ui_{language}_{key}.yaml").read_text(encoding="utf-8"))
+                entity = f"sensor.easee_{key}_estimated_current_soc"
+                label = "Estimated current SoC" if language == "en" else "Geschatte huidige SoC"
+                for active, mode, status, expected in [
+                        ("on", "Default", "charging", True),
+                        ("off", "Default", "charging", False),
+                        ("on", "Boost", "charging", False),
+                        ("on", "Default", "disconnected", False)]:
+                    states = {f"input_boolean.easee_{key}_active": active,
+                              f"input_select.easee_{key}_mode": mode,
+                              f"sensor.easee_{key}_status": status}
+                    rows = [row for item in visible(card, states) if item["type"] == "entities"
+                            for entry in item.get("entities", []) for row in visible(entry, states)]
+                    matches = [row for row in rows if row.get("entity") == entity]
+                    with self.subTest(language=language, key=key, active=active, mode=mode, status=status):
+                        self.assertEqual(len(matches), int(expected))
+                        if matches:
+                            self.assertEqual(matches[0]["name"], label)
+
     def test_priority_selector_requires_multiple_enabled_points(self):
         overview = yaml.safe_load((UI / "ui_en_overview.yaml").read_text(encoding="utf-8"))
         for count, expected in [("unavailable",False), ("0",False), ("1",False), ("2",True), ("3",True)]:

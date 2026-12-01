@@ -161,6 +161,8 @@ sensor.easee_primary_delivered_kwh:
   friendly_name: "Easee Primary Delivered kWh"
 sensor.easee_primary_estimated_cost:
   friendly_name: "Easee Primary Estimated Cost"
+sensor.easee_primary_estimated_current_soc:
+  friendly_name: "Easee Primary Estimated Current SoC"
 sensor.easee_primary_mode_display:
   friendly_name: "Easee Primary Mode Display"
 sensor.easee_primary_power:
@@ -183,6 +185,8 @@ sensor.easee_secondary_delivered_kwh:
   friendly_name: "Easee Secondary Delivered kWh"
 sensor.easee_secondary_estimated_cost:
   friendly_name: "Easee Secondary Estimated Cost"
+sensor.easee_secondary_estimated_current_soc:
+  friendly_name: "Easee Secondary Estimated Current SoC"
 sensor.easee_secondary_mode_display:
   friendly_name: "Easee Secondary Mode Display"
 sensor.easee_secondary_power:

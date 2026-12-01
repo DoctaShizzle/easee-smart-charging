@@ -204,6 +204,7 @@ cards:
               conditions: [{condition: state, entity: input_boolean.easee_primary_target_reached, state: "on"}]
               row: {type: simple-entity, entity: input_datetime.easee_primary_departure, name: "Vertrek", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
             - {entity: sensor.easee_primary_delivered_kwh, name: "Geladen energie sinds de start van de slimme laadsessie"}
+            - {entity: sensor.easee_primary_estimated_current_soc, name: "Geschatte huidige SoC"}
             - {entity: sensor.easee_primary_estimated_cost, name: "Geschatte sessiekosten"}
             - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_tracking, name: "Kostenregistratie"}
         - type: conditional

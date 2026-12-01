@@ -161,6 +161,8 @@ sensor.easee_primary_delivered_kwh:
   friendly_name: "Easee Primair laadpunt: geleverde energie in kWh"
 sensor.easee_primary_estimated_cost:
   friendly_name: "Easee Primair laadpunt: geschatte kosten"
+sensor.easee_primary_estimated_current_soc:
+  friendly_name: "Easee Primair laadpunt: geschatte huidige SoC"
 sensor.easee_primary_mode_display:
   friendly_name: "Easee Primair laadpunt: laadmodus op het dashboard"
 sensor.easee_primary_power:
@@ -183,6 +185,8 @@ sensor.easee_secondary_delivered_kwh:
   friendly_name: "Easee Secundair laadpunt: geleverde energie in kWh"
 sensor.easee_secondary_estimated_cost:
   friendly_name: "Easee Secundair laadpunt: geschatte kosten"
+sensor.easee_secondary_estimated_current_soc:
+  friendly_name: "Easee Secundair laadpunt: geschatte huidige SoC"
 sensor.easee_secondary_mode_display:
   friendly_name: "Easee Secundair laadpunt: laadmodus op het dashboard"
 sensor.easee_secondary_power:

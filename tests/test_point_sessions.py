@@ -68,6 +68,43 @@ class SessionTests(unittest.TestCase):
                           if s.get("unique_id") == f"easee_{key}_charger_session_energy")
             self.assertEqual(self.render(sensor["state"], {}), expected)
 
+    def test_estimated_soc_uses_corrected_delivery_and_is_unavailable_without_valid_inputs(self):
+        self.set("sensor.easee_installation_defaults", "ok", vehicle_profiles={
+            "VW ID.3": {"usable_capacity_kwh": 58},
+        })
+        self.set("sensor.easee_planner_charging_efficiency", 92)
+        traces = {}
+        for key in ("primary", "secondary"):
+            self.set(f"input_boolean.easee_{key}_active", "on")
+            self.set(f"input_number.easee_{key}_start_soc", 40)
+            self.set(f"input_text.easee_{key}_meter_checkpoint",
+                     json.dumps({"b": 1, "h": 0, "epoch": 123, "offset": 0, "anchored": False}))
+            traces[key] = dict(estimate=3, ts=self.t, reported=self.t, w=0,
+                               progress_epoch=123, power=0, epoch=123,
+                               source=f"sensor.{key}_w")
+        self.set("sensor.easee_point_power_integrals", "ok", traces=traces)
+        point = yaml.safe_load((ROOT / "easee_installation_point_primary.yaml").read_text(encoding="utf-8"))
+        sensor = next(s for group in point["template"] for s in group.get("sensor", [])
+                      if s.get("unique_id") == "easee_primary_estimated_current_soc")
+        self.assertEqual(sensor["device_class"], "battery")
+        self.assertEqual(sensor["state_class"], "measurement")
+        readings = self.readings()
+        self.assertAlmostEqual(readings["primary"]["estimated_soc"], 43.2)
+        self.assertAlmostEqual(readings["secondary"]["estimated_soc"], 43.2)
+        self.assertTrue(self.render(sensor["availability"], {}))
+        self.assertEqual(self.render(sensor["state"], {}), 43.2)
+        traces["primary"]["estimate"] = 100
+        self.set("sensor.easee_point_power_integrals", "ok", traces=traces)
+        self.assertEqual(self.readings()["primary"]["estimated_soc"], 100)
+
+        self.set("sensor.easee_primary_delivered_kwh", "unavailable")
+        self.set("input_boolean.easee_primary_active", "off")
+        self.assertIsNone(self.readings()["primary"]["estimated_soc"])
+        self.assertFalse(self.render(sensor["availability"], {}))
+        self.set("input_boolean.easee_primary_active", "on")
+        self.set("input_number.easee_primary_start_soc", "unavailable")
+        self.assertIsNone(self.readings()["primary"]["estimated_soc"])
+
     def test_idle_status_and_display_power_survive_report_silence(self):
         self.set("sensor.primary_s","disconnected")
         self.set("sensor.primary_w",0,unit_of_measurement="kW")
@@ -474,8 +511,44 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.states("input_boolean.easee_secondary_active"), "on")
         self.assertEqual(self.cost_changes[-1], dict(key="primary", change="close"))
         self.assertIn("0.5 EUR", self.notifications[-1]["message"])
-        self.assertEqual(self.states("input_number.easee_primary_start_soc"), "0")
+        # No vehicle profile means no estimate: Stop keeps the request rather than inventing a SoC.
+        self.assertNotIn("Starting SoC set", self.notifications[-1]["message"])
+        self.assertEqual(self.states("input_number.easee_primary_start_soc"), "40")
+        self.assertEqual(self.states("input_number.easee_primary_target_soc"), "80")
         self.assertEqual(self.states("input_number.easee_secondary_start_soc"), "40")
+
+    def test_stop_resumes_from_estimated_soc_but_departure_and_unplug_clear_request(self):
+        for ending in ("stop", "departure", "unplug"):
+            with self.subTest(ending=ending):
+                self.setUp()
+                self.set("sensor.easee_installation_defaults", "ok", vehicle_profiles={
+                    "VW ID.3": {"usable_capacity_kwh": 58},
+                })
+                self.dispatch("sync")
+                self.dispatch("arm")
+                for _ in range(75):
+                    self.t += 30
+                    self.tick()
+                # 2.5 kWh AC at 90% into 58 kWh adds 3.88% to the entered 40%.
+                self.assertAlmostEqual(self.readings()["primary"]["estimated_soc"], 43.9)
+                if ending == "stop":
+                    self.dispatch("stop")
+                elif ending == "departure":
+                    self.set("input_datetime.easee_primary_departure", "passed", timestamp=int(self.t) // 60 * 60)
+                    self.dispatch("sync")
+                else:
+                    self.set("sensor.primary_s", "disconnected")
+                    self.t += 10
+                    self.tick()
+                    self.dispatch("sync", observed_status="disconnected")
+                stopped = ending == "stop"
+                self.assertEqual(self.states("input_boolean.easee_primary_active"), "off")
+                self.assertEqual(self.states("input_number.easee_primary_start_soc"), "44" if stopped else "0")
+                self.assertEqual(self.states("input_number.easee_primary_target_soc"), "80" if stopped else "100")
+                self.assertEqual(self.states["input_datetime.easee_primary_departure"].attributes["timestamp"],
+                                 30000 if stopped else int(self.t) // 60 * 60)
+                self.assertEqual("Starting SoC set to the estimated 44%" in self.notifications[-1]["message"], stopped)
+                self.assertEqual(self.states("input_number.easee_secondary_start_soc"), "40")
 
     def test_disconnect_requires_ten_uninterrupted_seconds(self):
         self.dispatch("sync")
