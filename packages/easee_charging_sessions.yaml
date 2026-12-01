@@ -579,7 +579,10 @@ script:
               - if: "{{ operation=='preview' or not valid_preview }}"
                 then:
                   - event: easee_point_preview
-                    event_data: {key: "{{ key }}", point: "{{ result }}"}
+                    event_data:
+                      key: "{{ key }}"
+                      point: "{{ result }}"
+                      capacity_tariff: "{{ (evaluation | default({})).get('capacity_tariff', {}) }}"
               - if: "{{ operation == 'arm' and valid_preview }}"
                 then:
                   - action: persistent_notification.dismiss

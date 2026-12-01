@@ -12,11 +12,13 @@ def visible(card, states):
     if card.get("type") == "conditional":
         for condition in card["conditions"]:
             value = states.get(condition["entity"], "unknown")
+            if "attribute" in condition:
+                value = states.get((condition["entity"], condition["attribute"]), "unknown")
             if condition.get("condition") == "numeric_state":
                 try:
                     if float(value) > condition["above"]:
                         continue
-                except ValueError:
+                except (TypeError, ValueError):
                     pass
                 return
             wanted = condition.get("state", condition.get("state_not"))
@@ -31,6 +33,45 @@ def visible(card, states):
 
 
 class PointCardTests(unittest.TestCase):
+    def test_capacity_cost_is_separate_and_only_shown_when_known(self):
+        for language in ("en", "nl"):
+            for key in ("primary", "secondary"):
+                path = UI.parents[1] / language.upper() / "UI" / f"ui_{language}_{key}.yaml"
+                card = yaml.safe_load(path.read_text(encoding="utf-8"))
+                prefix = f"easee_{key}_"
+                for active, source in [("off", "proposal"), ("on", "smart_status")]:
+                    entity = f"sensor.{prefix}{source}"
+                    for cost, shown in [(0, True), (2.34, True), ("unavailable", False)]:
+                        states = {
+                            f"sensor.{prefix}status": "charging",
+                            f"input_select.{prefix}mode": "Default",
+                            f"input_boolean.{prefix}active": active,
+                            f"select.{prefix}vehicle": "EV",
+                            entity: "ready",
+                            (entity, "household_capacity_cost_eur"): cost,
+                        }
+                        attrs = {r.get("attribute") for c in visible(card, states) if c["type"] == "entities"
+                                 for row in c["entities"] for r in visible(row, states) if r.get("entity") == entity}
+                        with self.subTest(language=language, key=key, source=source, cost=cost):
+                            self.assertIn("peak_grid_kw", attrs)
+                            self.assertIn("cost_eur", attrs)
+                            self.assertEqual("household_capacity_cost_eur" in attrs, shown)
+
+    def test_remaining_capacity_cost_uses_the_current_shared_plan(self):
+        for key in ("primary", "secondary"):
+            package = yaml.safe_load((UI.parents[2] / "packages" / f"easee_installation_point_{key}.yaml").read_text("utf-8"))
+            status = next(s for block in package["template"] for s in block.get("sensor", [])
+                          if s["unique_id"] == f"easee_{key}_smart_status")
+            template = Environment().from_string(status["attributes"].get("household_capacity_cost_eur", "unavailable"))
+            for capacity, expected in [({"status": "ready", "cost_eur": 2.344}, "2.34"),
+                                       ({"status": "ready", "cost_eur": 0.0}, "0.0"),
+                                       ({"status": "meter_unavailable"}, "unavailable"),
+                                       (None, "unavailable")]:
+                with self.subTest(key=key, capacity=capacity):
+                    self.assertEqual(template.render(
+                        state_attr=lambda entity, attr: capacity if (entity, attr) == ("sensor.easee_shared_plan", "capacity_tariff") else None,
+                        is_number=lambda value: isinstance(value, (int, float))).strip(), expected)
+
     def test_dynamic_current_shows_only_charger_readback_for_each_point_count(self):
         for key in ("primary", "secondary"):
             card = yaml.safe_load((UI / f"ui_en_{key}.yaml").read_text(encoding="utf-8"))
@@ -62,7 +103,7 @@ class PointCardTests(unittest.TestCase):
             cards = list(visible(card,states))
             names = {r.get("name") for c in cards if c["type"]=="entities"
                      for row in c["entities"] for r in visible(row,states)}
-            self.assertEqual("Remaining total" in names,total)
+            self.assertEqual("Remaining energy cost total" in names,total)
             self.assertEqual("Estimated peak EV grid power" in names,peak)
             self.assertEqual("Estimated session cost" in names,mode=="Default")
             self.assertTrue(any(c.get("name")=="Stop Smart Session" for c in cards))
@@ -87,7 +128,7 @@ class PointCardTests(unittest.TestCase):
                 self.assertEqual("Power" in names,status=="charging")
                 self.assertEqual("Vehicle" in names,status=="charging" and mode=="Default")
                 self.assertEqual("Starting SoC" in names,color is not None)
-                self.assertEqual("Forecast total" in names,color=="success")
+                self.assertEqual("Forecast energy cost total" in names,color=="success")
                 self.assertNotIn("Estimated session cost",names)
                 alerts = [c for c in cards if c["type"]=="markdown"]
                 for c in alerts:

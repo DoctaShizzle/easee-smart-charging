@@ -980,6 +980,7 @@ automation:
                 - event: easee_point_preview
                   event_data:
                     key: "{{ repeat.item.key }}"
+                    capacity_tariff: "{{ proposal.get('capacity_tariff', {}) }}"
                     peers: >-
                       {% set ns = namespace(rows={}) %}
                       {% if not proposal.errors and not trigger.event.data.result.errors and proposal.points.get(repeat.item.key,{}).get('status')=='infeasible' %}

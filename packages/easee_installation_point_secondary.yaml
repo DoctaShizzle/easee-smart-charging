@@ -189,6 +189,10 @@ template:
           solar_cost_eur: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('secondary',{}).get('solar_cost_eur') | round(2,default=none) }}"
           cost_eur: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('secondary',{}).get('cost_eur') | round(2,default=none) }}"
           peak_grid_kw: "{{ (state_attr('sensor.easee_shared_plan','points') or {}).get('secondary',{}).get('peak_grid_kw') | round(2,default=none) }}"
+          household_capacity_cost_eur: >-
+            {% set capacity = state_attr('sensor.easee_shared_plan','capacity_tariff') or {} %}
+            {{ capacity.cost_eur | round(2) if capacity.get('status') == 'ready' and is_number(capacity.get('cost_eur'))
+               else 'unavailable' }}
           cost_tracking: "{% from 'easee_text.jinja' import text -%}{{ text['cards.state.tracking'] if has_value('sensor.easee_secondary_estimated_cost') else text['cards.state.no_estimate'] }}"
       - name: "Easee Secondary Status"
         unique_id: easee_secondary_status
@@ -255,6 +259,10 @@ template:
           grid_cost_eur: "{{ trigger.event.data.point.get('grid_cost_eur') | round(2,default=none) }}"
           solar_cost_eur: "{{ trigger.event.data.point.get('solar_cost_eur') | round(2,default=none) }}"
           peak_grid_kw: "{{ 0 if trigger.event.data.point.get('status')=='target_met' else trigger.event.data.point.get('peak_grid_kw') | round(2,default=none) }}"
+          household_capacity_cost_eur: >-
+            {% set capacity = trigger.event.data.get('capacity_tariff', {}) %}
+            {{ capacity.cost_eur | round(2) if capacity.get('status') == 'ready' and is_number(capacity.get('cost_eur'))
+               else 'unavailable' }}
           reason: >-
             {% from 'easee_text.jinja' import text -%}
             {% set p = trigger.event.data.point %}

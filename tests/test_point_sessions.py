@@ -179,7 +179,8 @@ class SessionTests(unittest.TestCase):
                     key = data["preview_key"]
                     ctx["evaluation"] = {"points": {key: dict(status=self.preview, device_id=key,
                         vehicle="VW ID.3", phase_mode="Automatic", departure_ts=30000,
-                        start_soc=40, target_soc=80, cost_eur=3.45)}}
+                        start_soc=40, target_soc=80, cost_eur=3.45)},
+                        "capacity_tariff": dict(status="ready", cost_eur=2.34)}
                 elif action == "script.easee_point_notify":
                     self.notifications.append(data)
                     if "response_variable" in step:
@@ -265,6 +266,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.events[-1][0], "easee_point_preview")
         self.assertEqual(self.events[-1][1]["key"], "primary")
         self.assertEqual(self.events[-1][1]["point"]["status"], "ready")
+        self.assertEqual(self.events[-1][1]["capacity_tariff"], dict(status="ready", cost_eur=2.34))
         self.preview = "infeasible"
         self.dispatch("arm")
         self.assertEqual(self.states("input_boolean.easee_primary_active"), "off")

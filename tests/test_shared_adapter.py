@@ -590,5 +590,8 @@ class SharedAdapterTest(unittest.TestCase):
         self.assertTrue(self.render(branch["if"], ctx))
         self.assertEqual(self.render(branch["then"][0]["data"]["preview_key"], ctx), "primary")
         self.assertEqual(branch["then"][1]["event"], "easee_point_preview")
+        ctx["proposal"] = dict(capacity_tariff=dict(status="ready", cost_eur=0))
+        template = branch["then"][1]["event_data"].get("capacity_tariff", "{{ {} }}")
+        self.assertEqual(self.render(template, ctx), ctx["proposal"]["capacity_tariff"])
         self.states["sensor.primary_status"] = "disconnected"
         self.assertFalse(self.render(branch["if"], ctx))

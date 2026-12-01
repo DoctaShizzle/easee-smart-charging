@@ -132,8 +132,12 @@ cards:
             entities:
               - {type: attribute, entity: sensor.easee_primary_proposal, attribute: grid_cost_eur, name: "Geschatte kosten voor netstroom", prefix: "€ "}
               - {type: attribute, entity: sensor.easee_primary_proposal, attribute: solar_cost_eur, name: "Geschatte misgelopen terugleververgoeding", prefix: "€ "}
-              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: cost_eur, name: "Geschatte totale kosten", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_proposal, attribute: cost_eur, name: "Geschatte totale energiekosten", prefix: "€ "}
               - {type: attribute, entity: sensor.easee_primary_proposal, attribute: peak_grid_kw, name: "Geschat piekvermogen uit het net voor het voertuig", suffix: " kW"}
+              - type: conditional
+                conditions:
+                  - {condition: numeric_state, entity: sensor.easee_primary_proposal, attribute: household_capacity_cost_eur, above: -1}
+                row: {type: attribute, entity: sensor.easee_primary_proposal, attribute: household_capacity_cost_eur, name: "Geschatte extra kosten capaciteitstarief (hele woning)", prefix: "€ "}
         - type: conditional
           conditions:
             - {condition: state, entity: select.easee_primary_vehicle, state_not: [Select vehicle, unknown, unavailable]}
@@ -210,10 +214,14 @@ cards:
             entities:
               - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: grid_cost_eur, name: "Resterende kosten voor netstroom", prefix: "€ "}
               - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: solar_cost_eur, name: "Resterende misgelopen terugleververgoeding", prefix: "€ "}
-              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_eur, name: "Resterende totale kosten", prefix: "€ "}
+              - {type: attribute, entity: sensor.easee_primary_smart_status, attribute: cost_eur, name: "Resterende totale energiekosten", prefix: "€ "}
               - type: conditional
                 conditions: [{condition: state, entity: sensor.easee_primary_smart_status, state: [ready, target_met]}]
                 row: {type: attribute, entity: sensor.easee_primary_smart_status, attribute: peak_grid_kw, name: "Geschat piekvermogen uit het net voor het voertuig", suffix: " kW"}
+              - type: conditional
+                conditions:
+                  - {condition: numeric_state, entity: sensor.easee_primary_smart_status, attribute: household_capacity_cost_eur, above: -1}
+                row: {type: attribute, entity: sensor.easee_primary_smart_status, attribute: household_capacity_cost_eur, name: "Geschatte extra kosten capaciteitstarief (hele woning)", prefix: "€ "}
         - type: markdown
           text_only: true
           content: >-
