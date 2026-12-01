@@ -1,7 +1,7 @@
 # Optional shared-circuit package. No charger or circuit service calls.
 template:
-  # Left-hand integral: keep the measured watts until the next report. Each row
-  # carries its continuity epoch. Never bridge a missing/stale report or HA restart.
+  # Hold measured watts while direct reports or the charger's stream remain fresh.
+  # A stream interruption, missing reading or HA restart breaks billing continuity.
   - triggers:
       - trigger: event
         event_type: easee_shared_point_power
@@ -28,20 +28,29 @@ template:
               {% set sampled = event.get('entity') == p.power_entity %}
               {% set raw = event.value if sampled else states(p.power_entity) %}
               {% set unit = event.unit if sampled else state_attr(p.power_entity,'unit_of_measurement') %}
-              {% set reported = event.ts if sampled else
+              {% set power_reported = event.ts if sampled else
                    (as_timestamp(states[p.power_entity].last_reported,0) if has_value(p.power_entity) else 0) %}
+              {# Easee considers a charger online for 17 minutes after its last stream observation. #}
+              {% set online = p.get('online_entity', '') %}
+              {% set pulse = as_timestamp(state_attr(online,'state_latestPulse'),0) if online is string and online else 0 %}
+              {% set stream = online is string and online.startswith('binary_sensor.') and
+                   device_id(online) == p.device_id and is_state(online,'on') and
+                   state_attr(online,'state_signalRConnected') == true and 0 <= ts-pulse <= 17 * 60 %}
+              {% set reported = ts if stream else power_reported %}
               {% set power = raw | float * (1000 if unit == 'kW' else 1) if unit in ['kW','W'] and
                    is_number(raw) and raw | float >= 0 else none %}
-              {% set w = power if 0 <= ts-reported <= limit else none %}
+              {% set w = power if 0 <= ts-reported <= limit and event.get('interrupted_key') != p.key else none %}
               {% set prior = old.get(p.key, {}) %}
               {% set continuous = trigger.id != 'restart' and prior.get('source') == p.power_entity and
+                   prior.get('online_source','') == online and
                    is_number(prior.get('w')) and is_number(w) and 0 <= ts-prior.ts <= limit and
-                   reported - prior.reported <= limit %}
+                   0 <= reported - prior.reported <= limit %}
               {% set energy = prior.kwh + prior.w * (ts-prior.ts) / 3600000 if continuous else 0 %}
-              {# Progress estimates hold a valid on-change power; billable samples above still require fresh evidence. #}
+              {# Progress estimates remain independent of the cost ledger's stream freshness. #}
               {% set tracking = trigger.id != 'restart' and prior.get('source') == p.power_entity and
                    is_number(prior.get('power')) and is_number(power) and 0 <= ts-prior.ts <= limit %}
-              {% set ns.rows = dict(ns.rows, **{p.key: dict(kwh=energy, ts=ts, reported=reported, w=w,
+              {% set ns.rows = dict(ns.rows, **{p.key: dict(kwh=energy, ts=ts, reported=reported,
+                   power_reported=power_reported, online_source=online, w=w,
                    estimate=prior.estimate + prior.power*(ts-prior.ts)/3600000 if tracking else 0,
                    progress_epoch=prior.progress_epoch if tracking else ts, power=power,
                    epoch=prior.epoch if continuous else ts, source=p.power_entity)}) %}
@@ -249,7 +258,7 @@ script:
           registry: "{{ state_attr('sensor.easee_circuit_installation', 'points') or [] }}"
           previous: "{{ state_attr('sensor.easee_point_cost_ledger','sample') or {} }}"
           t: "{{ as_timestamp(now()) | int }}"
-          # A disconnected point with no counter is distinguishable from a missing contributor.
+          # Retain unchanged measurements only while the matching charger stream is healthy.
           sampled_meters: >-
             {% set ns = namespace(d={}) %}
             {% set points = state_attr('sensor.easee_point_readings', 'points') or {} %}
@@ -259,9 +268,16 @@ script:
               {% set r = points.get(p.key, {}) %}
               {% set row = rows.get(p.key,{}) %}
               {% set elapsed = t - row.get('ts',0) %}
-              {% set valid = is_number(row.get('w')) and -1 < elapsed <= limit and -1 < t-row.reported <= limit and
-                   is_number(r.get('meter')) %}
-              {% set ns.d = dict(ns.d, **{p.key: [row.epoch, row.kwh + row.w * ([elapsed,0] | max) / 3600000, r.meter]
+              {% set online = p.get('online_entity', '') %}
+              {% set pulse = as_timestamp(state_attr(online,'state_latestPulse'),0) if online is string and online else 0 %}
+              {% set stream = online is string and online.startswith('binary_sensor.') and
+                   row.get('online_source','') == online and device_id(online) == p.device_id and
+                   is_state(online,'on') and state_attr(online,'state_signalRConnected') == true and -1 < t-pulse <= 17 * 60 %}
+              {% set reported = row.get('reported',0) if stream else row.get('power_reported',row.get('reported',0)) %}
+              {% set meter = r.get('reported_meter') if stream else r.get('meter') %}
+              {% set valid = is_number(row.get('w')) and -1 < elapsed <= limit and -1 < t-reported <= limit and
+                   is_number(meter) %}
+              {% set ns.d = dict(ns.d, **{p.key: [row.epoch, row.kwh + row.w * ([elapsed,0] | max) / 3600000, meter]
                   if valid else ('off' if r.get('status') == 'disconnected' else none)}) %}
             {% endfor %}
             {{ ns.d }}
@@ -793,12 +809,16 @@ automation:
           {% set ns = namespace(match=false) %}
           {% for p in registry %}
             {% set prefix = 'easee_' ~ p.key ~ '_' %}
-            {% if entity in [p.power_entity, p.status_entity, p.energy_entity, 'input_select.' ~ prefix ~ 'mode',
-                             'input_boolean.' ~ prefix ~ 'active', 'input_boolean.' ~ prefix ~ 'target_reached'] %}
+            {% if (trigger.event.data.new_state is not none and
+                   entity in [p.power_entity, p.status_entity, p.energy_entity, 'input_select.' ~ prefix ~ 'mode',
+                              'input_boolean.' ~ prefix ~ 'active', 'input_boolean.' ~ prefix ~ 'target_reached']) or
+                  (entity == p.get('online_entity','') and
+                   (trigger.event.data.new_state is none or trigger.event.data.new_state.state != 'on' or
+                    trigger.event.data.new_state.attributes.get('state_signalRConnected') != true)) %}
               {% set ns.match = true %}
             {% endif %}
           {% endfor %}
-          {{ trigger.event.data.new_state is not none and ns.match }}
+          {{ ns.match }}
     actions:
       - repeat:
           for_each: "{{ registry }}"
@@ -812,6 +832,11 @@ automation:
                         value: "{{ trigger.event.data.new_state.state }}"
                         unit: "{{ trigger.event.data.new_state.attributes.get('unit_of_measurement') }}"
                         ts: "{{ as_timestamp(trigger.event.data.new_state.last_reported) }}"
+                - conditions: "{{ entity == repeat.item.get('online_entity') }}"
+                  sequence:
+                    # Preserve a stream interruption even if it recovers before the next tick.
+                    - event: easee_shared_point_power
+                      event_data: {entity: "{{ entity }}", interrupted_key: "{{ repeat.item.key }}"}
                 - conditions: "{{ entity == repeat.item.status_entity }}"
                   sequence:
                     - action: script.easee_point_session

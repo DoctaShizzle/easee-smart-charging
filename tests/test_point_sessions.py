@@ -128,6 +128,7 @@ class SessionTests(unittest.TestCase):
             states=self.states, has_value=lambda k: self.states(k) not in ("unknown", "unavailable"),
             state_attr=lambda k, a: self.states[k].attributes.get(a) if k in self.states else None,
             is_state=lambda k, v: self.states(k) == v,
+            device_id=lambda e: next((p["device_id"] for p in self.points if e == p.get("online_entity")), None),
             is_number=numeric, now=lambda: datetime.fromtimestamp(self.t, timezone.utc),
             as_timestamp=lambda v, default=0: v.timestamp() if isinstance(v, datetime) else float(v or default),
         )
@@ -174,11 +175,14 @@ class SessionTests(unittest.TestCase):
                 pass
         return result
 
-    def tick(self, trigger="tick"):
+    def tick(self, trigger="tick", event=None):
         entity = "sensor.easee_point_power_integrals"
         prior = self.states.get(entity, SimpleNamespace(attributes={}))
+        trigger_data = {"id": trigger}
+        if event is not None:
+            trigger_data["event"] = {"data": event}
         rows = self.render(TEMPLATES["easee_point_power_integrals"]["attributes"]["traces"],
-                           dict(this=prior, trigger={"id": trigger}))
+                           dict(this=prior, trigger=trigger_data))
         self.set(entity, "ok", traces=rows)
         self.readings()
 
@@ -690,6 +694,184 @@ class SessionTests(unittest.TestCase):
                                             if "continuous" in s.get("variables", {})), ctx)
         expr = next(s["variables"]["costs"] for s in COST if "costs" in s.get("variables", {}))
         return self.render(expr, ctx)
+
+    def sample_cost(self, change=None, key="primary"):
+        ctx = {"key": key}
+        if change:
+            ctx["change"] = change
+        for step in COST:
+            for name, expr in step.get("variables", {}).items():
+                ctx[name] = self.render(expr, ctx)
+            if "if" in step and self.render(step["if"], ctx):
+                ctx["rates"] = dict(status="ready", intervals=[dict(
+                    start_utc=ctx["previous"]["t"], end_utc=ctx["t"],
+                    import_price_eur_per_kwh=.30, export_price_eur_per_kwh=.10)])
+            if step.get("event") == "easee_shared_cost_sample":
+                data = self.render(step["event_data"], ctx)
+                self.set("sensor.easee_point_cost_ledger", data["revision"], sample=data["sample"])
+                return data["sample"]
+
+    def set_online(self, point, state="on", pulse=None, signal=True):
+        self.set(point["online_entity"], state,
+                 state_latestPulse=datetime.fromtimestamp(self.t if pulse is None else pulse, timezone.utc),
+                 state_signalRConnected=signal)
+
+    def prepare_cost_session(self, primary_power=0, secondary_power=None):
+        self.set("sensor.easee_circuit_installation", "ok", points=self.points,
+                 import_energy_entity="sensor.grid_import", export_energy_entity="sensor.grid_export")
+        self.set("sensor.easee_site_household_base_load", 0)
+        self.set("sensor.grid_import", 100, unit_of_measurement="kWh")
+        self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+        for point in self.points:
+            point["online_entity"] = f"binary_sensor.{point['key']}_online"
+            self.set_online(point)
+            self.set(point["power_entity"], 0, unit_of_measurement="kW")
+        self.set("sensor.primary_w", primary_power, unit_of_measurement="kW")
+        if secondary_power is not None:
+            self.set("sensor.secondary_w", secondary_power, unit_of_measurement="kW")
+        else:
+            self.states["sensor.secondary_w"].last_reported = self.t - 600
+            self.states["sensor.secondary_e"].last_reported = self.t - 1801
+        self.set("sensor.primary_s", "awaiting_start")
+        self.set("sensor.secondary_s", "charging" if secondary_power is not None else "disconnected")
+        self.tick()
+        return self.sample_cost("open")
+
+    def test_cost_survives_long_online_idle_and_tracks_quiet_charging(self):
+        sample = self.prepare_cost_session()
+        self.assertEqual(sample["c"]["primary"], 0)
+        secondary_sample = sample["m"]["secondary"]
+        for _ in range(8):
+            for _ in range(15):
+                self.t += 60
+                for point in self.points:
+                    self.set_online(point)
+                self.tick()
+            self.set("sensor.grid_import", 100, unit_of_measurement="kWh")
+            self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+            sample = self.sample_cost()
+            self.assertEqual(sample["c"]["primary"], 0)
+            self.assertEqual(sample["m"]["secondary"], secondary_sample)
+        self.assertIsNone(self.readings()["primary"]["meter"])
+        self.t += 60
+        for point in self.points:
+            self.set_online(point)
+        self.set("sensor.primary_w", 7, unit_of_measurement="kW")
+        self.tick()
+        for _ in range(15):
+            self.t += 60
+            for point in self.points:
+                self.set_online(point)
+            self.tick()
+        self.set("sensor.grid_import", 101.75, unit_of_measurement="kWh")
+        self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+        self.assertAlmostEqual(self.sample_cost()["c"]["primary"], .525)
+
+        self.t += 60
+        for point in self.points:
+            self.set_online(point)
+        self.set("sensor.primary_e", 7, unit_of_measurement="kWh")
+        self.tick()
+        self.assertIsNone(self.sample_cost()["c"]["primary"])
+
+    def test_cost_accepts_quiet_stream_until_easee_online_timeout(self):
+        self.prepare_cost_session()
+        for _ in range(20):
+            self.t += 30
+            self.tick()
+        self.set("sensor.grid_import", 100, unit_of_measurement="kWh")
+        self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+        self.assertEqual(self.sample_cost()["c"]["primary"], 0)
+        for _ in range(14):
+            self.t += 30
+            self.tick()
+        self.set("sensor.grid_import", 100, unit_of_measurement="kWh")
+        self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+        self.assertEqual(self.sample_cost()["c"]["primary"], 0)
+        self.t += 1
+        self.tick()
+        self.assertIsNone(self.sample_cost()["c"]["primary"])
+
+    def test_online_streams_keep_multi_point_cost_attribution_shared(self):
+        self.prepare_cost_session(primary_power=2, secondary_power=6)
+        self.sample_cost("open", key="secondary")
+        for _ in range(15):
+            self.t += 60
+            for point in self.points:
+                self.set_online(point)
+            self.tick()
+        self.set("sensor.grid_import", 102, unit_of_measurement="kWh")
+        self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+        costs = self.sample_cost()["c"]
+        self.assertAlmostEqual(costs["primary"], .15)
+        self.assertAlmostEqual(costs["secondary"], .45)
+
+        for _ in range(18):
+            self.t += 60
+            self.set_online(self.points[0])
+            self.tick()
+        self.set("sensor.grid_import", 102, unit_of_measurement="kWh")
+        self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+        costs = self.sample_cost()["c"]
+        self.assertIsNone(costs["primary"])
+        self.assertIsNone(costs["secondary"])
+
+    def test_cost_requires_fresh_matching_online_stream_and_detects_interruptions(self):
+        self.prepare_cost_session()
+        primary = self.points[0]
+        routing = next(a for a in PACKAGE["automation"] if a["id"] == "easee_shared_point_source_changed")
+        new_state = dict(state="off", attributes={"state_signalRConnected": False})
+        ctx = dict(entity=primary["online_entity"], registry=self.points,
+                   repeat={"item": primary}, trigger={"event": {"data": {"new_state": new_state}}})
+        self.assertTrue(self.render(routing["conditions"][0]["value_template"], ctx))
+        branch = next(b for b in routing["actions"][0]["repeat"]["sequence"][0]["choose"]
+                      if "online_entity" in b["conditions"])
+        self.assertTrue(self.render(branch["conditions"], ctx))
+        event = self.render(branch["sequence"][0]["event_data"], ctx)
+        new_state.update(state="on", attributes={"state_signalRConnected": True})
+        self.assertFalse(self.render(routing["conditions"][0]["value_template"], ctx))
+        new_state["attributes"]["state_signalRConnected"] = False
+        self.assertTrue(self.render(routing["conditions"][0]["value_template"], ctx))
+        ctx["trigger"]["event"]["data"]["new_state"] = None
+        self.assertTrue(self.render(routing["conditions"][0]["value_template"], ctx))
+        self.t += 1
+        self.set_online(primary)
+        self.tick("power", event)
+        self.assertIsNone(self.states["sensor.easee_point_power_integrals"].attributes["traces"]["primary"]["w"])
+        self.t += 30
+        for point in self.points:
+            self.set_online(point)
+        self.tick()
+        self.set("sensor.grid_import", 100, unit_of_measurement="kWh")
+        self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+        self.assertIsNone(self.sample_cost()["c"]["primary"])
+        self.t += 30
+        for point in self.points:
+            self.set_online(point)
+        self.tick()
+        self.set("sensor.grid_import", 100, unit_of_measurement="kWh")
+        self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+        self.assertIsNone(self.sample_cost()["c"]["primary"])
+
+        for fault in ("offline", "disconnected_stream", "stale", "future", "wrong_device", "missing"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                self.prepare_cost_session()
+                primary = self.points[0]
+                self.t += 301
+                if fault != "missing":
+                    self.set_online(primary, state="off" if fault == "offline" else "on",
+                                    pulse=self.t - 1021 if fault == "stale" else
+                                          self.t + 2 if fault == "future" else self.t,
+                                    signal=fault != "disconnected_stream")
+                else:
+                    self.states.pop(primary["online_entity"])
+                if fault == "wrong_device":
+                    self.env.globals["device_id"] = lambda _: "other"
+                self.tick()
+                row = self.states["sensor.easee_point_power_integrals"].attributes["traces"]["primary"]
+                self.assertIsNone(row["w"])
+                self.assertIsNone(self.sample_cost()["c"]["primary"])
 
     def test_one_p1_interval_split_by_all_ev_energy_not_only_armed_demand(self):
         # 4 EV kWh; 3 import - .5 export - .5 household = 2 grid kWh.
