@@ -246,6 +246,18 @@ class SharedPlannerTests(unittest.TestCase):
                 for ts in {w["start_ts"] for w in windows}:
                     self.assertLessEqual(sum(w["amps"] for w in windows if w["start_ts"] <= ts < w["end_ts"]), cap)
 
+    def test_priority_catch_up_uses_adjacent_whole_amps_not_full_swaps(self):
+        # Live 2026-12-02: a priority car drawing slightly under its 6 A plan was
+        # repaid with short 26/6 <-> 6/26 swaps on every replan.
+        slots = [slot(1200, 1800), slot(1800, 2700), slot(2700, 3600)] + \
+                [slot(3600+i*900, 4500+i*900, price=0.3) for i in range(8)]
+        need = 6*230*2400/3600000 + 0.005
+        plans = self.plan([point("primary", 15, 10800, 30, 230), point("secondary", need, 3600, 30, 230)],
+                          slots, cap=32, priority="secondary")["points"]
+        self.assertEqual([w["amps"] for w in plans["secondary"]["first_slot_windows"]], [7, 6])
+        self.assertEqual([w["amps"] for w in plans["primary"]["first_slot_windows"]], [25, 26])
+        self.assertAlmostEqual(plans["secondary"]["planned_kwh"], need)
+
     def test_both_impossible_share_circuit(self):
         plans = self.plan([point("a", 4, 900), point("b", 6, 900)])["points"]
         for p in plans.values():

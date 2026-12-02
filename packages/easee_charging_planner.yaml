@@ -692,8 +692,24 @@ script:
                   {% for x,y in vertices[1:] %}
                     {% set x0,y0 = vertices[loop.index0] %}
                     {% if avg > x0 %}
-                      {% set high_s = [duration,(avg-x0)*duration/(x-x0)]|min %}
-                      {% set mix.modes = [((x,y),high_s),((x0,y0),duration-high_s)] %}
+                      {# On a whole-amp edge, alternate the neighbouring legal levels, not its far ends:
+                         equal energy and cost, without swinging both cars by the full edge each replan. #}
+                      {% set drop = (y0-y)/(x-x0) %}
+                      {% set level = namespace(lo=(x0,y0), hi=(x,y)) %}
+                      {% if drop in [0,1] and not (s.solar_w>0 and s.export_price>s.import_price) %}
+                        {% for k in range([x0|int+1,minimum_a]|max, x|int) %}
+                          {% set other = (y0-(k-x0)*drop)|int %}
+                          {% if other == 0 or other >= minimum_a %}
+                            {% if k <= avg %}
+                              {% set level.lo = (k,other) %}
+                            {% elif k < level.hi[0] %}
+                              {% set level.hi = (k,other) %}
+                            {% endif %}
+                          {% endif %}
+                        {% endfor %}
+                      {% endif %}
+                      {% set high_s = [duration,(avg-level.lo[0])*duration/(level.hi[0]-level.lo[0])]|min %}
+                      {% set mix.modes = [(level.hi,high_s),(level.lo,duration-high_s)] %}
                     {% endif %}
                   {% endfor %}
                   {% set clock = namespace(ts=part.lo) %}
