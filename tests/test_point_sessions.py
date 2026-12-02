@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import yaml
 from template_loader import ENGLISH_TEMPLATES
-from jinja2 import StrictUndefined
+from jinja2 import FileSystemLoader, StrictUndefined
 from jinja2.nativetypes import NativeEnvironment
 
 
@@ -515,45 +515,63 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.states("input_boolean.easee_primary_active"), "off")
         self.assertEqual(self.states("input_boolean.easee_secondary_active"), "on")
         self.assertEqual(self.cost_changes[-1], dict(key="primary", change="close"))
-        self.assertIn("0.5 EUR", self.notifications[-1]["message"])
+        self.assertEqual(self.notifications[-1]["message"], "Stopped. Estimated cost: €0.50.")
         # No vehicle profile means no estimate: Stop keeps the request rather than inventing a SoC.
         self.assertNotIn("Starting SoC set", self.notifications[-1]["message"])
         self.assertEqual(self.states("input_number.easee_primary_start_soc"), "40")
         self.assertEqual(self.states("input_number.easee_primary_target_soc"), "80")
         self.assertEqual(self.states("input_number.easee_secondary_start_soc"), "40")
 
-    def test_stop_resumes_from_estimated_soc_but_departure_and_unplug_clear_request(self):
-        for ending in ("stop", "departure", "unplug"):
-            with self.subTest(ending=ending):
-                self.setUp()
-                self.set("sensor.easee_installation_defaults", "ok", vehicle_profiles={
-                    "VW ID.3": {"usable_capacity_kwh": 58},
-                })
-                self.dispatch("sync")
-                self.dispatch("arm")
-                for _ in range(75):
-                    self.t += 30
-                    self.tick()
-                # 2.5 kWh AC at 90% into 58 kWh adds 3.88% to the entered 40%.
-                self.assertAlmostEqual(self.readings()["primary"]["estimated_soc"], 43.9)
-                if ending == "stop":
-                    self.dispatch("stop")
-                elif ending == "departure":
-                    self.set("input_datetime.easee_primary_departure", "passed", timestamp=int(self.t) // 60 * 60)
+    def test_end_notifications_are_short_and_localized(self):
+        expected = {
+            "en": {
+                "stop": "Stopped. Starting charge set to ~44%; check before restarting. Estimated: 2.5 kWh · €0.50.",
+                "departure": "Departure time reached. Estimated: 2.5 kWh · €0.50.",
+                "unplug": "Unplugged. Estimated: 2.51 kWh · €0.50.",
+            },
+            "nl": {
+                "stop": "Gestopt. Beginlaadniveau ingesteld op ~44%; controleer vóór herstart. Geschat: 2,5 kWh · €0,50.",
+                "departure": "Vertrektijd bereikt. Geschat: 2,5 kWh · €0,50.",
+                "unplug": "Laadkabel losgekoppeld. Geschat: 2,51 kWh · €0,50.",
+            },
+        }
+        for language, messages in expected.items():
+            for ending, message in messages.items():
+                with self.subTest(language=language, ending=ending):
+                    self.setUp()
+                    if language == "nl":
+                        self.env.loader = FileSystemLoader(
+                            Path(__file__).resolve().parents[1] / "languages" / "NL" / "custom_templates")
+                    self.set("sensor.easee_installation_defaults", "ok", vehicle_profiles={
+                        "VW ID.3": {"usable_capacity_kwh": 58},
+                    })
                     self.dispatch("sync")
-                else:
-                    self.set("sensor.primary_s", "disconnected")
-                    self.t += 10
-                    self.tick()
-                    self.dispatch("sync", observed_status="disconnected")
-                stopped = ending == "stop"
-                self.assertEqual(self.states("input_boolean.easee_primary_active"), "off")
-                self.assertEqual(self.states("input_number.easee_primary_start_soc"), "44" if stopped else "0")
-                self.assertEqual(self.states("input_number.easee_primary_target_soc"), "80" if stopped else "100")
-                self.assertEqual(self.states["input_datetime.easee_primary_departure"].attributes["timestamp"],
-                                 30000 if stopped else int(self.t) // 60 * 60)
-                self.assertEqual("Starting SoC set to the estimated 44%" in self.notifications[-1]["message"], stopped)
-                self.assertEqual(self.states("input_number.easee_secondary_start_soc"), "40")
+                    self.dispatch("arm")
+                    for _ in range(75):
+                        self.t += 30
+                        self.tick()
+                    # 2.5 kWh AC at 90% into 58 kWh adds 3.88% to the entered 40%.
+                    self.assertAlmostEqual(self.readings()["primary"]["estimated_soc"], 43.9)
+                    if ending == "stop":
+                        self.dispatch("stop")
+                    elif ending == "departure":
+                        self.set("input_datetime.easee_primary_departure", "passed", timestamp=int(self.t) // 60 * 60)
+                        self.dispatch("sync")
+                    else:
+                        self.set("sensor.primary_s", "disconnected")
+                        self.t += 10
+                        self.tick()
+                        self.dispatch("sync", observed_status="disconnected")
+                    stopped = ending == "stop"
+                    self.assertEqual(self.states("input_boolean.easee_primary_active"), "off")
+                    self.assertEqual(self.states("input_number.easee_primary_start_soc"), "44" if stopped else "0")
+                    self.assertEqual(self.states("input_number.easee_primary_target_soc"), "80" if stopped else "100")
+                    self.assertEqual(self.states["input_datetime.easee_primary_departure"].attributes["timestamp"],
+                                     30000 if stopped else int(self.t) // 60 * 60)
+                    self.assertEqual(self.notifications[-1]["message"], message)
+                    self.assertNotIn("Target SoC", self.notifications[-1]["message"])
+                    self.assertNotIn("AC equivalent", self.notifications[-1]["message"])
+                    self.assertEqual(self.states("input_number.easee_secondary_start_soc"), "40")
 
     def test_disconnect_requires_ten_uninterrupted_seconds(self):
         self.dispatch("sync")
@@ -590,10 +608,10 @@ class SessionTests(unittest.TestCase):
                 self.dispatch("sync")
                 self.assertEqual(self.states("input_boolean.easee_primary_active"), "on" if armed and not ends else "off")
                 self.assertEqual(self.states("input_boolean.easee_secondary_active"), "on")
-                summaries = [n for n in self.notifications if "Estimated AC equivalent" in n["message"]]
+                summaries = [n for n in self.notifications if "Estimated:" in n["message"]]
                 self.assertEqual([n["key"] for n in summaries], ["primary"] if reports else [])
                 if reports:
-                    self.assertIn("80% by tomorrow", summaries[0]["message"])
+                    self.assertEqual(summaries[0]["message"], "Unplugged. Estimated: 0.01 kWh · €0.50.")
 
     def test_recovered_or_overridden_warning_cannot_leak_to_other_point(self):
         helper = yaml.safe_load((ROOT / "easee_installation_point_primary.yaml").read_text(encoding="utf-8"))

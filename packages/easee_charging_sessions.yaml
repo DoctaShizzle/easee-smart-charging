@@ -722,7 +722,6 @@ script:
                     {{ text['session.disconnected'] if unplugged else (text['session.inactive'] | format(statuses.get(observed, text['session.status.unknown'] | format(observed))) if inactive else (text['session.stopped'] if operation == 'stop' else text['session.departed'])) }}
                     {%- if is_number(estimated_start_soc) %} {{ text['session.start_soc_estimated'] | format(estimated_start_soc) }}{% endif %}
                   delivered: "{{ reading.get('delivered') }}"
-                  request: "{% from 'easee_text.jinja' import text -%}{{ text['session.request'] | format(states('select.' ~ prefix ~ 'vehicle'), states('input_number.' ~ prefix ~ 'target_soc'), states('input_datetime.' ~ prefix ~ 'departure')) }}"
               - action: input_boolean.turn_off
                 target: {entity_id: ["{{ active }}", "{{ latch }}", "{{ arm_refused }}"]}
               - action: input_text.set_value
@@ -776,10 +775,9 @@ script:
                       title: "{% from 'easee_text.jinja' import text -%}{{ p.name }} {{ text['session.title'] }}"
                       message: >-
                         {% from 'easee_text.jinja' import text -%}
-                        {{ message }} {{ request }} {{ text['session.soc_unmeasured'] }}
-                        {{ text['session.ac_equivalent'] }}: {{ (delivered | round(2) ~ ' kWh') if is_number(delivered) else text['session.status.unavailable'] }}.
-                        {{ text['session.cost'] }}: {% set value = (sample | default({})).get('cost_eur') %}
-                        {{ (value | round(2) ~ ' EUR') if is_number(value) else text['session.status.unavailable'] }}.
+                        {% set separator = text['session.decimal_separator'] -%}
+                        {% set cost = (sample | default({})).get('cost_eur') -%}
+                        {{ message }}{% if is_number(delivered) and is_number(cost) %} {{ text['session.end.both'] | format(delivered | round(2) | string | replace('.', separator), ('%.2f' | format(cost | float)) | replace('.', separator)) }}{% elif is_number(delivered) %} {{ text['session.end.energy'] | format(delivered | round(2) | string | replace('.', separator)) }}{% elif is_number(cost) %} {{ text['session.end.cost'] | format(('%.2f' | format(cost | float)) | replace('.', separator)) }}{% endif %}
 
           - conditions: >-
               {% set indicator = 'sensor.' ~ prefix ~ 'smart_status' %}
