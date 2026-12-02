@@ -246,7 +246,7 @@ cards:
             {% elif grid > 0 %}
             <ha-alert alert-type="success">Het laadplan wordt gevolgd. Toewijzing: minimaal {{ grid }} A.</ha-alert>
             {% elif cap > 0 %}
-            <ha-alert alert-type="success">Het laadplan wordt gevolgd. Er wordt stroom toegewezen uit zonne-overschot.</ha-alert>
+            <ha-alert alert-type="success">Het laadplan wordt gevolgd.</ha-alert>
             {% elif demand > 0 %}
             <ha-alert alert-type="info">Het geplande laadmoment is begonnen. Wachten op beschikbare laadcapaciteit.</ha-alert>
             {% else %}
@@ -255,9 +255,9 @@ cards:
             {% set next_start = (future + ([later] if later is number and later > ts else [])) | min | default(none) %}
             {% if next_start is number %}
             {% set time_format = '%H:%M' if (next_start | timestamp_custom('%Y-%m-%d',true)) == (ts | timestamp_custom('%Y-%m-%d',true)) else '%d/%m %H:%M' %}
-            <ha-alert alert-type="info">Slimme laadsessie actief. Volgende geplande start: {{ next_start | timestamp_custom(time_format, true) }}. Bij voldoende zonne-overschot kan het laden eerder beginnen.</ha-alert>
+            <ha-alert alert-type="info">Slimme laadsessie actief. Volgende geplande start: {{ next_start | timestamp_custom(time_format, true) }}.</ha-alert>
             {% else %}
-            <ha-alert alert-type="info">Slimme laadsessie actief. Wachten op het volgende geplande laadmoment of voldoende zonne-overschot.</ha-alert>
+            <ha-alert alert-type="info">Slimme laadsessie actief.</ha-alert>
             {% endif %}
             {% endif %}
             {% elif s=='infeasible' %}

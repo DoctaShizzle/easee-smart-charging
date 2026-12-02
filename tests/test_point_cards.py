@@ -177,10 +177,10 @@ class PointCardTests(unittest.TestCase):
             env.filters["timestamp_custom"] = lambda *_: "02:15"
             for grid, cap, demand, next_ts, decision_ts, color, text in [
                 (8, 8, 8, None, 100, "success", "Allocating a minimum of 8 A"),
-                (0, 6, 0, None, 100, "success", "Allocating current from solar surplus"),
+                (0, 6, 0, None, 100, "success", "Following plan."),
                 (0, 0, 8, None, 100, "info", "Waiting for available charging capacity"),
                 (0, 0, 0, 200, 100, "info", "Next planned start: 02:15"),
-                (0, 0, 0, 100, 100, "info", "Waiting for the next planned slot or enough solar surplus"),
+                (0, 0, 0, 100, 100, "info", "Smart session armed."),
                 (8, 8, 8, None, 60, "info", "current allocation unavailable"),
             ]:
                 distribution = {"requested_caps": {key: cap}, "grid_allocations": {key: grid},
@@ -198,6 +198,44 @@ class PointCardTests(unittest.TestCase):
                 self.assertEqual(env.from_string(top).render(**ctx), "")
             states["input_select.easee_circuit_reconciliation"] = "blocked"
             self.assertIn("Waiting for the charging controller", env.from_string(top).render(**ctx))
+
+    def test_smart_ready_banner_uses_concise_text_in_both_languages(self):
+        examples = {
+            "en": [
+                (6, None, "success", "Following plan."),
+                (0, 200, "info", "Smart session armed. Next planned start: 02:15."),
+                (0, None, "info", "Smart session armed."),
+            ],
+            "nl": [
+                (6, None, "success", "Het laadplan wordt gevolgd."),
+                (0, 200, "info", "Slimme laadsessie actief. Volgende geplande start: 02:15."),
+                (0, None, "info", "Slimme laadsessie actief."),
+            ],
+        }
+        env = Environment()
+        env.filters["timestamp_custom"] = lambda *_: "02:15"
+        for language, cases in examples.items():
+            for key in ("primary", "secondary"):
+                card = yaml.safe_load((UI.parents[1] / language.upper() / "UI" /
+                                       f"ui_{language}_{key}.yaml").read_text(encoding="utf-8"))
+                stem = f"easee_{key}_"
+                states = {f"input_select.{stem}mode": "Default", f"input_boolean.{stem}active": "on",
+                          f"sensor.{stem}status": "charging", f"sensor.{stem}smart_status": "ready",
+                          "input_select.easee_circuit_reconciliation": "running"}
+                alert = next(c["content"] for c in visible(card, states) if c["type"] == "markdown"
+                             and f"sensor.{stem}smart_status" in c["content"])
+                for cap, next_ts, color, expected in cases:
+                    distribution = {"requested_caps": {key: cap}, "grid_allocations": {key: 0},
+                                    "smart_demands": {key: 0}, "evaluated_ts": 100, "plan_ts": 90}
+                    plan = {"evaluated_ts": 90, "next_slot_start_ts": next_ts}
+                    attrs = {"sensor.easee_shared_distribution": distribution,
+                             "sensor.easee_shared_plan": {"points": {key: plan}}}
+                    rendered = env.from_string(alert).render(
+                        states=lambda e: states.get(e, "unknown"), is_state=lambda e, s: states.get(e) == s,
+                        state_attr=lambda e, a: attrs.get(e, {}).get(a), now=lambda: 100,
+                        as_timestamp=lambda value: value)
+                    with self.subTest(language=language, key=key, cap=cap, next_ts=next_ts):
+                        self.assertEqual(rendered.strip(), f'<ha-alert alert-type="{color}">{expected}</ha-alert>')
 
     def test_corrected_ready_proposal_keeps_an_explanation_and_arm_button(self):
         for key in ("primary","secondary"):
