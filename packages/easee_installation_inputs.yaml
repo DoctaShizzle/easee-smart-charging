@@ -142,10 +142,13 @@ template:
           planner_ev_ac_to_battery_efficiency_percent: "{{ 92 }}"
           # Adds this many stored kWh above the requested EV target (unless already met), capped at 100% SoC; this is not a home-battery reserve.
           planner_ev_target_energy_margin_kwh: "{{ 0 }}"
+          # Optional ac_power_per_amp_percent (50-120, default 100): measured charger power as a share of
+          # commanded amps x 230 V x phases for this car on its usual charger; see docs/installation.md.
           vehicle_profiles: >-
             {{ {
               'VW ID.3': {
                 'usable_capacity_kwh': 58,
+                'ac_power_per_amp_percent': 100,
                 'max_ac_power_kw_by_supply_and_charger_mode': {
                   '3x220 V': {
                     '1-phase': 7.0,
@@ -173,6 +176,7 @@ template:
               },
               'Peugeot e-Expert': {
                 'usable_capacity_kwh': 68,
+                'ac_power_per_amp_percent': 92,
                 'max_ac_power_kw_by_supply_and_charger_mode': {
                   '3x220 V': {
                     '1-phase': 7.0,

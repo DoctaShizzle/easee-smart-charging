@@ -277,7 +277,12 @@ script:
               {% set meter = r.get('reported_meter') if stream else r.get('meter') %}
               {% set valid = is_number(row.get('w')) and -1 < elapsed <= limit and -1 < t-reported <= limit and
                    is_number(meter) %}
-              {% set ns.d = dict(ns.d, **{p.key: [row.epoch, row.kwh + row.w * ([elapsed,0] | max) / 3600000, meter]
+              {# The Easee plug session proves an integral reset (e.g. an HA restart) kept the same car connected. #}
+              {% set e = p.get('session_id_entity','') %}
+              {% set start = as_timestamp(state_attr(e,'state_currentSessionStart'),0) if e is string and e else 0 %}
+              {% set plug = [states(e), start] if e is string and e.startswith('sensor.') and
+                   device_id(e) == p.device_id and has_value(e) and start > 0 else none %}
+              {% set ns.d = dict(ns.d, **{p.key: [row.epoch, row.kwh + row.w * ([elapsed,0] | max) / 3600000, meter, plug]
                   if valid else ('off' if r.get('status') == 'disconnected' else none)}) %}
             {% endfor %}
             {{ ns.d }}
@@ -326,15 +331,18 @@ script:
           # Keep the last billable boundary across a transient outage, but never
           # bridge a reset, a changed contributor, or an Arm/Stop boundary.
           # An unbilled charger's session counter restarts at plug-in; its power integral still splits P1.
+          # After an integral reset in the same Easee plug session, the session counter bridges the interval.
           continuous: >-
             {% set high = previous.get('high_m',previous.get('m',{})) %}
             {% set hp = previous.get('high_p',previous.get('p',[none,none])) %}
             {% set ns = namespace(ok=high.keys()|sort == meters.keys()|sort) %}
             {% for k,curr in meters.items() if curr is not none %}
               {% set prior = high.get(k) %}
-              {% if not (curr == 'off' and prior == 'off') and not (
-                 curr is sequence and curr is not string and prior is sequence and prior is not string and
-                 curr[0]==prior[0] and curr[1]>=prior[1] and (curr[2]>=prior[2] or k not in running)) %}
+              {% set pair = curr is sequence and curr is not string and prior is sequence and prior is not string %}
+              {% if not (curr == 'off' and prior == 'off') and not (pair and (
+                 (curr[0]==prior[0] and curr[1]>=prior[1] and (curr[2]>=prior[2] or k not in running)) or
+                 (curr[0]!=prior[0] and curr[2]>=prior[2] and curr[3:4]==prior[3:4] and
+                  curr[3:4] | reject('none') | list | length == 1))) %}
                 {% set ns.ok=false %}
               {% endif %}
             {% endfor %}
@@ -353,6 +361,9 @@ script:
               {% if curr == 'off' and prior == 'off' %}{% set d = 0 %}
               {% elif curr is sequence and curr is not string and prior is sequence and prior is not string and
                      curr[0] == prior[0] and curr[1] >= prior[1] and (curr[2] >= prior[2] or k not in running) %}{% set d = curr[1] - prior[1] %}
+              {% elif curr is sequence and curr is not string and prior is sequence and prior is not string and
+                     curr[0] != prior[0] and curr[2] >= prior[2] and curr[3:4] == prior[3:4] and
+                     curr[3:4] | reject('none') | list | length == 1 %}{% set d = curr[2] - prior[2] %}
               {% else %}{% set ns.ok = false %}{% set d = 0 %}{% endif %}
               {% set ns.delta = dict(ns.delta, **{k:d}) %}
               {% set ns.total = ns.total + d %}

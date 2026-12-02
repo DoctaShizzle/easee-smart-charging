@@ -165,6 +165,16 @@ class SharedWriterTests(unittest.TestCase):
             snap = ast.literal_eval(raw.strip()) if isinstance(raw, str) else raw
             self.assertEqual(snap["rows"][0]["floor"], expected)
 
+    def test_vehicle_draw_percent_sets_surplus_watts_but_keeps_nameplate_cap(self):
+        states, _, ctx, template = self.snapshot_fixture()
+        states["input_select.easee_primary_mode"] = "Boost"
+        profile = ctx["profiles"]["EV"]
+        for draw, expected in [(92, (211.6, 30)), (None, (230, 30)), (150, (0, 0)), (True, (0, 0))]:
+            with self.subTest(draw=draw):
+                ctx["profiles"] = {"EV": profile | {"ac_power_per_amp_percent": draw}}
+                row = ast.literal_eval(str(template.render(ts=1000, **ctx)).strip())["rows"][0]
+                self.assertEqual((row["wpa"], row["ceiling"]), expected)
+
     def test_site_current_caps_both_points_even_when_boost_is_higher(self):
         states, _, ctx, template = self.snapshot_fixture()
         second = dict(ctx["points"][0], key="secondary")

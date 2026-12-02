@@ -520,6 +520,22 @@ class SharedAdapterTest(unittest.TestCase):
                          [("primary", 460), ("secondary", 460)])
         self.assertEqual(request["circuit_a"], 24)
 
+    def test_vehicle_draw_percent_scales_energy_but_not_the_nameplate_amp_cap(self):
+        profiles_attr = ("sensor.easee_installation_defaults", "vehicle_profiles")
+        base = json.loads(self.attrs[profiles_attr])
+        for draw, expected in [(92, (423.2, 17)), (None, (460, 17))]:
+            with self.subTest(draw=draw):
+                self.attrs[profiles_attr] = json.dumps({"Car": base["Car"] | {"ac_power_per_amp_percent": draw}})
+                self.evaluate()
+                p = self.calls[-1][1]["points"][0]
+                self.assertEqual((p["watts_per_amp"], p["max_a"]), expected)
+        for draw in [49, 121, "92", True]:
+            with self.subTest(draw=draw):
+                self.attrs[profiles_attr] = json.dumps({"Car": base["Car"] | {"ac_power_per_amp_percent": draw}})
+                point = self.evaluate()["points"]["primary"]
+                self.assertEqual(point["status"], "unavailable")
+                self.assertTrue(point["errors"])
+
     def test_stale_or_incomplete_shared_inputs_never_reach_joint_planner(self):
         for reason in ["forecast age", "tariff age", "future export", "negative irradiance",
                        "forecast gap", "tariff gap", "tariff failure"]:

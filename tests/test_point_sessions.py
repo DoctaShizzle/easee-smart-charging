@@ -872,6 +872,32 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(self.split(meters=dict(primary=[1, 11, 10], secondary=[1, 12, 0])),
                          {"primary": None, "secondary": None})
 
+    def test_same_easee_plug_session_keeps_running_cost_after_restart(self):
+        def run(sid="374", counter=9.75, mapped=True):
+            self.setUp()
+            started = datetime.fromtimestamp(5000, timezone.utc)
+            for point in self.points:
+                if mapped or point["key"] == "secondary":
+                    point["session_id_entity"] = f"sensor.{point['key']}_session"
+                self.set(f"sensor.{point['key']}_session", "374", state_currentSessionStart=started)
+            self.assertEqual(self.prepare_cost_session(primary_power=7)["c"]["primary"], 0)
+            for minute in range(15):
+                self.t += 60
+                for point in self.points:
+                    self.set_online(point)
+                self.tick("restart" if minute == 10 else "tick")
+            self.set("sensor.primary_session", sid, state_currentSessionStart=started)
+            self.set("sensor.primary_e", counter, unit_of_measurement="kWh")
+            self.readings()
+            self.set("sensor.grid_import", 101.75, unit_of_measurement="kWh")
+            self.set("sensor.grid_export", 5, unit_of_measurement="kWh")
+            return self.sample_cost()["c"]["primary"]
+
+        self.assertAlmostEqual(run(), .525)
+        for case in (dict(mapped=False), dict(sid="375"), dict(counter=7.5)):
+            with self.subTest(**case):
+                self.assertIsNone(run(**case))
+
     def test_cost_requires_fresh_matching_online_stream_and_detects_interruptions(self):
         self.prepare_cost_session()
         primary = self.points[0]

@@ -80,6 +80,8 @@ script:
                 {% set kw = powers.get(phase) | float(-1) if powers is mapping else -1 %}
                 {% set count = counts.get(phase) if counts is mapping else none %}
                 {% set capacity = profile.get('usable_capacity_kwh') | float(-1) %}
+                {% set draw = profile.get('ac_power_per_amp_percent') %}
+                {% set draw = 100 if draw is none else draw %}
                 {% set connection = p.get('status_entity', '') %}
                 {% set connected = connection and states(connection) in
                      ['ready_to_charge','awaiting_start','charging','completed'] %}
@@ -92,7 +94,8 @@ script:
                 {% elif not is_number(measured) or measured < 0 %}
                   {% set error = text['planner.error.energy'] %}
                 {% elif not (is_number(capacity) and capacity > 0 and is_number(kw) and kw > 0 and
-                             count is integer and count in [1,2,3]) %}
+                             count is integer and count in [1,2,3] and
+                             draw is number and draw is not boolean and 50 <= draw <= 120) %}
                   {% set error = text['planner.error.vehicle'] %}
                 {% elif not (0 <= start <= 100 and 0 <= target <= 100 and 0 < eff <= 1 and is_number(margin) and margin >= 0) %}
                   {% set error = text['planner.error.soc'] %}
@@ -101,9 +104,11 @@ script:
                 {% elif not (evaluated_ts < departure <= (evaluated_ts // 900 + 288) * 900) %}
                   {% set error = text['planner.error.horizon'] %}
                 {% else %}
-                  {% set wpa = 230 * count %}
+                  {# The nameplate kW maps to amps at 230 V; energy uses the car's measured draw per amp. #}
+                  {% set nominal_wpa = 230 * count %}
+                  {% set wpa = nominal_wpa * draw / 100 %}
                   {% set solo = points | length == 1 %}
-                  {% set profile_a = (kw * 1000 / wpa) | round(0, 'ceil' if solo else 'floor') %}
+                  {% set profile_a = (kw * 1000 / nominal_wpa) | round(0, 'ceil' if solo else 'floor') %}
                   {% set cap = [p.get('max_a') | float(-1), site_cap, circuit_a, profile_a] | min | int %}
                   {% set goal = [capacity * (target - start) / 100 + margin, capacity * (100 - start) / 100] | min
                                 if target > start else 0 %}
