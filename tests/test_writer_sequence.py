@@ -225,7 +225,9 @@ class WriterSequenceTests(unittest.TestCase):
                 else:
                     w.attrs[w.circuit, "unit_of_measurement"] = "W"
                 commands = w.tick()
-                self.assertFalse(any(amps > 0 for _, amps in commands))
+                self.assertFalse(any(amps >= 6 for _, amps in commands))
+                refreshed = (w.points[0]["device_id"], 1) in commands
+                self.assertEqual(refreshed, invalid == "stale")
                 self.assertEqual(w("input_select.easee_circuit_reconciliation"), "confirming")
 
     def test_failed_raise_or_return_is_restored_and_not_probed_again(self):
@@ -284,6 +286,35 @@ class WriterSequenceTests(unittest.TestCase):
             w.t += 61
             w.tick()
             self.assertEqual(w("input_select.easee_circuit_reconciliation"), "confirming")
+
+    def test_idle_zero_hold_reconfirms_after_a_transient_input_error(self):
+        w = self.fixture(2)
+        for p in w.points:
+            w.set(p["status_entity"], "disconnected")
+        w.tick()
+        for p in w.points:
+            w.set(p["limit_entity"], 0)
+        w.tick()
+        self.assertEqual(w("input_select.easee_circuit_reconciliation"), "running")
+        w.t = 5000  # Easee stays quiet because every limit is already zero.
+        w.set("sensor.grid", 0)
+        w.set("sensor.storage", "unavailable")
+        w.tick()
+        self.assertEqual(w("input_select.easee_circuit_reconciliation"), "confirming")
+        w.set("sensor.storage", 0)
+        commands = []
+        for _ in range(8):
+            w.t += 31
+            w.set("sensor.grid", 0)
+            w.auto_ack = True
+            commands += w.tick()
+            if w("input_select.easee_circuit_reconciliation") == "running":
+                break
+        self.assertEqual(w("input_select.easee_circuit_reconciliation"), "running")
+        primary = w.points[0]["device_id"]
+        self.assertIn((primary, 1), commands)
+        self.assertLess(commands.index((primary, 1)), commands.index((primary, 6)))
+        self.assertEqual(w(w.circuit), "0")
 
     def fixture(self, count):
         return WriterFixture([dict(key=k, device_id="ab"[i]*32,max_a=32,

@@ -37,7 +37,8 @@ script:
                 {% set ns.valid = false %}
               {% endif %}
             {% endfor %}
-            {{ dict(valid=ns.valid, zero=ns.valid and states(e)|float(-1)==0 and phases==[0,0,0] and
+            {% set held = ns.valid and states(e)|float(-1)==0 and phases==[0,0,0] %}
+            {{ dict(valid=ns.valid, held=held, zero=held and
                     baseline > 0 and reported >= baseline and
                     0 <= as_timestamp(now())-reported <= age and age > 0) }}
       - stop: Circuit feedback read
@@ -195,6 +196,31 @@ script:
           entity_id: input_number.easee_circuit_limit_sent
         data:
           value: "{{ amps }}"
+  # Easee reports only changed limits, so an unchanged 0 A hold is re-proven via a below-minimum 1 A step that cannot start charging.
+  easee_refresh_circuit_zero:
+    alias: Easee refresh unchanged circuit zero
+    mode: single
+    sequence:
+      - variables:
+          circuit: "{{ state_attr('sensor.easee_circuit_installation','circuit_limit_entity') }}"
+          asked: "{{ as_timestamp(now()) }}"
+      - action: script.easee_record_circuit_command
+        continue_on_error: true
+        data: {amps: 1, primary_device_id: "{{ primary_device_id }}"}
+      - wait_template: >-
+          {{ has_value(circuit) and states(circuit)|float(-1)==1 and
+             as_timestamp(states[circuit].last_reported,0) >= asked }}
+        timeout: "00:00:30"
+        continue_on_timeout: true
+      # Always return to 0 A, including after a failed call or timeout.
+      - action: script.easee_record_circuit_command
+        continue_on_error: true
+        data: {amps: 0, primary_device_id: "{{ primary_device_id }}"}
+      - wait_template: >-
+          {{ has_value(circuit) and states(circuit)|float(-1)==0 and
+             as_timestamp(states[circuit].last_reported,0) >= asked }}
+        timeout: "00:00:30"
+        continue_on_timeout: true
   easee_allocate_shared_current:
     alias: Easee allocate shared current
     mode: parallel
@@ -548,8 +574,16 @@ automation:
                      (point_limits and not circuit_feedback.zero and
                       ts-as_timestamp(states['input_number.easee_circuit_limit_sent'].last_reported,0)>=30) }}
                 then:
-                  - action: script.easee_record_circuit_command
-                    data: {amps: 0, primary_device_id: "{{ primary }}"}
+                  - if: >-
+                      {{ phase=='confirming' and not snapshot.errors and circuit_feedback.held and minimum > 1 and
+                         states('input_number.easee_circuit_limit_sent') | int(-1)==0 }}
+                    then:
+                      - action: script.easee_refresh_circuit_zero
+                        continue_on_error: true
+                        data: {primary_device_id: "{{ primary }}"}
+                    else:
+                      - action: script.easee_record_circuit_command
+                        data: {amps: 0, primary_device_id: "{{ primary }}"}
               - if: "{{ phase in ['cold','running'] }}"
                 then:
                   - action: input_select.select_option
