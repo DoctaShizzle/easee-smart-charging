@@ -481,6 +481,53 @@ class WriterSequenceTests(unittest.TestCase):
         w.set(b["limit_entity"],0)
         self.assertEqual(w.tick(), [(x,32)])
 
+    def test_completed_priority_point_releases_circuit_to_primary(self):
+        w = self.fixture(2)
+        a, b = w.points
+        w.set("input_select.easee_circuit_reconciliation", "running")
+        for p in (a, b):
+            w.set("input_select.easee_" + p["key"] + "_mode", "Default")
+            w.set("input_number.easee_" + p["key"] + "_cap_sent", 16)
+            w.set(p["limit_entity"], 16)
+        w.set("select.easee_charger_priority", "secondary")
+        w.set(b["status_entity"], "completed")
+        commands = w.tick()
+        self.assertIn((b["device_id"], 0), commands)
+        self.assertIn((a["device_id"], 6), commands)
+
+    def test_priority_point_drawing_below_its_offer_yields_the_rest(self):
+        for draw_a, kept in ((0, 6), (19, 21)):
+            with self.subTest(draw_a=draw_a):
+                w = self.fixture(2)
+                a, b = w.points
+                w.auto_ack = True
+                w.set("input_select.easee_circuit_reconciliation", "running")
+                w.set("input_number.easee_inside_schedule_min_a", 32)
+                w.set("select.easee_charger_priority", "secondary")
+                for p, amps, status in ((a, 0, "awaiting_start"), (b, 32, "charging")):
+                    w.set("input_select.easee_" + p["key"] + "_mode", "Default")
+                    w.set("input_number.easee_" + p["key"] + "_cap_sent", amps)
+                    w.set("input_datetime.easee_" + p["key"] + "_cap_requested_at", w.t)
+                    w.set(p["limit_entity"], amps)
+                    w.set(p["status_entity"], status)
+                w.set(b["power_entity"], 32*230)
+
+                def run(seconds, ticks=3):
+                    w.t += seconds
+                    for _ in range(ticks):
+                        w.set("sensor.grid", 0)
+                        w.tick()
+                        w.t += 10
+                    return [int(float(w("input_number.easee_" + k + "_cap_sent"))) for k in ("primary", "secondary")]
+
+                self.assertEqual(run(1), [0, 32])
+                w.set(b["power_entity"], draw_a*230)
+                self.assertEqual(run(60), [0, 32])  # Not settled yet: a car may still be ramping.
+                self.assertEqual(run(300), [32-kept, kept])
+                self.assertEqual(run(400), [32-kept, kept])  # Stable at the reduced offer.
+                w.set(b["power_entity"], kept*230)
+                self.assertEqual(run(1), [0, 32])  # Drawing near the offer restores priority.
+
     def test_idle_points_last_power_report_is_not_new_surplus_for_the_other_ev(self):
         w = self.fixture(2)
         a,b = w.points

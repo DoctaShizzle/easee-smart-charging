@@ -501,6 +501,16 @@ automation:
                   {% endif %}
                   {% set floor = [cap,floor] | min %}
                   {% set ceiling = [cap,[floor,solar_cap] | max] | min %}
+                  {# A car drawing well below its confirmed offer (tapering or full but still "charging") yields the unused grid floor
+                     to other points after 5 settled minutes; it keeps draw + 1.5 A (at least the minimum) and regains its floor once it draws near the offer. #}
+                  {% set drawn_a = watts/wpa if wpa > 0 else -1 %}
+                  {% set fresh = has_value(p.power_entity) and as_timestamp(states[p.power_entity].last_reported,0) >=
+                       [asked, changed, as_timestamp(states[p.status_entity].last_changed,0)] | max %}
+                  {% if point_limits and status=='charging' and asked > 0 and drawn_a >= 0 and floor >= minimum and
+                        sent >= minimum and drawn_a <= sent-1.5 %}
+                    {% set floor = [floor, [minimum, (drawn_a+1.5) | round(0,'ceil') | int] | max if fresh and ts-asked >= 300
+                                   else sent | int] | min %}
+                  {% endif %}
                 {% endif %}
               {% endif %}
               {% if point_limits and mode!='Boost' %}
