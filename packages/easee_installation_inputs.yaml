@@ -143,7 +143,7 @@ template:
           # Adds this many stored kWh above the requested EV target (unless already met), capped at 100% SoC; this is not a home-battery reserve.
           planner_ev_target_energy_margin_kwh: "{{ 0 }}"
           # Optional ac_power_per_amp_percent (50-120, default 100): measured charger power as a share of
-          # commanded amps x 230 V x phases for this car on its usual charger; see docs/installation.md.
+          # commanded line amps x modeled watts per amp (230 V x phases, divided by sqrt(3) for two IT branches); see docs/installation.md.
           vehicle_profiles: >-
             {{ {
               'VW ID.3': {

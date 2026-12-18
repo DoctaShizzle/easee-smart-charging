@@ -104,8 +104,11 @@ script:
                 {% elif not (evaluated_ts < departure <= (evaluated_ts // 900 + 288) * 900) %}
                   {% set error = text['planner.error.horizon'] %}
                 {% else %}
-                  {# The nameplate kW maps to amps at 230 V; energy uses the car's measured draw per amp. #}
+                  {# Two IT branches share a return; convert power using the busiest line, not either branch alone. #}
                   {% set nominal_wpa = 230 * count %}
+                  {% if supply=='3x220 V' and count==2 %}
+                    {% set nominal_wpa = nominal_wpa / (3 ** 0.5) %}
+                  {% endif %}
                   {% set wpa = nominal_wpa * draw / 100 %}
                   {% set solo = points | length == 1 %}
                   {% set profile_a = (kw * 1000 / nominal_wpa) | round(0, 'ceil' if solo else 'floor') %}

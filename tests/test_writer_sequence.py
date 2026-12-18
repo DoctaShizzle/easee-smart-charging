@@ -481,6 +481,34 @@ class WriterSequenceTests(unittest.TestCase):
         w.set(b["limit_entity"],0)
         self.assertEqual(w.tick(), [(x,32)])
 
+    def test_it_two_branch_boost_uses_line_current_not_sum_of_branch_currents(self):
+        for site_cap, point_cap, circuit_cap, expected in (
+            (32, 32, 32, 29), (16, 32, 32, 16), (32, 20, 32, 20), (32, 32, 12, 12)
+        ):
+            with self.subTest(site=site_cap, point=point_cap, circuit=circuit_cap):
+                w = self.fixture(2)
+                a, b = w.points
+                a["max_a"] = point_cap
+                w.attrs[w.site, "circuit_a"] = circuit_cap
+                w.set("sensor.easee_site_maximum_charger_current", site_cap)
+                w.set("input_select.easee_circuit_reconciliation", "running")
+                w.set("sensor.easee_site_electrical_system", "3x220 V")
+                w.attrs["sensor.easee_installation_defaults", "vehicle_profiles"] = {
+                    "EV": {
+                        "phase_count_by_supply_and_charger_mode": {"3x220 V": {"Auto": 2}},
+                        "max_ac_power_kw_by_supply_and_charger_mode": {"3x220 V": {"Auto": 7.9}},
+                    }
+                }
+                w.set("input_number.easee_primary_cap_sent", 17)
+                w.set(a["limit_entity"], 17)
+                w.set(b["status_entity"], "disconnected")
+                w.set("input_number.easee_secondary_cap_sent", 0)
+                w.set(b["limit_entity"], 0)
+                w.set("input_number.easee_circuit_limit_sent", 17)
+                commands = w.tick()
+                self.assertEqual(commands, [(a["device_id"], expected), (a["device_id"], expected)])
+                self.assertEqual(w("input_number.easee_circuit_setpoint_a"), str(expected))
+
     def test_completed_priority_point_releases_circuit_to_primary(self):
         w = self.fixture(2)
         a, b = w.points

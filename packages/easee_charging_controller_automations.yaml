@@ -426,6 +426,10 @@ automation:
               {% set draw = profile.get('ac_power_per_amp_percent') %}
               {% set draw = 100 if draw is none else draw %}
               {% set nominal_wpa = 230*n if n is integer and n in [1,2,3] else 0 %}
+              {# Two IT branches share a return carrying sqrt(3) times each branch current; grants bound the busiest line. #}
+              {% if supply=='3x220 V' and n==2 %}
+                {% set nominal_wpa = nominal_wpa / (3 ** 0.5) %}
+              {% endif %}
               {# Nameplate kW caps amps at 230 V; surplus accounting uses the car's measured draw per amp. #}
               {% set wpa = nominal_wpa*draw/100 if draw is number and draw is not boolean and 50 <= draw <= 120 else 0 %}
               {% set cap = [site_cap, p.max_a, (1000*kw/nominal_wpa) | round(0,'floor') | int] | min if wpa > 0 else 0 %}

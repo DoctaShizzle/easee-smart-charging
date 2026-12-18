@@ -536,6 +536,24 @@ class SharedAdapterTest(unittest.TestCase):
                 self.assertEqual(point["status"], "unavailable")
                 self.assertTrue(point["errors"])
 
+    def test_it_two_branch_plan_uses_shared_return_line_current(self):
+        self.states["sensor.easee_site_electrical_system"] = "3x220 V"
+        self.states["sensor.easee_site_maximum_charger_current"] = "32"
+        self.attrs[REG, "circuit_a"] = 32
+        for p in self.attrs[REG, "points"]:
+            p["max_a"] = 32
+        self.attrs["sensor.easee_installation_defaults", "vehicle_profiles"] = json.dumps({
+            "Car": {
+                "usable_capacity_kwh": 50,
+                "phase_count_by_supply_and_charger_mode": {"3x220 V": {"Auto": 2}},
+                "max_ac_power_kw_by_supply_and_charger_mode": {"3x220 V": {"Auto": 7.9}},
+            }
+        })
+        self.evaluate()
+        for p in self.calls[-1][1]["points"]:
+            self.assertEqual(p["max_a"], 29)
+            self.assertAlmostEqual(p["watts_per_amp"], 2 * 230 / math.sqrt(3))
+
     def test_stale_or_incomplete_shared_inputs_never_reach_joint_planner(self):
         for reason in ["forecast age", "tariff age", "future export", "negative irradiance",
                        "forecast gap", "tariff gap", "tariff failure"]:
