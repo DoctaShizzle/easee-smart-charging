@@ -3,16 +3,22 @@ import ast
 import json
 import unittest
 from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 from template_loader import ENGLISH_TEMPLATES
 from jinja2 import Environment, StrictUndefined
+import yaml
 
 from test_installation import load
 from test_shared_adapter import _as_timestamp, _combine, _is_number, _iso_utc
 
 
-TARIFF = load("easee_tariff_adapter.yaml")
+ROOT = Path(__file__).resolve().parents[1]
+TARIFF = load("easee_tariff_adapter_engie_flex_time/easee_tariff_adapter.yaml")
+DAY_NIGHT_TARIFF = yaml.safe_load(
+    (ROOT / "packages" / "easee_tariff_adapter_engie_day_night" / "easee_tariff_adapter.yaml").read_text("utf-8")
+)
 SOLAR = load("easee_solar_adapter.yaml")
 SITE = load("easee_installation_inputs.yaml")
 RAW = "sensor.easee_open_meteo_raw_solar_forecast"
@@ -70,8 +76,8 @@ class ProviderParityTests(unittest.TestCase):
         except (ValueError, SyntaxError):
             return out
 
-    def tariff(self, *, change_schedule=None, **ctx):
-        for step in TARIFF["script"]["easee_get_normalized_tariff_intervals"]["sequence"]:
+    def tariff(self, *, package=TARIFF, change_schedule=None, **ctx):
+        for step in package["script"]["easee_get_normalized_tariff_intervals"]["sequence"]:
             if "variables" in step:
                 for key, value in step["variables"].items():
                     ctx[key] = self.render(value, **ctx)
@@ -79,7 +85,7 @@ class ProviderParityTests(unittest.TestCase):
                 self.assertEqual(step["action"], "schedule.get_schedule")
                 schedules = {}
                 for entity in step["target"]["entity_id"]:
-                    schedule = TARIFF["schedule"][entity.split(".")[1]]
+                    schedule = package["schedule"][entity.split(".")[1]]
                     schedules[entity] = {
                         day: [{key: time.max if t == "24:00" else time.fromisoformat(t)
                                for key, t in block.items()} for block in blocks]
@@ -154,6 +160,27 @@ class ProviderParityTests(unittest.TestCase):
                 self.assertEqual(self.render(definition["availability"]), expected is not None)
                 if expected:
                     self.assertEqual(self.render(definition["state"]), expected)
+
+    def test_engie_day_night_adapter_uses_fixed_prices_and_meter_schedule(self):
+        weekday = self.tariff(
+            package=DAY_NIGHT_TARIFF,
+            start_at="2026-10-26T04:50:00Z",
+            end_at="2026-10-26T05:10:00Z",
+        )
+        self.assertEqual(weekday["errors"], [])
+        self.assertEqual(
+            [(row["rate_band"], row["import_price_eur_per_kwh"], row["export_price_eur_per_kwh"])
+             for row in weekday["intervals"]],
+            [("night", 0.15, 0.04), ("day", 0.30, 0.04)],
+        )
+
+        weekend = self.tariff(
+            package=DAY_NIGHT_TARIFF,
+            start_at="2026-10-31T04:50:00Z",
+            end_at="2026-10-31T05:10:00Z",
+        )
+        self.assertEqual(weekend["errors"], [])
+        self.assertTrue(all(row["rate_band"] == "night" for row in weekend["intervals"]))
 
     def test_open_meteo_samples_and_availability(self):
         definition = sensor(SOLAR, "easee_normalized_solar_forecast")

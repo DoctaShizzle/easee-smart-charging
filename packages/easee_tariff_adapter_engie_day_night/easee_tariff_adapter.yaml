@@ -1,0 +1,233 @@
+# ENGIE day/night tariff-band schedules (local Home Assistant time).
+schedule:
+  easee_tariff_day:
+    name: Easee Tariff Day
+    icon: mdi:weather-sunny
+    monday:
+      - from: "06:00:00"
+        to: "21:00:00"
+    tuesday:
+      - from: "06:00:00"
+        to: "21:00:00"
+    wednesday:
+      - from: "06:00:00"
+        to: "21:00:00"
+    thursday:
+      - from: "06:00:00"
+        to: "21:00:00"
+    friday:
+      - from: "06:00:00"
+        to: "21:00:00"
+    saturday: []
+    sunday: []
+  easee_tariff_night:
+    name: Easee Tariff Night
+    icon: mdi:weather-night
+    monday:
+      - from: "00:00:00"
+        to: "06:00:00"
+      - from: "21:00:00"
+        to: "24:00"
+    tuesday:
+      - from: "00:00:00"
+        to: "06:00:00"
+      - from: "21:00:00"
+        to: "24:00"
+    wednesday:
+      - from: "00:00:00"
+        to: "06:00:00"
+      - from: "21:00:00"
+        to: "24:00"
+    thursday:
+      - from: "00:00:00"
+        to: "06:00:00"
+      - from: "21:00:00"
+        to: "24:00"
+    friday:
+      - from: "00:00:00"
+        to: "06:00:00"
+      - from: "21:00:00"
+        to: "24:00"
+    saturday:
+      - from: "00:00:00"
+        to: "24:00"
+    sunday:
+      - from: "00:00:00"
+        to: "24:00"
+
+template:
+  - sensor:
+      # Reports the unique active day/night rate band from the YAML tariff schedules.
+      - name: Easee Current Tariff
+        default_entity_id: sensor.easee_current_tariff
+        unique_id: easee_current_tariff
+        availability: >-
+          {% set day = states('schedule.easee_tariff_day') %}
+          {% set night = states('schedule.easee_tariff_night') %}
+          {{ day in ['on', 'off'] and
+             night in ['on', 'off'] and
+             ([day, night] | select('equalto', 'on') | list | count) == 1 }}
+        state: >-
+          {% if is_state('schedule.easee_tariff_day', 'on') %}
+            Day
+          {% elif is_state('schedule.easee_tariff_night', 'on') %}
+            Night
+          {% else %}
+            {{ none }}
+          {% endif %}
+
+script:
+  # Returns provider-neutral tariff intervals using the YAML schedules and directly configured price sources.
+  easee_get_normalized_tariff_intervals:
+    alias: Easee Get Normalized Tariff Intervals
+    description: >-
+      Returns timestamped 15-minute intervals with EUR/kWh import and export
+      prices. Invoke this script directly with a response_variable.
+    # Queues overlapping planner and cost-estimate requests instead of dropping them.
+    mode: queued
+    fields:
+      start_at:
+        name: Interval start
+        description: Optional ISO timestamp; defaults to the current time.
+        required: false
+      end_at:
+        name: Interval end
+        description: Requested end timestamp for this point or metering interval.
+        required: true
+    sequence:
+      - variables:
+          requested_start_ts: >-
+            {{ as_timestamp(start_at | default(now(), true), 0) | int }}
+          requested_end_ts: >-
+            {{ as_timestamp(end_at | default(none), 0) | int }}
+      - action: schedule.get_schedule
+        target:
+          entity_id:
+            - schedule.easee_tariff_day
+            - schedule.easee_tariff_night
+        response_variable: tariff_schedule_data
+      - variables:
+          # Fixed ENGIE rates: imports are in ct/kWh and injection in EUR/kWh.
+          tariff_sources:
+            - band: day
+              import_price: 30
+              import_unit: ct/kWh
+              export_price: 0.04
+              export_unit: EUR/kWh
+            - band: night
+              import_price: 15
+              import_unit: ct/kWh
+              export_price: 0.04
+              export_unit: EUR/kWh
+          tariff_source_data: >-
+            {% from 'easee_text.jinja' import text -%}
+            {% set ns = namespace(prices={}, errors=[]) %}
+            {% if tariff_sources | selectattr('band','defined') | map(attribute='band') | sort != ['day','night'] %}
+              {% set ns.errors = [text['tariff.mapping']] %}
+            {% endif %}
+            {% for definition in tariff_sources if not ns.errors %}
+              {% set band_prices = namespace(values={}) %}
+              {% for side in ['import', 'export'] %}
+                {% set label = (text['tariff.day_period'] if definition.band == 'day' else text['tariff.night_period'])
+                     ~ ' ' ~ (text['tariff.import'] if side=='import' else text['tariff.export']) %}
+                {% set raw_value = definition[side ~ '_price'] %}
+                {% set unit = definition[side ~ '_unit'] %}
+                {% if unit in ['EUR/kWh', '€/kWh'] %}
+                  {% set scale = 1 %}
+                {% elif unit in ['ct/kWh', 'c€/kWh', 'cent/kWh', 'cents/kWh'] %}
+                  {% set scale = 0.01 %}
+                {% else %}
+                  {% set scale = none %}
+                {% endif %}
+                {% if not is_number(raw_value) %}
+                  {% set ns.errors = ns.errors + [label ~ text['tariff.nonnumeric']] %}
+                {% elif scale is none %}
+                  {% set ns.errors = ns.errors + [label ~ text['tariff.unit']] %}
+                {% else %}
+                  {% set band_prices.values = band_prices.values | combine({
+                    side: {
+                      'price_eur_per_kwh': (raw_value | float * scale) | round(6),
+                      'source_unit': unit,
+                      'source_updated_at_utc': requested_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                      'source_age_seconds': 0
+                    }
+                  }) %}
+                {% endif %}
+              {% endfor %}
+              {% set ns.prices = ns.prices | combine({definition['band']: band_prices.values}) %}
+            {% endfor %}
+            {{ {'prices': ns.prices, 'errors': ns.errors} }}
+      - variables:
+          normalized_tariff_result: >-
+            {% from 'easee_text.jinja' import text -%}
+            {% set ns = namespace(intervals=[], errors=tariff_source_data.get('errors', []), schedule_error='') %}
+            {% set start_ts = requested_start_ts | int %}
+            {% set end_ts = requested_end_ts | int %}
+            {% if start_ts <= 0 or end_ts <= 0 %}
+              {% set ns.errors = ns.errors + [text['tariff.timestamps']] %}
+            {% elif end_ts <= start_ts %}
+              {% set ns.errors = ns.errors + [text['tariff.invalid_end']] %}
+            {% elif end_ts - start_ts > 604800 %}
+              {% set ns.errors = ns.errors + [text['tariff.seven_days']] %}
+            {% endif %}
+            {% if ns.errors | length == 0 %}
+              {% set first_slot_ts = (start_ts // 900) * 900 %}
+              {% for slot_ts in range(first_slot_ts, end_ts, 900) %}
+                {% set interval_start_ts = [start_ts, slot_ts] | max %}
+                {% set interval_end_ts = [end_ts, slot_ts + 900] | min %}
+                {% set day = interval_start_ts | timestamp_custom('%A', true) | lower %}
+                {% set local_time = interval_start_ts | timestamp_custom('%H:%M:%S', true) %}
+                {% set matches = namespace(bands=[]) %}
+                {% for band in ['day', 'night'] %}
+                  {% set schedule_entity = 'schedule.easee_tariff_' ~ band %}
+                  {% set schedule_days = tariff_schedule_data.get(schedule_entity, {}) %}
+                  {% for block in schedule_days.get(day, []) %}
+                    {% set block_start = block.get('from', '') | string %}
+                    {% set block_end = block.get('to', '') | string %}
+                    {% if local_time >= block_start and local_time < block_end %}
+                      {% set matches.bands = matches.bands + [band] %}
+                    {% endif %}
+                  {% endfor %}
+                {% endfor %}
+                {% if matches.bands | length != 1 %}
+                  {% if ns.schedule_error == '' %}
+                    {% set ns.schedule_error = text['tariff.overlap'] ~ (interval_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%S%z', true)) %}
+                  {% endif %}
+                {% else %}
+                  {% set band_prices = tariff_source_data['prices'][matches.bands[0]] %}
+                  {% set import_price = band_prices['import'] %}
+                  {% set export_price = band_prices['export'] %}
+                  {% set ns.intervals = ns.intervals + [{
+                    'start_utc': interval_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                    'end_utc': interval_end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+                    'start_local': interval_start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%S%z', true),
+                    'end_local': interval_end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%S%z', true),
+                    'rate_band': matches.bands[0],
+                    'import_price_eur_per_kwh': import_price['price_eur_per_kwh'],
+                    'export_price_eur_per_kwh': export_price['price_eur_per_kwh'],
+                    'import_source_updated_at_utc': import_price['source_updated_at_utc'],
+                    'export_source_updated_at_utc': export_price['source_updated_at_utc']
+                  }] %}
+                {% endif %}
+              {% endfor %}
+              {% if ns.schedule_error != '' %}
+                {% set ns.errors = ns.errors + [ns.schedule_error] %}
+              {% endif %}
+            {% endif %}
+            {{ {
+              'status': 'ready' if ns.errors | length == 0 and ns.intervals | length > 0 else 'unavailable',
+              'available': ns.errors | length == 0 and ns.intervals | length > 0,
+              'source': 'YAML day/night schedules plus fixed ENGIE import and injection prices',
+              'unit': 'EUR/kWh',
+              'timezone': 'Europe/Brussels',
+              'interval_minutes': 15,
+              'generated_at_utc': as_timestamp(now()) | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false),
+              'requested_start_utc': start_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) if start_ts > 0 else none,
+              'requested_end_utc': end_ts | timestamp_custom('%Y-%m-%dT%H:%M:%SZ', false) if end_ts > 0 else none,
+              'source_max_age_seconds': 172800,
+              'source_metadata': tariff_source_data.get('prices', {}),
+              'intervals': ns.intervals if ns.errors | length == 0 else [],
+              'errors': ns.errors
+            } }}
+      - stop: Return normalized provider-neutral tariff intervals
+        response_variable: normalized_tariff_result

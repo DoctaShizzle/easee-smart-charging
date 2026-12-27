@@ -104,6 +104,10 @@ input_text.easee_site_home_batteries_power_entity:
   friendly_name: "Easee entiteit voor thuisbatterijvermogen"
 input_text.easee_site_p1_power_entity:
   friendly_name: "Easee entiteit voor P1-vermogen"
+schedule.easee_tariff_day:
+  friendly_name: "Easee dagtarief"
+schedule.easee_tariff_night:
+  friendly_name: "Easee nachttarief"
 schedule.easee_tariff_off_peak:
   friendly_name: "Easee daltarief"
 schedule.easee_tariff_peak:

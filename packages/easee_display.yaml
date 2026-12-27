@@ -53,7 +53,9 @@ template:
         default_entity_id: sensor.easee_current_tariff_display
         state: >-
           {% from 'easee_text.jinja' import text -%}
-          {{ {'Peak':text['cards.state.peak'],
+          {{ {'Day':text['cards.state.day'],
+             'Night':text['cards.state.night'],
+             'Peak':text['cards.state.peak'],
              'Off-peak':text['cards.state.off_peak'],
              'Super off-peak':text['cards.state.super_off_peak'],
              'unavailable':text['cards.state.unavailable']}

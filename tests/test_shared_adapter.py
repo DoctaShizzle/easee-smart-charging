@@ -46,7 +46,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = yaml.safe_load((ROOT / "packages" / "easee_charging_planner.yaml").read_text("utf-8"))
 SEQUENCE = PACKAGE["script"]["easee_evaluate_shared_plan"]["sequence"]
 ALLOCATOR = PACKAGE["script"]["easee_plan_shared_sessions"]["sequence"][0]["variables"]["planner_result"]
-TARIFF = yaml.safe_load((ROOT / "packages" / "easee_tariff_adapter.yaml").read_text("utf-8"))
+TARIFF = yaml.safe_load((ROOT / "packages" / "easee_tariff_adapter_engie_flex_time" /
+                         "easee_tariff_adapter.yaml").read_text("utf-8"))
 # Five minutes into the quarter before the November weekday peak at 17:00 local.
 NOW = int(_as_timestamp("2026-11-16T15:50:00Z"))
 QUARTER = NOW // 900 * 900
