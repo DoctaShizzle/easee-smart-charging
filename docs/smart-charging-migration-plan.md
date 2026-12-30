@@ -139,7 +139,7 @@ Step 3 evaluated the planner offline. Step 4A observed real data without writing
 
 | Car | Usable capacity | 3x220 V, 1-phase | 3x220 V, Automatic | 3x220 V, 3-phase | 3x400 V + N, 1-phase | 3x400 V + N, Automatic | 3x400 V + N, 3-phase |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| VW ID.3 | 58 kWh | 7.0 kW | 7.9 kW | Not configured | 7.4 kW | 11 kW | 11 kW |
+| VW ID.3 | 58 kWh | 7.4 kW | 7.9 kW | Not configured | 7.4 kW | 11 kW | 11 kW |
 | Peugeot e-Expert | 68 kWh | 7.0 kW | Not applicable | Not configured | 7.4 kW | 11 kW | 11 kW |
 
 Vehicle AC ceilings are explicit profile values selected by the installed supply and the Easee mode (`1-phase`, `Automatic`, or `3-phase`). They are not derived from phase counts. On 3x400 V + N, both vehicles are configured for 7.4 kW in 1-phase and 11 kW in Automatic or 3-phase. On the current 3x220 V supply, Automatic is supported for the ID.3 and not applicable to the e-Expert; 3-phase ceilings remain unavailable until confirmed. Enter session values manually; do not add vehicle integrations.
@@ -189,7 +189,7 @@ The plan describes the current design and remaining work; accepted rationale and
 |---|---|---|
 | Home electrical service | 3x220 V | Supplied; select ceilings from the explicit vehicle/supply/charger-mode profile. |
 | Easee charger mode | 1-phase, Automatic, or 3-phase | Select in Home Assistant to match the mode currently configured on the charger; this selector does not change the charger itself. |
-| VW ID.3 | 58 kWh usable | Configured ceilings: 7.0 kW on 3x220 V 1-phase, 7.9 kW on 3x220 V Automatic, 7.4 kW on 3x400 V + N 1-phase, and 11 kW on 3x400 V + N Automatic/3-phase. 3x220 V 3-phase remains unconfigured. |
+| VW ID.3 | 58 kWh usable | Configured ceilings: 7.4 kW on 3x220 V 1-phase, 7.9 kW on 3x220 V Automatic, 7.4 kW on 3x400 V + N 1-phase, and 11 kW on 3x400 V + N Automatic/3-phase. 3x220 V 3-phase remains unconfigured. |
 | Peugeot e-Expert | 68 kWh usable; 11 kW maximum | Configured ceilings: 7.0 kW on 3x220 V 1-phase; Automatic is not applicable and 3-phase remains unconfigured on 3x220 V. On 3x400 V + N, ceilings are 7.4 kW in 1-phase and 11 kW in Automatic/3-phase. |
 | ENGIE tariff periods | Existing import/injection price sources and supplied weekday/weekend boundaries | Encoded as three YAML Schedule entities; verify the mapped sensor units and update cadence. |
 | PV system | 9 kWp DC; 8 kW AC inverter; aggregate southwest/20-degree model; no historical data | Supplied and stored as Home Assistant profile helpers. |

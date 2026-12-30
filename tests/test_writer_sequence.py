@@ -510,6 +510,31 @@ class WriterSequenceTests(unittest.TestCase):
                 self.assertEqual(commands, [(a["device_id"], expected), (a["device_id"], expected)])
                 self.assertEqual(w("input_number.easee_circuit_setpoint_a"), str(expected))
 
+    def test_id3_single_phase_profile_allows_32a_boost_without_rounding_up(self):
+        w = self.fixture(2)
+        a, b = w.points
+        w.set("input_select.easee_circuit_reconciliation", "running")
+        w.set("sensor.easee_site_electrical_system", "3x220 V")
+        w.attrs["sensor.easee_installation_defaults", "vehicle_profiles"] = {
+            "VW ID.3": {
+                "phase_count_by_supply_and_charger_mode": {"3x220 V": {"1-phase": 1}},
+                "max_ac_power_kw_by_supply_and_charger_mode": {"3x220 V": {"1-phase": 7.4}},
+            }
+        }
+        w.set("select.easee_primary_vehicle", "VW ID.3")
+        w.set("input_select.easee_primary_phase_mode", "1-phase")
+        w.set("input_select.easee_primary_mode", "Boost")
+        w.set("input_number.easee_primary_cap_sent", 30)
+        w.set(a["limit_entity"], 30)
+        w.set("input_number.easee_circuit_limit_sent", 30)
+        w.set(w.circuit, 30)
+        w.set(b["status_entity"], "disconnected")
+        w.set("input_number.easee_secondary_cap_sent", 0)
+        w.set(b["limit_entity"], 0)
+
+        self.assertEqual(w.tick(), [(a["device_id"], 32), (a["device_id"], 32)])
+        self.assertEqual(w("input_number.easee_circuit_setpoint_a"), "32")
+
     def test_completed_priority_point_releases_circuit_to_primary(self):
         w = self.fixture(2)
         a, b = w.points

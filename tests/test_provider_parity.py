@@ -258,10 +258,12 @@ class ProviderParityTests(unittest.TestCase):
             for saved, expected in [("missing", "Select vehicle"), ("VW ID.3", "VW ID.3"), ("Peugeot e-Expert", "Peugeot e-Expert")]:
                 self.states[f"input_text.easee_{key}_saved_vehicle"] = SimpleNamespace(value=saved)
                 self.assertEqual(self.render(selector["state"]), expected)
-        for vehicle, capacity, automatic in [("VW ID.3", 58, (7.9, 2)), ("Peugeot e-Expert", 68, (None, None))]:
+        for vehicle, capacity, one_phase, automatic in [
+                ("VW ID.3", 58, (7.4, 1), (7.9, 2)),
+                ("Peugeot e-Expert", 68, (7, 1), (None, None))]:
             profile = profiles[vehicle]
             self.assertEqual(profile["usable_capacity_kwh"], capacity)
-            for supply, expected in [("3x220 V", [(7, 1), automatic, (None, None)]),
+            for supply, expected in [("3x220 V", [one_phase, automatic, (None, None)]),
                                      ("3x400 V + N", [(7.4, 1), (11, 3), (11, 3)])]:
                 self.assertEqual([(profile["max_ac_power_kw_by_supply_and_charger_mode"][supply][mode],
                                    profile["phase_count_by_supply_and_charger_mode"][supply][mode])
