@@ -82,8 +82,7 @@ class SharedAdapterTest(unittest.TestCase):
                                global_tilted_irradiance_instant_w_m2=v) for i, v in enumerate([800, 5])],
                       ("sensor.easee_installation_defaults", "vehicle_profiles"): json.dumps({
                           "Car": {"usable_capacity_kwh": 50,
-                                  "phase_count_by_supply_and_charger_mode": {"supply": {"Auto": 2}},
-                                  "max_ac_power_kw_by_supply_and_charger_mode": {"supply": {"Auto": 7.9}}}})}
+                                  "phase_count_by_supply_and_charger_mode": {"supply": {"Auto": 2}}}})}
         for key in ["primary", "secondary"]:
             self.attrs[REG, "points"].append(dict(key=key, name=key.title(), device_id=f"id-{key}", max_a=20,
                                                   status_entity=f"sensor.{key}_status", energy_entity=f"sensor.{key}_meter"))
@@ -265,7 +264,7 @@ class SharedAdapterTest(unittest.TestCase):
         data = self.calls[1][1]
         self.assertEqual((data["circuit_a"], data["priority"], data["minimum_a"]), (24, "primary", 6))
         self.assertEqual(data["points"][0], dict(key="primary", required_kwh=11.75,
-                                                 max_a=17, watts_per_amp=460, departure_ts=QUARTER + 1800))
+                                                 max_a=20, watts_per_amp=460, departure_ts=QUARTER + 1800))
         self.assertEqual(data["slots"][0], dict(start_ts=NOW, end_ts=QUARTER + 900,
                                                solar_w=3700, household_net_w=-3700, month="2026-11",
                                                import_price=-0.05, export_price=0.07))
@@ -282,8 +281,8 @@ class SharedAdapterTest(unittest.TestCase):
             args = {} if active else {"preview_key":"primary"}
             initial = self.evaluate(real_services=True, **args)["points"]["primary"]
             self.assertEqual(initial["status"], "infeasible")
-            # 25 minutes at 7.9 kW, 80% efficiency, 1 kWh margin, 50 kWh battery.
-            expected = 31 if active else 28
+            # Reachable SoC reflects calibrated watts per amp and external current limits.
+            expected = 32 if active else 29
             self.assertEqual(initial["reachable_target_soc"], expected)
             for target, status in [(expected, "ready"), (expected+1, "infeasible")]:
                 r = self.evaluate(real_services=True, trial_key="primary", trial_target=target, **args)
@@ -327,7 +326,7 @@ class SharedAdapterTest(unittest.TestCase):
                 else:
                     self.fail(step)
 
-        for armed,expected in [(False,28),(True,31)]:
+        for armed,expected in [(False,29),(True,32)]:
             self.states.update({target:"45",active:"on" if armed else "off"})
             original = self.evaluate(real_services=True, preview_key="" if armed else "primary")
             ctx = dict(point=original["points"]["primary"], peers=original["points"])
@@ -363,11 +362,12 @@ class SharedAdapterTest(unittest.TestCase):
         self.attrs[SUN, "interval_minutes"] = "15.5"
         self.assertIn("Normalized solar forecast unavailable or stale", self.evaluate(preview_key="primary")["errors"])
 
-    def test_single_installed_point_preserves_exact_vehicle_watts(self):
+    def test_single_installed_point_uses_external_cap_without_vehicle_power_ceiling(self):
         self.attrs[REG, "points"] = self.attrs[REG, "points"][:1]
         self.evaluate()
         p, = self.calls[-1][1]["points"]
-        self.assertEqual((p["max_a"], p["max_power_w"]), (18, 7900))
+        self.assertEqual((p["max_a"], p["watts_per_amp"]), (20, 460))
+        self.assertNotIn("max_power_w", p)
 
     def test_one_overnight_session_spreads_equal_price_energy_with_two_installed_points(self):
         boundaries = [NOW] + [QUARTER + i * 900 for i in range(1, 25)]
@@ -445,7 +445,7 @@ class SharedAdapterTest(unittest.TestCase):
             p = self.evaluate(real_services=True)["points"]["primary"]
             self.assertEqual([(s["start_ts"], s["end_ts"]) for s in self.calls[-1][1]["slots"]],
                              [(before, after), (after, after + 900)])
-            self.assertAlmostEqual(p["planned_kwh"], 7.9/2)
+            self.assertAlmostEqual(p["planned_kwh"], 20*460*1800/3_600_000)
 
     def test_two_point_three_day_real_tariff_and_planner_renders_fit_ha_limit(self):
         end = QUARTER + 288*900
@@ -521,10 +521,10 @@ class SharedAdapterTest(unittest.TestCase):
                          [("primary", 460), ("secondary", 460)])
         self.assertEqual(request["circuit_a"], 24)
 
-    def test_vehicle_draw_percent_scales_energy_but_not_the_nameplate_amp_cap(self):
+    def test_vehicle_draw_percent_scales_energy_without_limiting_current_cap(self):
         profiles_attr = ("sensor.easee_installation_defaults", "vehicle_profiles")
         base = json.loads(self.attrs[profiles_attr])
-        for draw, expected in [(92, (423.2, 17)), (None, (460, 17))]:
+        for draw, expected in [(92, (423.2, 20)), (None, (460, 20))]:
             with self.subTest(draw=draw):
                 self.attrs[profiles_attr] = json.dumps({"Car": base["Car"] | {"ac_power_per_amp_percent": draw}})
                 self.evaluate()
@@ -547,12 +547,11 @@ class SharedAdapterTest(unittest.TestCase):
             "Car": {
                 "usable_capacity_kwh": 50,
                 "phase_count_by_supply_and_charger_mode": {"3x220 V": {"Auto": 2}},
-                "max_ac_power_kw_by_supply_and_charger_mode": {"3x220 V": {"Auto": 7.9}},
             }
         })
         self.evaluate()
         for p in self.calls[-1][1]["points"]:
-            self.assertEqual(p["max_a"], 29)
+            self.assertEqual(p["max_a"], 32)
             self.assertAlmostEqual(p["watts_per_amp"], 2 * 230 / math.sqrt(3))
 
     def test_stale_or_incomplete_shared_inputs_never_reach_joint_planner(self):

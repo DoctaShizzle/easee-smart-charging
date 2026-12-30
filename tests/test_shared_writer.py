@@ -149,8 +149,7 @@ class SharedWriterTests(unittest.TestCase):
         ctx = dict(points=[p], point_limits=True, p1="sensor.p1", battery="sensor.battery", use_battery=True, meter_age=60,
                    charger_age=300, priority="Balanced", schedule="on", scheduled=6, solar_cap=32, boost=32,
                    solar_only=32, minimum=6, supply="site", plan_ts=990, plan={"primary":plan},
-                   profiles={"EV":dict(phase_count_by_supply_and_charger_mode={"site":{"1-phase":1}},
-                                       max_ac_power_kw_by_supply_and_charger_mode={"site":{"1-phase":7}})})
+                   profiles={"EV":dict(phase_count_by_supply_and_charger_mode={"site":{"1-phase":1}})})
         template = env.from_string(source)
         return states, plan, ctx, template
 
@@ -165,11 +164,11 @@ class SharedWriterTests(unittest.TestCase):
             snap = ast.literal_eval(raw.strip()) if isinstance(raw, str) else raw
             self.assertEqual(snap["rows"][0]["floor"], expected)
 
-    def test_vehicle_draw_percent_sets_surplus_watts_but_keeps_nameplate_cap(self):
+    def test_vehicle_draw_percent_sets_surplus_watts_without_limiting_current(self):
         states, _, ctx, template = self.snapshot_fixture()
         states["input_select.easee_primary_mode"] = "Boost"
         profile = ctx["profiles"]["EV"]
-        for draw, expected in [(92, (211.6, 30)), (None, (230, 30)), (150, (0, 0)), (True, (0, 0))]:
+        for draw, expected in [(92, (211.6, 32)), (None, (230, 32)), (150, (0, 0)), (True, (0, 0))]:
             with self.subTest(draw=draw):
                 ctx["profiles"] = {"EV": profile | {"ac_power_per_amp_percent": draw}}
                 row = ast.literal_eval(str(template.render(ts=1000, **ctx)).strip())["rows"][0]
@@ -226,8 +225,7 @@ class SharedWriterTests(unittest.TestCase):
             self.assertEqual(value["errors"], [])
             self.assertEqual(value["rows"][0]["floor"], expected)
 
-        # A 7 kW car can accept its full vehicle power at a 31 A circuit command.
-        # Never round up the installation's electrical limit along with the vehicle.
+        # A Smart grant is constrained by configured current limits, not vehicle kW.
         ctx["point_limits"] = False
         plan["session_id"] = 900
         plan["first_slot_windows"][0]["amps"] = 31

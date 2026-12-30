@@ -201,11 +201,6 @@ template:
         attributes:
           vehicle: "{{ states('select.easee_secondary_vehicle') }}"
           start_soc: "{{ states('input_number.easee_secondary_start_soc') }}"
-          vehicle_ceiling_kw: >-
-            {% set profiles = state_attr('sensor.easee_installation_defaults','vehicle_profiles') %}
-            {% set profiles = profiles | from_json({}) if profiles is string else profiles %}
-            {{ (profiles or {}).get(states('select.easee_secondary_vehicle'),{}).get('max_ac_power_kw_by_supply_and_charger_mode',{})
-               .get(states('sensor.easee_site_electrical_system'),{}).get(states('input_select.easee_secondary_phase_mode')) }}
       - name: "Easee Secondary Power"
         unique_id: easee_secondary_power
         default_entity_id: sensor.easee_secondary_power

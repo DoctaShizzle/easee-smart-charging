@@ -4,13 +4,13 @@
 
 ## Current applicability
 
-Keep explicit vehicle AC ceilings by supply and charger phase mode. The site supply is a read-only installation setting (ADR-014); each point has its own phase-mode selector. Unsupported combinations do not create an inferred grant.
+Do not use explicit vehicle AC kW ceilings by supply and charger phase mode. Vehicle profiles retain supported phase counts and optional measured power calibration; the planner and controller cap current using site, point and circuit limits. Calibration affects estimated watts, not the current cap, and the vehicle's onboard charger may draw less than requested. The site supply remains a read-only installation setting (ADR-014), and each point retains its phase-mode selector. Unsupported combinations do not create an inferred grant.
 
 <details>
 <summary>Original decision and rationale</summary>
 
 ## Status
-Superseded in part by ADR-014 for the static site-supply representation; the explicit vehicle AC ceilings and charger-mode selector remain accepted.
+Superseded in part by ADR-014 for the static site-supply representation and by the removal of explicit vehicle AC kW ceilings. Supported phase counts and the charger-mode selector remain.
 
 ## Context
 
@@ -20,11 +20,11 @@ The effective ceiling depends on the vehicle, installed supply, and Easee charge
 
 ## Decision
 
-Store `usable_capacity_kwh` and explicit AC ceilings for each supported site-supply and charger-mode combination in each vehicle's static profile. Select the ceiling using `input_select.easee_site_electrical_system` and the new UI helper `input_select.easee_site_charger_mode`, whose options are `1-phase`, `Automatic`, and `3-phase`.
+At the time of this decision, the profile stored `usable_capacity_kwh` and explicit AC ceilings for each supported site-supply and charger-mode combination. The ceilings were selected using `input_select.easee_site_electrical_system` and `input_select.easee_site_charger_mode`, whose options are `1-phase`, `Automatic`, and `3-phase`. The explicit ceilings have since been removed; phase counts and optional `ac_power_per_amp_percent` calibration remain.
 
 The Home Assistant charger-mode selector records which mode is configured on the Easee; it does not change the physical charger setting. Unsupported or unmeasured combinations are stored as null. The selected-vehicle maximum-power sensor is unavailable for those combinations, and session validation rejects them rather than estimating a value.
 
-Current profile values:
+Profile values recorded when this decision was made (historical; not the current profile schema):
 
 | Vehicle | 3x220 V, 1-phase | 3x220 V, Automatic | 3x220 V, 3-phase | 3x400 V + N, 1-phase | 3x400 V + N, Automatic | 3x400 V + N, 3-phase |
 |---|---:|---:|---:|---:|---:|---:|
@@ -45,7 +45,7 @@ These are explicit installation/profile inputs, not computed estimates. Recheck 
 
 - Each supported vehicle/supply/mode combination must be measured or otherwise confirmed.
 - The user must keep the Home Assistant charger-mode selector synchronized with the physical Easee setting.
-- Changing the installed current limit may require updating the explicit profile ceilings.
+- Under the original decision, changing the installed current limit could require updating explicit profile ceilings.
 
 ### Neutral
 

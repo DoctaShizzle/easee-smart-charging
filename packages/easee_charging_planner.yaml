@@ -73,11 +73,8 @@ script:
               {% else %}
                 {% set profile = profiles.get(car) if profiles is mapping else none %}
                 {% set profile = profile if profile is mapping else {} %}
-                {% set powers = profile.get('max_ac_power_kw_by_supply_and_charger_mode') %}
                 {% set counts = profile.get('phase_count_by_supply_and_charger_mode') %}
-                {% set powers = powers.get(supply) if powers is mapping else none %}
                 {% set counts = counts.get(supply) if counts is mapping else none %}
-                {% set kw = powers.get(phase) | float(-1) if powers is mapping else -1 %}
                 {% set count = counts.get(phase) if counts is mapping else none %}
                 {% set capacity = profile.get('usable_capacity_kwh') | float(-1) %}
                 {% set draw = profile.get('ac_power_per_amp_percent') %}
@@ -93,8 +90,7 @@ script:
                 {# Progress is charger-side AC kWh: corrected counter increments plus power since the last anchor. #}
                 {% elif not is_number(measured) or measured < 0 %}
                   {% set error = text['planner.error.energy'] %}
-                {% elif not (is_number(capacity) and capacity > 0 and is_number(kw) and kw > 0 and
-                             count is integer and count in [1,2,3] and
+                {% elif not (is_number(capacity) and capacity > 0 and count is integer and count in [1,2,3] and
                              draw is number and draw is not boolean and 50 <= draw <= 120) %}
                   {% set error = text['planner.error.vehicle'] %}
                 {% elif not (0 <= start <= 100 and 0 <= target <= 100 and 0 < eff <= 1 and is_number(margin) and margin >= 0) %}
@@ -110,9 +106,7 @@ script:
                     {% set nominal_wpa = nominal_wpa / (3 ** 0.5) %}
                   {% endif %}
                   {% set wpa = nominal_wpa * draw / 100 %}
-                  {% set solo = points | length == 1 %}
-                  {% set profile_a = (kw * 1000 / nominal_wpa) | round(0, 'ceil' if solo else 'floor') %}
-                  {% set cap = [p.get('max_a') | float(-1), site_cap, circuit_a, profile_a] | min | int %}
+                  {% set cap = [p.get('max_a') | float(-1), site_cap, circuit_a] | min | int %}
                   {% set goal = [capacity * (target - start) / 100 + margin, capacity * (100 - start) / 100] | min
                                 if target > start else 0 %}
                   {% set remaining = [0, goal / eff - measured] | max %}
@@ -126,7 +120,7 @@ script:
                     {% set error = text['planner.error.coverage'] %}
                   {% else %}
                     {% set request = dict(key=key, required_kwh=remaining, departure_ts=departure, max_a=cap, watts_per_amp=wpa) %}
-                    {% set ns.requests = ns.requests + [dict(request, max_power_w=kw*1000) if solo else request] %}
+                    {% set ns.requests = ns.requests + [request] %}
                   {% endif %}
                 {% endif %}
               {% endif %}
@@ -393,7 +387,7 @@ script:
     mode: parallel
     fields:
       points:
-        description: "List of mappings: key, required_kwh, departure_ts, max_a, watts_per_amp. Only a sole installed point supplies its vehicle max_power_w."
+        description: "List of mappings: key, required_kwh, departure_ts, max_a, watts_per_amp. Optional max_power_w is a generic per-request constraint and is not generated from vehicle profiles."
         required: true
       slots:
         description: "Chronological mappings: start_ts, end_ts, solar_w (net surplus), import_price, export_price (EUR/kWh), and household_net_w and local month for capacity planning."

@@ -116,7 +116,6 @@ cards:
             type: entities
             show_header_toggle: false
             entities:
-              - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: "Maximaal AC-laadvermogen van het voertuig", suffix: " kW"}
               - {entity: input_number.easee_primary_start_soc, name: "Laadniveau bij de start"}
               - {entity: input_number.easee_primary_target_soc, name: "Voorgesteld doellaadniveau"}
               - {entity: input_datetime.easee_primary_departure, name: "Vertrek"}
@@ -195,7 +194,6 @@ cards:
           entities:
             - {type: simple-entity, entity: input_boolean.easee_primary_active, name: "Slimme laadsessie actief", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
             - {type: simple-entity, entity: select.easee_primary_vehicle_display, name: "Voertuig", tap_action: {action: none}, hold_action: {action: none}, double_tap_action: {action: none}}
-            - {type: attribute, entity: sensor.easee_primary_status, attribute: vehicle_ceiling_kw, name: "Maximaal AC-laadvermogen van het voertuig", suffix: " kW"}
             - {type: attribute, entity: sensor.easee_primary_status, attribute: start_soc, name: "Laadniveau bij de start", suffix: "%"}
             - type: conditional
               conditions: [{condition: state, entity: input_boolean.easee_primary_target_reached, state: "on"}]
