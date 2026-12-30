@@ -345,7 +345,7 @@ automation:
                   points | select('mapping') | list | count != points | count %}
               {{ text['controller.no_points'] }}
             {% else %}
-              {% for field in ['key','device_id','status_entity','power_entity','energy_entity','limit_entity'] %}
+              {% for field in ['key','device_id','status_entity','power_entity','current_entity','energy_entity','limit_entity'] %}
                 {% if points | selectattr(field,'defined') | list | count != points | count or
                       points | map(attribute=field) | unique | list | count != points | count %}
                   {% set ns.errors = ns.errors + [text['controller.missing_field'] ~ field] %}
@@ -356,6 +356,7 @@ automation:
                       not p.get('device_id','') | regex_match('^[a-f0-9]{32}$') or
                       device_id(p.status_entity) != p.device_id or
                       device_id(p.power_entity) != p.device_id or
+                      device_id(p.current_entity) != p.device_id or
                       device_id(p.energy_entity) != p.device_id or
                       p.get('max_a') is not integer or not (minimum <= p.max_a <= 32) %}
                   {% set ns.errors = ns.errors + [text['controller.check_point'] ~ p.get('key',text['controller.unnamed'])] %}
@@ -507,9 +508,27 @@ automation:
                   {% set ceiling = [cap,[floor,solar_cap] | max] | min %}
                   {# A car drawing well below its confirmed offer (tapering or full but still "charging") yields the unused grid floor
                      to other points after 5 settled minutes; it keeps draw + 1.5 A (at least the minimum) and regains its floor once it draws near the offer. #}
-                  {% set drawn_a = watts/wpa if wpa > 0 else -1 %}
-                  {% set fresh = has_value(p.power_entity) and as_timestamp(states[p.power_entity].last_reported,0) >=
-                       [asked, changed, as_timestamp(states[p.status_entity].last_changed,0)] | max %}
+                  {% set measurement_after = [asked, changed, as_timestamp(states[p.status_entity].last_changed,0)] | max %}
+                  {% set power_fresh = has_value(p.power_entity) and unit in ['W','kW'] and
+                       as_timestamp(states[p.power_entity].last_reported,0) >= measurement_after %}
+                  {% set current_entity = p.get('current_entity','') %}
+                  {% set current_raw = states(current_entity) if current_entity else 'unknown' %}
+                  {% set current_a = current_raw | float(-1) %}
+                  {% set line_current_factor = 3 ** 0.5 if supply=='3x220 V' and n==2 else 1 %}
+                  {% set retained_current_floor = [minimum, (current_a*line_current_factor+1.5) | round(0,'ceil') | int] | max %}
+                  {% set current_reported = as_timestamp(states[current_entity].last_reported,0)
+                       if current_entity and has_value(current_entity) else 0 %}
+                  {% set current_baseline = [changed, as_timestamp(states[p.status_entity].last_changed,0)] | max %}
+                  {% set current_fresh = current_entity and has_value(current_entity) and is_number(current_raw) and
+                       current_a >= 0 and state_attr(current_entity,'unit_of_measurement')=='A' and
+                       0 < current_reported <= ts and
+                       current_reported >= current_baseline and (current_reported >= asked or sent <= retained_current_floor) %}
+                  {% set power_drawn_a = watts/wpa if wpa > 0 else -1 %}
+                  {% set retained_power_floor = [minimum, (power_drawn_a+1.5) | round(0,'ceil') | int] | max %}
+                  {% set drawn_a = power_drawn_a if power_fresh and power_drawn_a >= 0 else
+                       current_a*line_current_factor if current_fresh else
+                       power_drawn_a if power_drawn_a >= 0 and sent <= retained_power_floor else -1 %}
+                  {% set fresh = power_fresh or current_fresh %}
                   {% if point_limits and status=='charging' and asked > 0 and drawn_a >= 0 and floor >= minimum and
                         sent >= minimum and drawn_a <= sent-1.5 %}
                     {% set floor = [floor, [minimum, (drawn_a+1.5) | round(0,'ceil') | int] | max if fresh and ts-asked >= 300

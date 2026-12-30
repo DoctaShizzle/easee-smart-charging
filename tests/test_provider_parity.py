@@ -195,8 +195,10 @@ class ProviderParityTests(unittest.TestCase):
                          ("sensor.p1_meter_power_import_power", "sensor.home_batteries_power_import",
                           "sensor.p1_meter_power_import_energy_import", "sensor.p1_meter_power_import_energy_export"))
         primary = next(p for p in self.render(circuit["points"]) if p["key"] == circuit["primary_key"])
-        self.assertEqual((primary["status_entity"], primary["power_entity"], primary["energy_entity"], primary["max_a"]),
+        self.assertEqual((primary["status_entity"], primary["power_entity"], primary["current_entity"],
+                          primary["energy_entity"], primary["max_a"]),
                          ("sensor.garage_easee_primary_charger_status", "sensor.garage_easee_primary_charger_power",
+                          "sensor.garage_easee_primary_charger_current",
                           "sensor.garage_easee_primary_charger_session_energy", 32))
         for uid, attr, expected in [("easee_site_pv_capacity", "site_pv_capacity_kwp", 9),
                                     ("easee_site_pv_inverter_limit", "site_pv_inverter_limit_kw", 8),

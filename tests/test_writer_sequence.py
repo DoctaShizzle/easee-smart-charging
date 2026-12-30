@@ -60,6 +60,7 @@ class WriterFixture:
                                 ("input_number."+stem+"cap_sent",32),("input_number."+stem+"grid_floor_sent",0)]:
                 self.set(name,value)
             for field,value,unit in [("status_entity","charging",None),("power_entity",0,"W"),
+                                     ("current_entity",0,"A"),
                                      ("energy_entity",0,"kWh"),("limit_entity",32,"A")]:
                 e = p[field]
                 self.devices[e] = p["device_id"]
@@ -319,7 +320,7 @@ class WriterSequenceTests(unittest.TestCase):
     def fixture(self, count):
         return WriterFixture([dict(key=k, device_id="ab"[i]*32,max_a=32,
                                    **{field:"sensor."+k+"_"+field for field in
-                                      ["status_entity","power_entity","energy_entity","limit_entity"]})
+                                      ["status_entity","power_entity","current_entity","energy_entity","limit_entity"]})
                               for i,k in enumerate(["primary","secondary"][:count])])
 
     def test_solo_restart_runs_without_any_charger_limit_reports(self):
@@ -555,6 +556,83 @@ class WriterSequenceTests(unittest.TestCase):
                 self.assertEqual(run(400), [32-kept, kept])  # Stable at the reduced offer.
                 w.set(b["power_entity"], kept*230)
                 self.assertEqual(run(1), [0, 32])  # Drawing near the offer restores priority.
+
+    def test_priority_idle_current_releases_floor_when_power_report_is_unchanged(self):
+        w = self.fixture(2)
+        a, b = w.points
+        w.auto_ack = True
+        w.set("input_select.easee_circuit_reconciliation", "running")
+        w.set("input_number.easee_inside_schedule_min_a", 32)
+        w.set("select.easee_charger_priority", "secondary")
+        for p, amps, status in ((a, 0, "awaiting_start"), (b, 30, "charging")):
+            w.set("input_select.easee_" + p["key"] + "_mode", "Default")
+            w.set("input_number.easee_" + p["key"] + "_cap_sent", amps)
+            w.set(p["limit_entity"], amps)
+            w.set(p["status_entity"], status)
+        w.set("input_datetime.easee_secondary_cap_requested_at", w.t - 400)
+        w.set(b["current_entity"], 0.009)
+        w.reported[b["power_entity"]] = w.t - 600
+        w.t += 301
+
+        for _ in range(3):
+            w.set("sensor.grid", 0)
+            w.tick()
+            w.t += 10
+        self.assertGreater(float(w("input_number.easee_primary_cap_sent")), 0)
+        self.assertLess(float(w("input_number.easee_secondary_cap_sent")), 30)
+
+    def test_priority_idle_current_does_not_use_a_report_older_than_the_offer(self):
+        w = self.fixture(2)
+        a, b = w.points
+        w.auto_ack = True
+        w.set("input_select.easee_circuit_reconciliation", "running")
+        w.set("input_number.easee_inside_schedule_min_a", 32)
+        w.set("select.easee_charger_priority", "secondary")
+        for p, amps, status in ((a, 0, "awaiting_start"), (b, 30, "charging")):
+            w.set("input_select.easee_" + p["key"] + "_mode", "Default")
+            w.set("input_number.easee_" + p["key"] + "_cap_sent", amps)
+            w.set(p["limit_entity"], amps)
+            w.set(p["status_entity"], status)
+        w.set(b["current_entity"], 0.009)
+        w.t += 1
+        w.set("input_datetime.easee_secondary_cap_requested_at", w.t)
+        w.reported[b["power_entity"]] = w.t - 600
+        w.t += 301
+
+        for _ in range(3):
+            w.set("sensor.grid", 0)
+            w.tick()
+            w.t += 10
+        self.assertEqual(float(w("input_number.easee_primary_cap_sent")), 0)
+        self.assertEqual(float(w("input_number.easee_secondary_cap_sent")), 30)
+
+    def test_priority_reclaim_converts_two_branch_current_to_line_equivalent(self):
+        w = self.fixture(2)
+        a, b = w.points
+        w.auto_ack = True
+        w.set("input_select.easee_circuit_reconciliation", "running")
+        w.set("input_number.easee_inside_schedule_min_a", 32)
+        w.set("select.easee_charger_priority", "secondary")
+        w.set("sensor.easee_site_electrical_system", "3x220 V")
+        profiles = w.attrs["sensor.easee_installation_defaults", "vehicle_profiles"]
+        profiles["EV"]["phase_count_by_supply_and_charger_mode"] = {"3x220 V": {"Auto": 2}}
+        profiles["EV"]["max_ac_power_kw_by_supply_and_charger_mode"] = {"3x220 V": {"Auto": 7.9}}
+        for p, amps, status in ((a, 0, "awaiting_start"), (b, 30, "charging")):
+            w.set("input_select.easee_" + p["key"] + "_mode", "Default")
+            w.set("input_number.easee_" + p["key"] + "_cap_sent", amps)
+            w.set(p["limit_entity"], amps)
+            w.set(p["status_entity"], status)
+        w.set("input_datetime.easee_secondary_cap_requested_at", w.t - 400)
+        w.set(b["current_entity"], 5)
+        w.reported[b["power_entity"]] = w.t - 600
+        w.t += 301
+
+        for _ in range(3):
+            w.set("sensor.grid", 0)
+            w.tick()
+            w.t += 10
+        self.assertEqual(float(w("input_number.easee_secondary_cap_sent")), 11)
+        self.assertEqual(float(w("input_number.easee_primary_cap_sent")), 21)
 
     def test_idle_points_last_power_report_is_not_new_surplus_for_the_other_ev(self):
         w = self.fixture(2)
