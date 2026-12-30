@@ -26,7 +26,7 @@ The user reports that the single-charger setup works and accepts it as the Step 
 - [packages/easee_mode_scripts.yaml](../packages/easee_mode_scripts.yaml) defines the charging-mode scripts.
 - [packages/easee_charging_controller_automations.yaml](../packages/easee_charging_controller_automations.yaml) contains the live controller and disconnect reset automation.
 - [packages/easee_mode_controls_automations.yaml](../packages/easee_mode_controls_automations.yaml) contains Shelly and mobile-notification automations.
-- [packages/easee_tariff_adapter.yaml](../packages/easee_tariff_adapter.yaml) owns the static tariff schedules and provider-neutral response script.
+- [ENGIE Flex Time adapter](../packages/easee_tariff_adapter_engie_flex_time/easee_tariff_adapter.yaml) owns the three-band schedules and provider-neutral response script; [ENGIE day/night adapter](../packages/easee_tariff_adapter_engie_day_night/easee_tariff_adapter.yaml) is the alternative two-band variant.
 - [packages/easee_smart_charging_logic.yaml](../packages/easee_smart_charging_logic.yaml) contains session lifecycle logic and the Open-Meteo adapter.
 - The server's `automations.yaml` is the standard automation-list include; preserve unrelated automations in that file.
 - [ui.yaml](../ui.yaml) contains the Lovelace card.

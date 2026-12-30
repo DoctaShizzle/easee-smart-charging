@@ -104,6 +104,10 @@ input_text.easee_site_home_batteries_power_entity:
   friendly_name: "@@entity.battery_entity@@"
 input_text.easee_site_p1_power_entity:
   friendly_name: "@@entity.p1_entity@@"
+schedule.easee_tariff_day:
+  friendly_name: "@@entity.day_tariff@@"
+schedule.easee_tariff_night:
+  friendly_name: "@@entity.night_tariff@@"
 schedule.easee_tariff_off_peak:
   friendly_name: "@@entity.offpeak@@"
 schedule.easee_tariff_peak:

@@ -7,6 +7,7 @@ Prefer a permanent fix. If a change needs a temporary workaround, placeholder, t
 ## Charging and installation
 
 - Use one set of [runtime packages](packages/) for both languages. Read enabled chargers from the inventory; do not hard-code a two-charger installation.
+- Store tariff adapter variants in `packages/easee_tariff_adapter_engie_*`; the installer copies exactly one into the loaded package root as `easee_tariff_adapter.yaml`.
 - Preserve installer-owned values in [installation inputs](packages/easee_installation_inputs.yaml), including device mappings, enabled points, vehicle profiles and site limits, unless the task explicitly changes them. Provider-specific tariff configuration belongs in the [tariff adapter](packages/easee_tariff_adapter.yaml).
 - Keep the [circuit controller](packages/easee_charging_controller_automations.yaml) as the only writer of Easee limits. Cards, notification actions and the planner must not bypass it. Circuit-limit commands send `current_p1` only; do not add separate phase overrides.
 

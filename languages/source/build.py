@@ -28,7 +28,7 @@ def build(check):
                                                         for t in translations.values()):
             raise ValueError(f"Incomplete translations: {key}")
     runtime_keys = set()
-    for package in (ROOT / "packages").glob("*.yaml"):
+    for package in (ROOT / "packages").rglob("*.yaml"):
         runtime_keys.update(re.findall(r"text\['([\w.-]+)'\]", package.read_text(encoding="utf-8")))
     names = NAMES.read_text(encoding="utf-8")
     used = runtime_keys.union(TOKEN.findall(names))
